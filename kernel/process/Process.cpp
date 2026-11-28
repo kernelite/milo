@@ -178,7 +178,7 @@ int64_t Process::execute() noexcept {
     Process* const prev_proc = g_current_process;
 
     Kernel::Log::debug(kProcTag, "execute enqueue pid={} ppid={} entry={:x}", m_pid, m_ppid,
-               Kernel::Log::hex(m_entry_point));
+                       Kernel::Log::hex(m_entry_point));
 
     m_kctx_initialized = false;
     Scheduler::enqueue(this);
@@ -400,8 +400,8 @@ void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_
         }
     }
 
-    Kernel::Log::debug(kProcTag, "exit_current_process pid={} ppid={} code={}", proc->pid(), proc->ppid(),
-               exit_code);
+    Kernel::Log::debug(kProcTag, "exit_current_process pid={} ppid={} code={}", proc->pid(),
+                       proc->ppid(), exit_code);
 
     proc->set_exit_status(exit_code);
     proc->set_state(ProcessState::Zombie);

@@ -200,13 +200,13 @@ void cmd_test_blk() noexcept {
                     "GICv2 IRQ handler woke the exact waiting PID");
     } else {
         Kernel::Log::info(kTestTag,
-                  "Running in boot context (current_process == nullptr); sleeps={} irqs={}",
-                  delta_sleeps, delta_irqs);
+                          "Running in boot context (current_process == nullptr); sleeps={} irqs={}",
+                          delta_sleeps, delta_irqs);
     }
 
     if (data_match && write_rc == 0 && read_rc == 0) {
         Kernel::Log::info(kTestTag, "Async I/O successful. Elapsed scheduler ticks during I/O: {}",
-                  elapsed_ticks);
+                          elapsed_ticks);
     }
 }
 
@@ -400,7 +400,7 @@ void cmd_ls_initrd() noexcept {
     size_t entry_count = 0U;
     const Kernel::FS::CpioStatus status = archive.for_each([&](const Kernel::FS::CpioEntry& entry) {
         Kernel::Log::info(kShellTag, "  mode={:x} size={} path={}{}", Kernel::Log::hex(entry.mode),
-                  entry.size, entry.name, entry.is_directory ? "/" : "");
+                          entry.size, entry.name, entry.is_directory ? "/" : "");
         entry_count++;
     });
 
@@ -442,7 +442,8 @@ void cmd_cat_initrd(const char* path) noexcept {
     } else if (status == Kernel::FS::CpioStatus::FileNotFound) {
         Kernel::Log::error(kShellTag, "File not found: '{}'", path);
     } else {
-        Kernel::Log::error(kShellTag, "Lookup failed with status: {}", Kernel::FS::cpio_status_str(status));
+        Kernel::Log::error(kShellTag, "Lookup failed with status: {}",
+                           Kernel::FS::cpio_status_str(status));
     }
 }
 
@@ -466,27 +467,28 @@ void cmd_elf_initrd(const char* path) noexcept {
 
     if (cpio_st != Kernel::FS::CpioStatus::Success) {
         Kernel::Log::error(kShellTag, "Failed to locate '{}' in initrd: {}", path,
-                 Kernel::FS::cpio_status_str(cpio_st));
+                           Kernel::FS::cpio_status_str(cpio_st));
         return;
     }
 
     auto parse_res = Kernel::Loader::Elf64View::parse(entry.data, entry.size);
     if (!parse_res) {
         Kernel::Log::error(kShellTag, "ELF validation failed: {}",
-                 Kernel::Loader::elf_status_str(parse_res.error()));
+                           Kernel::Loader::elf_status_str(parse_res.error()));
         return;
     }
 
     const auto& elf = parse_res.value();
     Kernel::Log::info(kShellTag, "ELF64 type={} entry={:x} phdrs={} load_segs={}",
-              elf.is_executable() ? "ET_EXEC" : "ET_DYN", Kernel::Log::hex(elf.entry_point()),
-              elf.segment_count(), elf.load_segment_count());
+                      elf.is_executable() ? "ET_EXEC" : "ET_DYN",
+                      Kernel::Log::hex(elf.entry_point()), elf.segment_count(),
+                      elf.load_segment_count());
 
     elf.for_each_segment([](const Kernel::Loader::Elf64Segment& seg) noexcept {
         Kernel::Log::info(kShellTag, "  seg type={:x} vaddr={:x} filesz={:x} memsz={:x} bss={:x}",
-                  Kernel::Log::hex(seg.type), Kernel::Log::hex(seg.vaddr),
-                  Kernel::Log::hex(seg.filesz), Kernel::Log::hex(seg.memsz),
-                  Kernel::Log::hex(seg.bss_size()));
+                          Kernel::Log::hex(seg.type), Kernel::Log::hex(seg.vaddr),
+                          Kernel::Log::hex(seg.filesz), Kernel::Log::hex(seg.memsz),
+                          Kernel::Log::hex(seg.bss_size()));
     });
 }
 
@@ -641,10 +643,11 @@ void cmd_test_elf() noexcept {
 void cmd_info() noexcept {
     const uint8_t el_reg = HAL::get_cpu().current_el();
     const auto mmu_st = HAL::get_mmu().status();
-    Kernel::Log::info(kShellTag, "EL={} mmu={} dcache={} icache={} sctlr={:x} pfa_free={} pfa_alloc={}",
-              static_cast<unsigned int>(el_reg), mmu_st.mmu_enabled, mmu_st.dcache_enabled,
-              mmu_st.icache_enabled, Kernel::Log::hex(mmu_st.raw_control_reg),
-              Kernel::MM::pfa_free_pages_count(), Kernel::MM::pfa_allocated_pages_count());
+    Kernel::Log::info(kShellTag,
+                      "EL={} mmu={} dcache={} icache={} sctlr={:x} pfa_free={} pfa_alloc={}",
+                      static_cast<unsigned int>(el_reg), mmu_st.mmu_enabled, mmu_st.dcache_enabled,
+                      mmu_st.icache_enabled, Kernel::Log::hex(mmu_st.raw_control_reg),
+                      Kernel::MM::pfa_free_pages_count(), Kernel::MM::pfa_allocated_pages_count());
 }
 
 void cmd_test_cpu() noexcept {
@@ -665,8 +668,8 @@ void cmd_test_cpu() noexcept {
 void cmd_test_mmu() noexcept {
     const HAL::MmuStatus status = HAL::get_mmu().status();
     Kernel::Log::info(kTestTag, "MMU status sctlr={:x} mmu={} dcache={} icache={}",
-              Kernel::Log::hex(status.raw_control_reg), status.mmu_enabled, status.dcache_enabled,
-              status.icache_enabled);
+                      Kernel::Log::hex(status.raw_control_reg), status.mmu_enabled,
+                      status.dcache_enabled, status.icache_enabled);
 }
 
 void cmd_test_el0() noexcept {
@@ -862,14 +865,14 @@ void cmd_test_pfa() noexcept {
 
 void cmd_test_ro() noexcept {
     Kernel::Log::info(kTestTag, "Running Read-Only (.rodata) Protection Test at {:x}",
-              Kernel::Log::hex(HAL::Test::get_ro_target_address()));
+                      Kernel::Log::hex(HAL::Test::get_ro_target_address()));
     HAL::Test::trigger_ro_fault();
     Kernel::Log::info(kTestTag, "Data Abort trapped and recovered cleanly.");
 }
 
 void cmd_test_nx() noexcept {
     Kernel::Log::info(kTestTag, "Running Execute-Never (NX) Protection Test at {:x}",
-              Kernel::Log::hex(HAL::Test::get_nx_target_address()));
+                      Kernel::Log::hex(HAL::Test::get_nx_target_address()));
     HAL::Test::trigger_nx_fault();
     Kernel::Log::info(kTestTag, "Instruction Abort trapped and recovered cleanly.");
 }
@@ -904,7 +907,8 @@ void cmd_test_cpio() noexcept {
 }
 
 void cmd_test_stack_and_abi() noexcept {
-    Kernel::Log::info(kTestTag, "Running User Stack Allocation & System V ABI Construction Tests...");
+    Kernel::Log::info(kTestTag,
+                      "Running User Stack Allocation & System V ABI Construction Tests...");
 
     auto as_res = Kernel::MM::AddressSpace::create();
     assert_test(as_res.is_ok(), "Target process AddressSpace initialized");
@@ -1388,7 +1392,8 @@ void cmd_test_user_mm() noexcept {
 }
 
 void cmd_test_proc_exit() noexcept {
-    Kernel::Log::info(kTestTag, "Running Process PID & Exit Lifecycle Suite (getpid/_exit/exit_group)...");
+    Kernel::Log::info(kTestTag,
+                      "Running Process PID & Exit Lifecycle Suite (getpid/_exit/exit_group)...");
 
     const size_t pages_before = Kernel::MM::pfa_allocated_pages_count();
     const size_t procs_before = Kernel::Process::Process::active_count();
@@ -2279,7 +2284,8 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_blk();
         run_lazy_memory_acceptance_suite();
     } else if (buf[0] != '\0') {
-        Kernel::Log::warn(kShellTag, "Unknown command: '{}'. Type 'help' for available commands.", buf);
+        Kernel::Log::warn(kShellTag, "Unknown command: '{}'. Type 'help' for available commands.",
+                          buf);
     }
 }
 
