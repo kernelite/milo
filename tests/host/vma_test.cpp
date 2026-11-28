@@ -299,3 +299,81 @@ TEST_CASE("sys_mmap edge cases: closing fd, MAP_FIXED overwrite, overflow, and l
     CHECK(Kernel::MM::pfa_free_pages_count() >= free_before_mmap);
     Kernel::FS::vfs_reset();
 }
+
+TEST_CASE("sys_mmap all three edge cases: close after mmap, MAP_FIXED overwrite, and overflow",
+          "[vma][syscall][edge]") {
+    init_vma_test_env();
+
+    Kernel::Process::Process* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    proc->set_mmap_next_vaddr(0x3FFE0000ULL);
+
+    Kernel::Process::Process* const prev_proc = Kernel::Process::Process::current();
+    Kernel::Process::Process::set_current(proc);
+
+    Kernel::FS::Inode* const inode_a = make_test_inode(201ULL, Kernel::FS::kModeReg | 0644U, 0ULL);
+    Kernel::FS::Inode* const inode_b = make_test_inode(202ULL, Kernel::FS::kModeReg | 0644U, 0ULL);
+    REQUIRE(inode_a->get_refcount() == 1U);
+    REQUIRE(inode_b->get_refcount() == 1U);
+
+    Kernel::FS::File* const file_a = Kernel::FS::vfs_alloc_file();
+    Kernel::FS::File* const file_b = Kernel::FS::vfs_alloc_file();
+    REQUIRE(file_a != nullptr);
+    REQUIRE(file_b != nullptr);
+    file_a->set_inode(inode_a);
+    file_a->set_flags(Kernel::FS::kOpenReadWrite);
+    file_b->set_inode(inode_b);
+    file_b->set_flags(Kernel::FS::kOpenReadWrite);
+    REQUIRE(proc->fds().install(3U, file_a, 0U));
+    REQUIRE(proc->fds().install(4U, file_b, 0U));
+
+    // Edge case 1: Large offset + length uint64_t overflow must be rejected with ERR_EINVAL
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 8192U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE,
+                                     3ULL, UINT64_MAX - 4096ULL) == Kernel::UAPI::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE,
+                                     3ULL, UINT64_MAX - 4095ULL) == Kernel::UAPI::ERR_EINVAL);
+    CHECK(inode_a->get_refcount() == 1U);
+
+    // Map two pages from file_a at page-aligned offset 4096
+    const int64_t map_a_ret =
+        Kernel::Syscalls::sys_mmap(0U, 8192U, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
+                                   Kernel::UAPI::MAP_SHARED, 3ULL, 4096ULL);
+    REQUIRE(map_a_ret > 0);
+    const auto addr_a = static_cast<uintptr_t>(map_a_ret);
+    CHECK(inode_a->get_refcount() == 2U);
+
+    // Edge case 2: Closing raw_fd after mmap keeps backing Inode alive until VMA is unmapped
+    proc->fds().close(3U);
+    CHECK(inode_a->get_refcount() == 1U);
+    CHECK(proc->address_space().find_vma(addr_a) != nullptr);
+    CHECK(proc->address_space().find_vma(addr_a + 4096U) != nullptr);
+
+    // Edge case 3: MAP_FIXED overwrite releases replaced Inode refs cleanly without leaks
+    const int64_t fixed_full_ret = Kernel::Syscalls::sys_mmap(
+        addr_a, 8192U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_FIXED,
+        4ULL, 8192ULL);
+    REQUIRE(fixed_full_ret == static_cast<int64_t>(addr_a));
+    CHECK(inode_a->get_refcount() == 0U);
+    CHECK(inode_b->get_refcount() == 2U);
+
+    const Kernel::MM::Vma* const replaced_vma = proc->address_space().find_vma(addr_a);
+    REQUIRE(replaced_vma != nullptr);
+    CHECK(replaced_vma->start_vaddr == addr_a);
+    CHECK(replaced_vma->end_vaddr == addr_a + 8192U);
+    CHECK(replaced_vma->inode == inode_b);
+    CHECK(replaced_vma->file_offset == 8192ULL);
+
+    proc->fds().close(4U);
+    CHECK(inode_b->get_refcount() == 1U);
+
+    CHECK(Kernel::Syscalls::sys_munmap(addr_a, 8192U) == 0);
+    CHECK(inode_b->get_refcount() == 0U);
+
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    Kernel::FS::vfs_reset();
+}
