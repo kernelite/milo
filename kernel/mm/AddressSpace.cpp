@@ -2,6 +2,7 @@
 
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
+#include "mm/pfa.hpp"
 
 extern "C" void* memcpy(void* dest, const void* src, size_t count) noexcept;
 
@@ -12,6 +13,325 @@ constexpr int64_t ERR_EFAULT = -14;
 } // namespace
 
 namespace Kernel::MM {
+
+void AddressSpace::retain_vma_inode(const Vma& vma) noexcept {
+    if (vma.inode != nullptr) {
+        vma.inode->retain();
+    }
+}
+
+void AddressSpace::release_vma_inode(Vma& vma) noexcept {
+    if (vma.inode != nullptr) {
+        vma.inode->release();
+        vma.inode = nullptr;
+    }
+}
+
+AddressSpace::AddressSpace(AddressSpace&& other) noexcept
+    : m_root_paddr(other.m_root_paddr), m_vmas(other.m_vmas), m_vma_count(other.m_vma_count) {
+    other.m_root_paddr = 0U;
+    other.m_vmas = nullptr;
+    other.m_vma_count = 0U;
+}
+
+AddressSpace& AddressSpace::operator=(AddressSpace&& other) noexcept {
+    if (this != &other) {
+        destroy();
+        m_root_paddr = other.m_root_paddr;
+        m_vmas = other.m_vmas;
+        m_vma_count = other.m_vma_count;
+        other.m_root_paddr = 0U;
+        other.m_vmas = nullptr;
+        other.m_vma_count = 0U;
+    }
+    return *this;
+}
+
+void AddressSpace::clear_vmas() noexcept {
+    if (m_vmas != nullptr) {
+        for (size_t idx = 0U; idx < m_vma_count; ++idx) {
+            release_vma_inode(m_vmas[idx]);
+            m_vmas[idx] = Vma{};
+        }
+        Kernel::MM::free_frame(virt_to_phys(reinterpret_cast<uintptr_t>(m_vmas)));
+        m_vmas = nullptr;
+    }
+    m_vma_count = 0U;
+}
+
+bool AddressSpace::add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::PageFlags flags,
+                           uint64_t prot, uint64_t map_flags, Kernel::FS::Inode* backing_inode,
+                           uint64_t file_offset) noexcept {
+    if (start_vaddr >= end_vaddr || m_vma_count >= MAX_VMAS) {
+        return false;
+    }
+
+    if (m_vmas == nullptr) {
+        static_assert(MAX_VMAS * sizeof(Vma) <= 4096U, "VMA table must fit in one 4 KiB page");
+        const uintptr_t vma_page_paddr = Kernel::MM::alloc_frame();
+        if (vma_page_paddr == 0U) {
+            return false;
+        }
+        m_vmas = reinterpret_cast<Vma*>(phys_to_virt(vma_page_paddr));
+        for (size_t idx = 0U; idx < MAX_VMAS; ++idx) {
+            m_vmas[idx] = Vma{};
+        }
+    }
+
+    for (size_t idx = 0U; idx < m_vma_count; ++idx) {
+        const Vma& existing = m_vmas[idx];
+        if (start_vaddr < existing.end_vaddr && end_vaddr > existing.start_vaddr) {
+            return false;
+        }
+    }
+
+    size_t insert_idx = m_vma_count;
+    for (size_t idx = 0U; idx < m_vma_count; ++idx) {
+        if (start_vaddr < m_vmas[idx].start_vaddr) {
+            insert_idx = idx;
+            break;
+        }
+    }
+
+    for (size_t idx = m_vma_count; idx > insert_idx; --idx) {
+        m_vmas[idx] = m_vmas[idx - 1U];
+    }
+
+    Vma entry{
+        .start_vaddr = start_vaddr,
+        .end_vaddr = end_vaddr,
+        .page_flags = flags,
+        .prot = prot,
+        .map_flags = map_flags,
+        .inode = backing_inode,
+        .file_offset = file_offset,
+    };
+    retain_vma_inode(entry);
+    m_vmas[insert_idx] = entry;
+    ++m_vma_count;
+    return true;
+}
+
+const Vma* AddressSpace::find_vma(uintptr_t vaddr) const noexcept {
+    if (m_vmas == nullptr) {
+        return nullptr;
+    }
+    for (size_t idx = 0U; idx < m_vma_count; ++idx) {
+        if (m_vmas[idx].contains(vaddr)) {
+            return &m_vmas[idx];
+        }
+    }
+    return nullptr;
+}
+
+Vma* AddressSpace::find_vma(uintptr_t vaddr) noexcept {
+    if (m_vmas == nullptr) {
+        return nullptr;
+    }
+    for (size_t idx = 0U; idx < m_vma_count; ++idx) {
+        if (m_vmas[idx].contains(vaddr)) {
+            return &m_vmas[idx];
+        }
+    }
+    return nullptr;
+}
+
+bool AddressSpace::unmap_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr) noexcept {
+    if (start_vaddr >= end_vaddr) {
+        return false;
+    }
+    if (m_vmas == nullptr) {
+        return true;
+    }
+
+    size_t idx = 0U;
+    while (idx < m_vma_count) {
+        const Vma cur = m_vmas[idx];
+        if (end_vaddr <= cur.start_vaddr || start_vaddr >= cur.end_vaddr) {
+            ++idx;
+            continue;
+        }
+
+        const bool trim_front = (start_vaddr <= cur.start_vaddr) && (end_vaddr < cur.end_vaddr);
+        const bool trim_back = (start_vaddr > cur.start_vaddr) && (end_vaddr >= cur.end_vaddr);
+        const bool split_middle = (start_vaddr > cur.start_vaddr) && (end_vaddr < cur.end_vaddr);
+
+        if (split_middle) {
+            if (m_vma_count >= MAX_VMAS) {
+                return false;
+            }
+
+            Vma tail_vma{
+                .start_vaddr = end_vaddr,
+                .end_vaddr = cur.end_vaddr,
+                .page_flags = cur.page_flags,
+                .prot = cur.prot,
+                .map_flags = cur.map_flags,
+                .inode = cur.inode,
+                .file_offset = cur.file_offset + static_cast<uint64_t>(end_vaddr - cur.start_vaddr),
+            };
+            retain_vma_inode(tail_vma);
+
+            m_vmas[idx].end_vaddr = start_vaddr;
+
+            for (size_t shift = m_vma_count; shift > idx + 1U; --shift) {
+                m_vmas[shift] = m_vmas[shift - 1U];
+            }
+            m_vmas[idx + 1U] = tail_vma;
+            ++m_vma_count;
+            idx += 2U;
+            continue;
+        }
+
+        if (trim_front) {
+            m_vmas[idx].start_vaddr = end_vaddr;
+            m_vmas[idx].file_offset =
+                cur.file_offset + static_cast<uint64_t>(end_vaddr - cur.start_vaddr);
+            ++idx;
+            continue;
+        }
+
+        if (trim_back) {
+            m_vmas[idx].end_vaddr = start_vaddr;
+            ++idx;
+            continue;
+        }
+
+        release_vma_inode(m_vmas[idx]);
+        for (size_t shift = idx; shift + 1U < m_vma_count; ++shift) {
+            m_vmas[shift] = m_vmas[shift + 1U];
+        }
+        --m_vma_count;
+        m_vmas[m_vma_count] = Vma{};
+    }
+
+    return true;
+}
+
+bool AddressSpace::protect_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
+                                     HAL::PageFlags new_flags, uint64_t new_prot) noexcept {
+    if (start_vaddr >= end_vaddr) {
+        return false;
+    }
+    if (m_vmas == nullptr) {
+        return true;
+    }
+
+    size_t idx = 0U;
+    while (idx < m_vma_count) {
+        const Vma cur = m_vmas[idx];
+        if (end_vaddr <= cur.start_vaddr || start_vaddr >= cur.end_vaddr) {
+            ++idx;
+            continue;
+        }
+
+        const bool trim_front = (start_vaddr <= cur.start_vaddr) && (end_vaddr < cur.end_vaddr);
+        const bool trim_back = (start_vaddr > cur.start_vaddr) && (end_vaddr >= cur.end_vaddr);
+        const bool split_middle = (start_vaddr > cur.start_vaddr) && (end_vaddr < cur.end_vaddr);
+
+        if (split_middle) {
+            if (m_vma_count + 2U > MAX_VMAS) {
+                return false;
+            }
+
+            Vma mid_vma{
+                .start_vaddr = start_vaddr,
+                .end_vaddr = end_vaddr,
+                .page_flags = new_flags,
+                .prot = new_prot,
+                .map_flags = cur.map_flags,
+                .inode = cur.inode,
+                .file_offset =
+                    cur.file_offset + static_cast<uint64_t>(start_vaddr - cur.start_vaddr),
+            };
+            Vma tail_vma{
+                .start_vaddr = end_vaddr,
+                .end_vaddr = cur.end_vaddr,
+                .page_flags = cur.page_flags,
+                .prot = cur.prot,
+                .map_flags = cur.map_flags,
+                .inode = cur.inode,
+                .file_offset = cur.file_offset + static_cast<uint64_t>(end_vaddr - cur.start_vaddr),
+            };
+            retain_vma_inode(mid_vma);
+            retain_vma_inode(tail_vma);
+
+            m_vmas[idx].end_vaddr = start_vaddr;
+
+            for (size_t shift = m_vma_count + 1U; shift > idx + 2U; --shift) {
+                m_vmas[shift] = m_vmas[shift - 2U];
+            }
+            m_vmas[idx + 1U] = mid_vma;
+            m_vmas[idx + 2U] = tail_vma;
+            m_vma_count += 2U;
+            idx += 3U;
+            continue;
+        }
+
+        if (trim_front) {
+            if (m_vma_count >= MAX_VMAS) {
+                return false;
+            }
+
+            Vma head_vma{
+                .start_vaddr = cur.start_vaddr,
+                .end_vaddr = end_vaddr,
+                .page_flags = new_flags,
+                .prot = new_prot,
+                .map_flags = cur.map_flags,
+                .inode = cur.inode,
+                .file_offset = cur.file_offset,
+            };
+            retain_vma_inode(head_vma);
+
+            m_vmas[idx].start_vaddr = end_vaddr;
+            m_vmas[idx].file_offset =
+                cur.file_offset + static_cast<uint64_t>(end_vaddr - cur.start_vaddr);
+
+            for (size_t shift = m_vma_count; shift > idx; --shift) {
+                m_vmas[shift] = m_vmas[shift - 1U];
+            }
+            m_vmas[idx] = head_vma;
+            ++m_vma_count;
+            idx += 2U;
+            continue;
+        }
+
+        if (trim_back) {
+            if (m_vma_count >= MAX_VMAS) {
+                return false;
+            }
+
+            Vma tail_vma{
+                .start_vaddr = start_vaddr,
+                .end_vaddr = cur.end_vaddr,
+                .page_flags = new_flags,
+                .prot = new_prot,
+                .map_flags = cur.map_flags,
+                .inode = cur.inode,
+                .file_offset =
+                    cur.file_offset + static_cast<uint64_t>(start_vaddr - cur.start_vaddr),
+            };
+            retain_vma_inode(tail_vma);
+
+            m_vmas[idx].end_vaddr = start_vaddr;
+
+            for (size_t shift = m_vma_count; shift > idx + 1U; --shift) {
+                m_vmas[shift] = m_vmas[shift - 1U];
+            }
+            m_vmas[idx + 1U] = tail_vma;
+            ++m_vma_count;
+            idx += 2U;
+            continue;
+        }
+
+        m_vmas[idx].page_flags = new_flags;
+        m_vmas[idx].prot = new_prot;
+        ++idx;
+    }
+
+    return true;
+}
 
 Result<AddressSpace, AddressSpaceError> AddressSpace::create() noexcept {
     const uintptr_t root_phys = HAL::AddressSpaceBackend::create_root();
@@ -53,6 +373,7 @@ uintptr_t AddressSpace::current_root_paddr() noexcept {
 }
 
 void AddressSpace::destroy() noexcept {
+    clear_vmas();
     if (m_root_paddr != 0U) {
         HAL::AddressSpaceBackend::destroy_root(m_root_paddr);
         m_root_paddr = 0U;
@@ -173,6 +494,17 @@ Result<AddressSpace, AddressSpaceError> AddressSpace::clone() const noexcept {
     AddressSpace dst_space = static_cast<AddressSpace&&>(dst_res.value());
     if (!HAL::AddressSpaceBackend::clone_user_space(m_root_paddr, dst_space.root_paddr())) {
         return AddressSpaceError::OutOfMemory;
+    }
+
+    if (m_vmas != nullptr) {
+        for (size_t idx = 0U; idx < m_vma_count; ++idx) {
+            const Vma& src_vma = m_vmas[idx];
+            if (!dst_space.add_vma(src_vma.start_vaddr, src_vma.end_vaddr, src_vma.page_flags,
+                                   src_vma.prot, src_vma.map_flags, src_vma.inode,
+                                   src_vma.file_offset)) {
+                return AddressSpaceError::OutOfMemory;
+            }
+        }
     }
 
     return dst_space;

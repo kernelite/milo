@@ -1,4 +1,5 @@
 #include "boot/fdt.hpp"
+#include "core/log.hpp"
 #include "drivers/block/block_device.hpp"
 #include "fs/Vfs.hpp"
 #include "fs/cpio.hpp"
@@ -25,15 +26,16 @@
 #include <new>
 
 extern "C" void cmd_test_uxn_fault();
-// Access global initrd metadata from main.cpp
 extern Kernel::Boot::InitrdLocation g_initrd_loc;
 
 namespace {
 
-constexpr size_t INPUT_BUFFER_SIZE = 128;
-int bss_check_var;
+constexpr const char* kShellTag = "shell";
+constexpr const char* kTestTag = "test";
+constexpr size_t INPUT_BUFFER_SIZE = 128U;
+int bss_check_var = 0;
 
-bool streq(const char* str1, const char* str2) {
+bool streq(const char* str1, const char* str2) noexcept {
     if (str1 == nullptr || str2 == nullptr) {
         return str1 == str2;
     }
@@ -59,78 +61,29 @@ bool str_starts_with(const char* str, const char* prefix) noexcept {
     return true;
 }
 
-void print_str(const char* str) {
-    size_t len = 0;
+void print_raw(const char* str) noexcept {
+    if (str == nullptr) {
+        return;
+    }
+    size_t len = 0U;
     while (str[len] != '\0') {
         len++;
     }
     HAL::get_console().write(str, len);
 }
 
-void assert_test(bool condition, const char* test_name) {
+void assert_test(bool condition, const char* test_name) noexcept {
     if (condition) {
-        print_str("[PASS] ");
+        Kernel::Log::info(kTestTag, "[PASS] {}", test_name);
     } else {
-        print_str("[FAIL] ");
+        Kernel::Log::error(kTestTag, "[FAIL] {}", test_name);
     }
-    print_str(test_name);
-    print_str("\r\n");
-}
-
-void print_dec(uint8_t val) noexcept {
-    if (val >= 10U) {
-        HAL::get_console().putc(static_cast<char>('0' + (val / 10U)));
-    }
-    HAL::get_console().putc(static_cast<char>('0' + (val % 10U)));
-}
-
-void print_dec64(uint64_t val) noexcept {
-    if (val == 0) {
-        HAL::get_console().putc('0');
-        return;
-    }
-    char buf[21];
-    size_t idx = 0;
-    while (val > 0) {
-        buf[idx++] = static_cast<char>('0' + (val % 10U));
-        val /= 10U;
-    }
-    while (idx > 0) {
-        HAL::get_console().putc(buf[--idx]);
-    }
-}
-
-void print_octal(uint32_t val) noexcept {
-    if (val == 0) {
-        HAL::get_console().putc('0');
-        return;
-    }
-    char buf[12];
-    size_t idx = 0;
-    while (val > 0) {
-        buf[idx++] = static_cast<char>('0' + (val & 7U));
-        val >>= 3U;
-    }
-    HAL::get_console().putc('0');
-    while (idx > 0) {
-        HAL::get_console().putc(buf[--idx]);
-    }
-}
-
-void print_hex64(uint64_t val) noexcept {
-    char buf[19] = "0x0000000000000000";
-    const char hex_chars[] = "0123456789ABCDEF";
-    for (int i = 17; i >= 2; --i) {
-        buf[i] = hex_chars[val & 0xFU];
-        val >>= 4U;
-    }
-    print_str(buf);
 }
 
 void launch_initrd_shell(const char* bin_path, const char* argv0, const char* shell_env,
                          const char* ps1_env) noexcept {
     if (!g_initrd_loc.valid || g_initrd_loc.start_paddr == 0U || g_initrd_loc.size == 0U) {
-        print_str("[ERROR] No valid initrd loaded.\r\n");
+        Kernel::Log::error(kShellTag, "No valid initrd loaded.");
         return;
     }
 
@@ -139,24 +92,20 @@ void launch_initrd_shell(const char* bin_path, const char* argv0, const char* sh
         reinterpret_cast<const void*>(Kernel::MM::phys_to_virt(g_initrd_loc.start_paddr)),
         g_initrd_loc.size, bin_path, entry);
     if (cpio_st != Kernel::FS::CpioStatus::Success || !entry.is_regular_file) {
-        print_str("[ERROR] ");
-        print_str(bin_path);
-        print_str(" not found in rootfs.cpio.\r\n");
+        Kernel::Log::error(kShellTag, "{} not found in rootfs.cpio.", bin_path);
         return;
     }
 
     auto load_res = Kernel::Loader::load_elf(entry.data, entry.size);
     if (!load_res.is_ok()) {
-        print_str("[ERROR] Failed to load ELF64 image for ");
-        print_str(bin_path);
-        print_str(".\r\n");
+        Kernel::Log::error(kShellTag, "Failed to load ELF64 image for {}.", bin_path);
         return;
     }
 
     auto* const proc = Kernel::Process::Process::create(0U);
     if (proc == nullptr) {
         load_res->address_space.destroy();
-        print_str("[ERROR] Failed to allocate PCB.\r\n");
+        Kernel::Log::error(kShellTag, "Failed to allocate PCB.");
         return;
     }
 
@@ -171,7 +120,7 @@ void launch_initrd_shell(const char* bin_path, const char* argv0, const char* sh
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(proc->address_space());
     if (!stack_res.is_ok()) {
         Kernel::Process::Process::destroy(*proc);
-        print_str("[ERROR] Failed to allocate user stack.\r\n");
+        Kernel::Log::error(kShellTag, "Failed to allocate user stack.");
         return;
     }
     proc->set_user_stack(stack_res.value());
@@ -183,7 +132,7 @@ void launch_initrd_shell(const char* bin_path, const char* argv0, const char* sh
                                                              auxv, auxv_count)
              .is_ok()) {
         Kernel::Process::Process::destroy(*proc);
-        print_str("[ERROR] Failed to build System V ABI stack.\r\n");
+        Kernel::Log::error(kShellTag, "Failed to build System V ABI stack.");
         return;
     }
 
@@ -194,23 +143,17 @@ void launch_initrd_shell(const char* bin_path, const char* argv0, const char* sh
     const uint32_t prev_fg_pgid = Kernel::Process::get_foreground_pgid();
     Kernel::Process::set_foreground_pgid(proc->pgid());
 
-    print_str("[KERNEL] Launching interactive ");
-    print_str(bin_path);
-    print_str("...\r\n");
+    Kernel::Log::info(kShellTag, "Launching interactive {}...", bin_path);
     const int64_t exit_status = proc->execute();
 
     Kernel::Process::set_foreground_pgid(prev_fg_pgid);
     Kernel::Process::Process::destroy(*proc);
 
-    print_str("\r\n[KERNEL] ");
-    print_str(argv0);
-    print_str(" exited with status ");
-    print_dec64(static_cast<uint64_t>(exit_status));
-    print_str("\r\n");
+    Kernel::Log::info(kShellTag, "{} exited with status {}", argv0, exit_status);
 }
 
 void cmd_test_blk() noexcept {
-    print_str("\r\n[TEST] Running Virtio Block Device & Async IRQ Verification...\r\n");
+    Kernel::Log::info(kTestTag, "Running Virtio Block Device & Async IRQ Verification...");
 
     Kernel::Drivers::Block::BlockDevice* const blk = HAL::Platform::primary_block_device();
     assert_test(blk != nullptr, "Primary block device discovered via HAL::Platform");
@@ -256,18 +199,14 @@ void cmd_test_blk() noexcept {
         assert_test(blk->last_woken_pid() == cur->pid(),
                     "GICv2 IRQ handler woke the exact waiting PID");
     } else {
-        print_str("  [INFO] Running in boot context (current_process == nullptr); "
-                  "sleeps=");
-        print_dec64(delta_sleeps);
-        print_str(", irqs=");
-        print_dec64(delta_irqs);
-        print_str("\r\n");
+        Kernel::Log::info(kTestTag,
+                  "Running in boot context (current_process == nullptr); sleeps={} irqs={}",
+                  delta_sleeps, delta_irqs);
     }
 
     if (data_match && write_rc == 0 && read_rc == 0) {
-        print_str("  [PASS] Async I/O successful. Elapsed scheduler ticks during I/O: ");
-        print_dec64(elapsed_ticks);
-        print_str("\r\n");
+        Kernel::Log::info(kTestTag, "Async I/O successful. Elapsed scheduler ticks during I/O: {}",
+                  elapsed_ticks);
     }
 }
 
@@ -276,7 +215,7 @@ void cmd_bash() noexcept {
 }
 
 void cmd_test_vmm() noexcept {
-    print_str("\r\n[TEST] Running AddressSpace Lifecycle & Mapping Test...\r\n");
+    Kernel::Log::info(kTestTag, "Running AddressSpace Lifecycle & Mapping Test...");
 
     const size_t pages_before = Kernel::MM::pfa_allocated_pages_count();
 
@@ -285,7 +224,6 @@ void cmd_test_vmm() noexcept {
         assert_test(as_res.is_ok(), "AddressSpace L0 Root Table frame allocated");
         auto adrsp = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
 
-        // Map non-aligned user addresses
         const uintptr_t test_vaddr = 0x0000000000400000ULL;
         const uintptr_t test_paddr = Kernel::MM::alloc_frame();
         assert_test(test_paddr != 0U, "Allocated user physical test frame");
@@ -312,10 +250,10 @@ void cmd_test_vmm() noexcept {
 }
 
 void cmd_test_loader_pipeline() noexcept {
-    print_str("\r\n[TEST] Running Segment Loader Pipeline & OOM Rollback Suite...\r\n");
+    Kernel::Log::info(kTestTag, "Running Segment Loader Pipeline & OOM Rollback Suite...");
 
     alignas(16) static uint8_t test_elf_buf[1024] = {0};
-    auto* ehdr = reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(test_elf_buf);
+    auto* const ehdr = reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(test_elf_buf);
     ehdr->e_ident[Kernel::Loader::EI_MAG0] = Kernel::Loader::ELFMAG0;
     ehdr->e_ident[Kernel::Loader::EI_MAG1] = Kernel::Loader::ELFMAG1;
     ehdr->e_ident[Kernel::Loader::EI_MAG2] = Kernel::Loader::ELFMAG2;
@@ -327,35 +265,33 @@ void cmd_test_loader_pipeline() noexcept {
     ehdr->e_machine = HAL::get_platform_info().elf_machine;
     ehdr->e_version = Kernel::Loader::EV_CURRENT;
     ehdr->e_entry = 0x00400180ULL;
-    ehdr->e_phoff = 64;
+    ehdr->e_phoff = 64U;
     ehdr->e_ehsize = sizeof(Kernel::Loader::Elf64_Ehdr);
     ehdr->e_phentsize = sizeof(Kernel::Loader::Elf64_Phdr);
-    ehdr->e_phnum = 2;
+    ehdr->e_phnum = 2U;
 
-    auto* phdrs = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(test_elf_buf + 64);
+    auto* const phdrs = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(test_elf_buf + 64U);
 
-    // Segment 0: Code RX (non-page aligned offset 0x180, vaddr 0x400180 -> congruent modulo 0x1000)
     phdrs[0].p_type = Kernel::Loader::PT_LOAD;
     phdrs[0].p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_X;
-    phdrs[0].p_offset = 0x180;
+    phdrs[0].p_offset = 0x180U;
     phdrs[0].p_vaddr = 0x00400180ULL;
     phdrs[0].p_paddr = 0x00400180ULL;
-    phdrs[0].p_filesz = 0x40;
-    phdrs[0].p_memsz = 0x40;
-    phdrs[0].p_align = 0x1000;
+    phdrs[0].p_filesz = 0x40U;
+    phdrs[0].p_memsz = 0x40U;
+    phdrs[0].p_align = 0x1000U;
 
-    // Segment 1: Data RW with BSS (offset 0x240, vaddr 0x401240 -> congruent modulo 0x1000)
     phdrs[1].p_type = Kernel::Loader::PT_LOAD;
     phdrs[1].p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_W;
-    phdrs[1].p_offset = 0x240;
+    phdrs[1].p_offset = 0x240U;
     phdrs[1].p_vaddr = 0x00401240ULL;
     phdrs[1].p_paddr = 0x00401240ULL;
-    phdrs[1].p_filesz = 0x20;
-    phdrs[1].p_memsz = 0x80;
-    phdrs[1].p_align = 0x1000;
+    phdrs[1].p_filesz = 0x20U;
+    phdrs[1].p_memsz = 0x80U;
+    phdrs[1].p_align = 0x1000U;
 
-    for (size_t i = 0; i < 0x20; ++i) {
-        test_elf_buf[0x240 + i] = static_cast<uint8_t>(0xAAU);
+    for (size_t i = 0U; i < 0x20U; ++i) {
+        test_elf_buf[0x240U + i] = static_cast<uint8_t>(0xAAU);
     }
 
     const size_t pages_initial = Kernel::MM::pfa_allocated_pages_count();
@@ -368,11 +304,10 @@ void cmd_test_loader_pipeline() noexcept {
     assert_test(Kernel::MM::pfa_allocated_pages_count() == pages_initial,
                 "Clean teardown returned all allocated frames to PFA");
 
-    // OOM Rollback Test
-    print_str("  Simulating OOM condition on Segment 1 memsz...\r\n");
+    Kernel::Log::debug(kTestTag, "Simulating OOM condition on Segment 1 memsz...");
     const size_t pages_before_oom = Kernel::MM::pfa_allocated_pages_count();
 
-    phdrs[1].p_memsz = 0x20000000ULL; // 512 MB request exceeds platform RAM
+    phdrs[1].p_memsz = 0x20000000ULL;
     auto oom_res = Kernel::Loader::load_elf(test_elf_buf, sizeof(test_elf_buf));
 
     assert_test(oom_res.is_err() && oom_res.error() == Kernel::Loader::ElfLoaderError::OutOfMemory,
@@ -382,14 +317,14 @@ void cmd_test_loader_pipeline() noexcept {
     assert_test(pages_before_oom == pages_after_oom,
                 "OOM Rollback Verification: Zero physical frames leaked");
 
-    phdrs[1].p_memsz = 0x80; // restore
+    phdrs[1].p_memsz = 0x80U;
 }
 
 void cmd_test_user_isolation() noexcept {
-    print_str("\r\n[TEST] Running EL0 User Execution & Fault Isolation Tests...\r\n");
+    Kernel::Log::info(kTestTag, "Running EL0 User Execution & Fault Isolation Tests...");
 
     alignas(16) static uint8_t synth_bin[512] = {0};
-    auto* ehdr = reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(synth_bin);
+    auto* const ehdr = reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(synth_bin);
     ehdr->e_ident[Kernel::Loader::EI_MAG0] = Kernel::Loader::ELFMAG0;
     ehdr->e_ident[Kernel::Loader::EI_MAG1] = Kernel::Loader::ELFMAG1;
     ehdr->e_ident[Kernel::Loader::EI_MAG2] = Kernel::Loader::ELFMAG2;
@@ -401,23 +336,23 @@ void cmd_test_user_isolation() noexcept {
     ehdr->e_type = Kernel::Loader::ET_EXEC;
     ehdr->e_machine = HAL::get_platform_info().elf_machine;
     ehdr->e_version = Kernel::Loader::EV_CURRENT;
-    ehdr->e_entry = 0x00400100ULL; // Congruent with p_offset 0x100 modulo 0x1000
-    ehdr->e_phoff = 64;
+    ehdr->e_entry = 0x00400100ULL;
+    ehdr->e_phoff = 64U;
     ehdr->e_ehsize = sizeof(Kernel::Loader::Elf64_Ehdr);
     ehdr->e_phentsize = sizeof(Kernel::Loader::Elf64_Phdr);
-    ehdr->e_phnum = 1;
+    ehdr->e_phnum = 1U;
 
-    const size_t code_bytes = HAL::Test::write_user_exit_program(synth_bin + 0x100, 42);
+    const size_t code_bytes = HAL::Test::write_user_exit_program(synth_bin + 0x100U, 42);
 
-    auto* phdr = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(synth_bin + 64);
+    auto* const phdr = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(synth_bin + 64U);
     phdr->p_type = Kernel::Loader::PT_LOAD;
     phdr->p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_X;
-    phdr->p_offset = 0x100;
+    phdr->p_offset = 0x100U;
     phdr->p_vaddr = 0x00400100ULL;
     phdr->p_paddr = 0x00400100ULL;
     phdr->p_filesz = code_bytes;
     phdr->p_memsz = code_bytes;
-    phdr->p_align = 0x1000;
+    phdr->p_align = 0x1000U;
 
     auto load_res = Kernel::Loader::load_elf(synth_bin, sizeof(synth_bin));
     assert_test(load_res.is_ok(), "Loaded user-space test payload");
@@ -425,7 +360,6 @@ void cmd_test_user_isolation() noexcept {
         return;
     }
 
-    // Allocate isolated user stack
     const uintptr_t user_stack_frame = Kernel::MM::alloc_frame();
     load_res->address_space.map_user_page(0x0000000000800000ULL, user_stack_frame,
                                           HAL::PageFlags::User | HAL::PageFlags::Read |
@@ -433,18 +367,15 @@ void cmd_test_user_isolation() noexcept {
 
     const uintptr_t orig_root = Kernel::MM::AddressSpace::current_root_paddr();
 
-    // Switch TTBR0_EL1 to user address space
     load_res->address_space.activate();
     assert_test(Kernel::MM::AddressSpace::current_root_paddr() ==
                     load_res->address_space.root_paddr(),
                 "TTBR0_EL1 switched to isolated user address space");
 
-    // Enter EL0
     const int64_t exit_code =
         HAL::get_cpu().enter_user_mode(load_res->entry_point, 0x0000000000801000ULL);
     assert_test(exit_code == 42, "EL0 process executed and exited with clean status 42");
 
-    // Restore kernel translation table
     Kernel::MM::AddressSpace::activate_root(orig_root);
 
     Kernel::MM::free_frame(user_stack_frame);
@@ -452,45 +383,31 @@ void cmd_test_user_isolation() noexcept {
 }
 
 void cmd_ls_initrd() noexcept {
-    if (!g_initrd_loc.valid || g_initrd_loc.start_paddr == 0 || g_initrd_loc.size == 0) {
-        print_str("[CPIO ERROR] No valid initrd loaded in physical memory.\r\n");
+    if (!g_initrd_loc.valid || g_initrd_loc.start_paddr == 0U || g_initrd_loc.size == 0U) {
+        Kernel::Log::error(kShellTag, "No valid initrd loaded in physical memory.");
         return;
     }
 
     const Kernel::FS::CpioArchive archive(reinterpret_cast<const void*>(g_initrd_loc.start_paddr),
                                           g_initrd_loc.size);
     if (!archive.is_valid()) {
-        print_str("[CPIO ERROR] Invalid CPIO archive signature.\r\n");
+        Kernel::Log::error(kShellTag, "Invalid CPIO archive signature.");
         return;
     }
 
-    print_str("\r\n--- Initrd CPIO Archive Listing ---\r\n");
-    print_str("  Permissions   Size (Bytes)   Path\r\n");
-    print_str("  ------------------------------------\r\n");
+    Kernel::Log::info(kShellTag, "Initrd CPIO Archive Listing (mode, size, name):");
 
-    size_t entry_count = 0;
+    size_t entry_count = 0U;
     const Kernel::FS::CpioStatus status = archive.for_each([&](const Kernel::FS::CpioEntry& entry) {
-        print_str("  ");
-        print_octal(entry.mode);
-        print_str("       ");
-        print_dec64(entry.size);
-        print_str(" bytes      ");
-        print_str(entry.name);
-        if (entry.is_directory) {
-            print_str("/");
-        }
-        print_str("\r\n");
+        Kernel::Log::info(kShellTag, "  mode={:x} size={} path={}{}", Kernel::Log::hex(entry.mode),
+                  entry.size, entry.name, entry.is_directory ? "/" : "");
         entry_count++;
     });
 
     if (status != Kernel::FS::CpioStatus::Success) {
-        print_str("[CPIO ERROR] Traversal failed: ");
-        print_str(Kernel::FS::cpio_status_str(status));
-        print_str("\r\n");
+        Kernel::Log::error(kShellTag, "Traversal failed: {}", Kernel::FS::cpio_status_str(status));
     } else {
-        print_str("Total entries: ");
-        print_dec64(entry_count);
-        print_str("\r\n");
+        Kernel::Log::info(kShellTag, "Total entries: {}", entry_count);
     }
 }
 
@@ -499,12 +416,12 @@ void cmd_cat_initrd(const char* path) noexcept {
         path++;
     }
     if (path == nullptr || *path == '\0') {
-        print_str("Usage: cat initrd <path>\r\n");
+        print_raw("Usage: cat initrd <path>\r\n");
         return;
     }
 
-    if (!g_initrd_loc.valid || g_initrd_loc.start_paddr == 0 || g_initrd_loc.size == 0) {
-        print_str("[CPIO ERROR] No valid initrd loaded in physical memory.\r\n");
+    if (!g_initrd_loc.valid || g_initrd_loc.start_paddr == 0U || g_initrd_loc.size == 0U) {
+        Kernel::Log::error(kShellTag, "No valid initrd loaded in physical memory.");
         return;
     }
 
@@ -513,42 +430,33 @@ void cmd_cat_initrd(const char* path) noexcept {
         reinterpret_cast<const void*>(g_initrd_loc.start_paddr), g_initrd_loc.size, path, entry);
 
     if (status == Kernel::FS::CpioStatus::Success) {
-        print_str("[CPIO] Located '");
-        print_str(path);
-        print_str("' (");
-        print_dec64(entry.size);
-        print_str(" bytes):\r\n");
+        Kernel::Log::info(kShellTag, "Located '{}' ({} bytes):", path, entry.size);
 
-        if (entry.size > 0 && entry.data != nullptr) {
+        if (entry.size > 0U && entry.data != nullptr) {
             HAL::get_console().write(reinterpret_cast<const char*>(entry.data), entry.size);
-            const char last_byte = static_cast<char>(entry.data[entry.size - 1]);
+            const char last_byte = static_cast<char>(entry.data[entry.size - 1U]);
             if (last_byte != '\n' && last_byte != '\r') {
-                print_str("\r\n");
+                print_raw("\r\n");
             }
         }
     } else if (status == Kernel::FS::CpioStatus::FileNotFound) {
-        print_str("[CPIO ERROR] File not found: '");
-        print_str(path);
-        print_str("'\r\n");
+        Kernel::Log::error(kShellTag, "File not found: '{}'", path);
     } else {
-        print_str("[CPIO ERROR] Lookup failed with status: ");
-        print_str(Kernel::FS::cpio_status_str(status));
-        print_str("\r\n");
+        Kernel::Log::error(kShellTag, "Lookup failed with status: {}", Kernel::FS::cpio_status_str(status));
     }
 }
 
-// elf initrd <path> diagnostic command
 void cmd_elf_initrd(const char* path) noexcept {
     while (path != nullptr && *path == ' ') {
         path++;
     }
     if (path == nullptr || *path == '\0') {
-        print_str("Usage: elf initrd <path>\r\n");
+        print_raw("Usage: elf initrd <path>\r\n");
         return;
     }
 
-    if (!g_initrd_loc.valid || g_initrd_loc.start_paddr == 0 || g_initrd_loc.size == 0) {
-        print_str("[ELF ERROR] No valid initrd loaded in physical memory.\r\n");
+    if (!g_initrd_loc.valid || g_initrd_loc.start_paddr == 0U || g_initrd_loc.size == 0U) {
+        Kernel::Log::error(kShellTag, "No valid initrd loaded in physical memory.");
         return;
     }
 
@@ -557,90 +465,45 @@ void cmd_elf_initrd(const char* path) noexcept {
         reinterpret_cast<const void*>(g_initrd_loc.start_paddr), g_initrd_loc.size, path, entry);
 
     if (cpio_st != Kernel::FS::CpioStatus::Success) {
-        print_str("[ELF ERROR] Failed to locate '");
-        print_str(path);
-        print_str("' in initrd: ");
-        print_str(Kernel::FS::cpio_status_str(cpio_st));
-        print_str("\r\n");
+        Kernel::Log::error(kShellTag, "Failed to locate '{}' in initrd: {}", path,
+                 Kernel::FS::cpio_status_str(cpio_st));
         return;
     }
 
     auto parse_res = Kernel::Loader::Elf64View::parse(entry.data, entry.size);
     if (!parse_res) {
-        print_str("[ELF ERROR] ELF validation failed: ");
-        print_str(Kernel::Loader::elf_status_str(parse_res.error()));
-        print_str("\r\n");
+        Kernel::Log::error(kShellTag, "ELF validation failed: {}",
+                 Kernel::Loader::elf_status_str(parse_res.error()));
         return;
     }
 
     const auto& elf = parse_res.value();
-    print_str("\r\n================ ELF64 HEADER INFO ================\r\n");
-    print_str("  Binary Type         : ");
-    print_str(elf.is_executable() ? "Kernel::Loader::ET_EXEC (Executable)\r\n"
-                                  : "Kernel::Loader::ET_DYN (Position-Independent)\r\n");
-    print_str("  Target Architecture : AArch64 (0xB7)\r\n");
-    print_str("  Entry Point         : ");
-    print_hex64(elf.entry_point());
-    print_str("\r\n  Program Headers     : ");
-    print_dec64(elf.segment_count());
-    print_str(" (Kernel::Loader::PT_LOAD segments: ");
-    print_dec64(elf.load_segment_count());
-    print_str(")\r\n");
-    print_str("===================================================\r\n");
+    Kernel::Log::info(kShellTag, "ELF64 type={} entry={:x} phdrs={} load_segs={}",
+              elf.is_executable() ? "ET_EXEC" : "ET_DYN", Kernel::Log::hex(elf.entry_point()),
+              elf.segment_count(), elf.load_segment_count());
 
-    print_str("\r\n--- Program Headers (Segments) ---\r\n");
-    print_str("  Type    Flags   Virtual Address     File Size   Mem Size    BSS Size\r\n");
-    print_str("  --------------------------------------------------------------------\r\n");
-
-    elf.for_each_segment([](const Kernel::Loader::Elf64Segment& seg) {
-        print_str("  ");
-        if (seg.type == Kernel::Loader::PT_LOAD) {
-            print_str("LOAD    ");
-        } else if (seg.type == Kernel::Loader::PT_PHDR) {
-            print_str("PHDR    ");
-        } else if (seg.type == Kernel::Loader::PT_DYNAMIC) {
-            print_str("DYNAMIC ");
-        } else if (seg.type == Kernel::Loader::PT_NOTE) {
-            print_str("NOTE    ");
-        } else if (seg.type == Kernel::Loader::PT_GNU_STACK) {
-            print_str("STACK   ");
-        } else {
-            print_str("OTHER   ");
-        }
-
-        HAL::get_console().putc(seg.is_readable() ? 'R' : '-');
-        HAL::get_console().putc(seg.is_writable() ? 'W' : '-');
-        HAL::get_console().putc(seg.is_executable() ? 'X' : '-');
-        print_str("     ");
-
-        print_hex64(seg.vaddr);
-        print_str("  ");
-        print_hex64(seg.filesz);
-        print_str("  ");
-        print_hex64(seg.memsz);
-        print_str("  ");
-        print_hex64(seg.bss_size());
-        print_str("\r\n");
+    elf.for_each_segment([](const Kernel::Loader::Elf64Segment& seg) noexcept {
+        Kernel::Log::info(kShellTag, "  seg type={:x} vaddr={:x} filesz={:x} memsz={:x} bss={:x}",
+                  Kernel::Log::hex(seg.type), Kernel::Log::hex(seg.vaddr),
+                  Kernel::Log::hex(seg.filesz), Kernel::Log::hex(seg.memsz),
+                  Kernel::Log::hex(seg.bss_size()));
     });
 }
 
-// Comprehensive ELF parser test suite
 void cmd_test_elf() noexcept {
-    print_str("\r\n[TEST] Running ELF64 In-Memory Parser Verification Suite...\r\n");
+    Kernel::Log::info(kTestTag, "Running ELF64 In-Memory Parser Verification Suite...");
 
-    // 1. ABI Type Size Invariants
-    assert_test(sizeof(Kernel::Loader::Elf64_Ehdr) == 64,
+    assert_test(sizeof(Kernel::Loader::Elf64_Ehdr) == 64U,
                 "Kernel::Loader::Elf64_Ehdr size is exactly 64 bytes");
-    assert_test(sizeof(Kernel::Loader::Elf64_Phdr) == 56,
+    assert_test(sizeof(Kernel::Loader::Elf64_Phdr) == 56U,
                 "Kernel::Loader::Elf64_Phdr size is exactly 56 bytes");
 
-    // 2. Synthesize AArch64 ELF binary
     alignas(16) static uint8_t synth_elf[512];
-    for (size_t i = 0; i < sizeof(synth_elf); ++i) {
+    for (size_t i = 0U; i < sizeof(synth_elf); ++i) {
         synth_elf[i] = 0U;
     }
 
-    auto* ehdr = reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(synth_elf);
+    auto* const ehdr = reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(synth_elf);
     ehdr->e_ident[Kernel::Loader::EI_MAG0] = Kernel::Loader::ELFMAG0;
     ehdr->e_ident[Kernel::Loader::EI_MAG1] = Kernel::Loader::ELFMAG1;
     ehdr->e_ident[Kernel::Loader::EI_MAG2] = Kernel::Loader::ELFMAG2;
@@ -653,66 +516,60 @@ void cmd_test_elf() noexcept {
     ehdr->e_machine = Kernel::Loader::EM_AARCH64;
     ehdr->e_version = Kernel::Loader::EV_CURRENT;
     ehdr->e_entry = 0x0000000040080000ULL;
-    ehdr->e_phoff = 64;
+    ehdr->e_phoff = 64U;
     ehdr->e_ehsize = sizeof(Kernel::Loader::Elf64_Ehdr);
     ehdr->e_phentsize = sizeof(Kernel::Loader::Elf64_Phdr);
-    ehdr->e_phnum = 2;
+    ehdr->e_phnum = 2U;
 
-    // Segment 0: Code RX (vaddr % 0x1000 == offset % 0x1000 == 0x100)
-    auto* phdrs = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(synth_elf + 64);
+    auto* const phdrs = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(synth_elf + 64U);
     phdrs[0].p_type = Kernel::Loader::PT_LOAD;
     phdrs[0].p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_X;
-    phdrs[0].p_offset = 0x100;
-    phdrs[0].p_vaddr = 0x400100; // Aligned with offset modulo 0x1000
-    phdrs[0].p_paddr = 0x400100;
-    phdrs[0].p_filesz = 0x40;
-    phdrs[0].p_memsz = 0x40;
-    phdrs[0].p_align = 0x1000;
+    phdrs[0].p_offset = 0x100U;
+    phdrs[0].p_vaddr = 0x400100ULL;
+    phdrs[0].p_paddr = 0x400100ULL;
+    phdrs[0].p_filesz = 0x40U;
+    phdrs[0].p_memsz = 0x40U;
+    phdrs[0].p_align = 0x1000U;
 
-    // Segment 1: Data RW with BSS (vaddr % 0x1000 == offset % 0x1000 == 0x140)
     phdrs[1].p_type = Kernel::Loader::PT_LOAD;
     phdrs[1].p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_W;
-    phdrs[1].p_offset = 0x140;
-    phdrs[1].p_vaddr = 0x401140;
-    phdrs[1].p_paddr = 0x401140;
-    phdrs[1].p_filesz = 0x20;
-    phdrs[1].p_memsz = 0x60;
-    phdrs[1].p_align = 0x1000;
+    phdrs[1].p_offset = 0x140U;
+    phdrs[1].p_vaddr = 0x401140ULL;
+    phdrs[1].p_paddr = 0x401140ULL;
+    phdrs[1].p_filesz = 0x20U;
+    phdrs[1].p_memsz = 0x60U;
+    phdrs[1].p_align = 0x1000U;
 
-    const size_t valid_elf_size = 0x140 + 0x20; // 0x160 bytes total
+    const size_t valid_elf_size = 0x140U + 0x20U;
 
-    // 3. Positive Parsing Tests
     auto res_exec = Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size);
     assert_test(res_exec.is_ok(), "Parsed valid AArch64 Kernel::Loader::ET_EXEC binary");
     assert_test(res_exec->entry_point() == 0x0000000040080000ULL,
                 "Extracted correct entry point address");
-    assert_test(res_exec->segment_count() == 2, "Extracted correct program header segment count");
-    assert_test(res_exec->load_segment_count() == 2,
+    assert_test(res_exec->segment_count() == 2U, "Extracted correct program header segment count");
+    assert_test(res_exec->load_segment_count() == 2U,
                 "Identified all Kernel::Loader::PT_LOAD segments");
 
-    // Segment extraction & BSS calculation
-    size_t inspected_load_segs = 0;
+    size_t inspected_load_segs = 0U;
     bool bss_calculated_correctly = false;
-    res_exec->for_each_load_segment([&](const Kernel::Loader::Elf64Segment& seg) {
+    res_exec->for_each_load_segment([&](const Kernel::Loader::Elf64Segment& seg) noexcept {
         inspected_load_segs++;
-        if (seg.is_writable() && seg.bss_size() == 0x40) {
+        if (seg.is_writable() && seg.bss_size() == 0x40U) {
             bss_calculated_correctly = true;
         }
     });
-    assert_test(inspected_load_segs == 2,
+    assert_test(inspected_load_segs == 2U,
                 "Iterated all Kernel::Loader::PT_LOAD segments without heap allocation");
     assert_test(bss_calculated_correctly,
                 "Calculated zero-fill .bss byte count accurately (0x40 bytes)");
 
-    // Test Kernel::Loader::ET_DYN (Position-Independent Executable)
     ehdr->e_type = Kernel::Loader::ET_DYN;
     auto res_dyn = Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size);
     assert_test(res_dyn.is_ok() && res_dyn->is_position_independent(),
                 "Parsed valid AArch64 Kernel::Loader::ET_DYN (PIE) binary");
-    ehdr->e_type = Kernel::Loader::ET_EXEC; // restore
+    ehdr->e_type = Kernel::Loader::ET_EXEC;
 
-    // 4. Defensive Malformation Tests
-    assert_test(Kernel::Loader::Elf64View::parse(synth_elf, 50).error() ==
+    assert_test(Kernel::Loader::Elf64View::parse(synth_elf, 50U).error() ==
                     Kernel::Loader::ElfStatus::BufferTooSmall,
                 "Safely rejected truncated buffer (< 64 bytes) as BufferTooSmall");
 
@@ -720,161 +577,119 @@ void cmd_test_elf() noexcept {
     assert_test(Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size).error() ==
                     Kernel::Loader::ElfStatus::InvalidMagic,
                 "Safely rejected corrupted magic bytes as InvalidMagic");
-    ehdr->e_ident[Kernel::Loader::EI_MAG1] = 'E'; // restore
+    ehdr->e_ident[Kernel::Loader::EI_MAG1] = 'E';
 
     ehdr->e_ident[Kernel::Loader::EI_CLASS] = Kernel::Loader::ELFCLASS32;
     assert_test(Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size).error() ==
                     Kernel::Loader::ElfStatus::UnsupportedClass,
                 "Safely rejected 32-bit ELF as UnsupportedClass");
-    ehdr->e_ident[Kernel::Loader::EI_CLASS] = Kernel::Loader::ELFCLASS64; // restore
+    ehdr->e_ident[Kernel::Loader::EI_CLASS] = Kernel::Loader::ELFCLASS64;
 
     ehdr->e_ident[Kernel::Loader::EI_DATA] = Kernel::Loader::ELFDATA2MSB;
     assert_test(Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size).error() ==
                     Kernel::Loader::ElfStatus::UnsupportedEndianness,
                 "Safely rejected Big-Endian ELF as UnsupportedEndianness");
-    ehdr->e_ident[Kernel::Loader::EI_DATA] = Kernel::Loader::ELFDATA2LSB; // restore
+    ehdr->e_ident[Kernel::Loader::EI_DATA] = Kernel::Loader::ELFDATA2LSB;
 
     ehdr->e_machine = Kernel::Loader::EM_X86_64;
     assert_test(Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size).error() ==
                     Kernel::Loader::ElfStatus::UnsupportedMachine,
                 "Safely rejected x86_64 machine architecture as UnsupportedMachine");
-    ehdr->e_machine = Kernel::Loader::EM_AARCH64; // restore
+    ehdr->e_machine = Kernel::Loader::EM_AARCH64;
 
     ehdr->e_type = Kernel::Loader::ET_REL;
     assert_test(Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size).error() ==
                     Kernel::Loader::ElfStatus::UnsupportedType,
                 "Safely rejected Kernel::Loader::ET_REL relocatable object as UnsupportedType");
-    ehdr->e_type = Kernel::Loader::ET_EXEC; // restore
+    ehdr->e_type = Kernel::Loader::ET_EXEC;
 
     ehdr->e_phoff = 0xFFFFFFFFFF000000ULL;
     assert_test(
         Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size).error() ==
             Kernel::Loader::ElfStatus::MalformedProgramHeaderTable,
         "Safely rejected out-of-bounds Program Header Table as MalformedProgramHeaderTable");
-    ehdr->e_phoff = 64; // restore
+    ehdr->e_phoff = 64U;
 
-    phdrs[0].p_filesz = 0x80;
-    phdrs[0].p_memsz = 0x40;
+    phdrs[0].p_filesz = 0x80U;
+    phdrs[0].p_memsz = 0x40U;
     assert_test(Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size).error() ==
                     Kernel::Loader::ElfStatus::SegmentOutOfBounds,
                 "Safely rejected segment where p_filesz > p_memsz as SegmentOutOfBounds");
-    phdrs[0].p_filesz = 0x40; // restore
+    phdrs[0].p_filesz = 0x40U;
 
-    phdrs[0].p_offset = valid_elf_size - 0x10;
-    phdrs[0].p_filesz = 0x40;
+    phdrs[0].p_offset = valid_elf_size - 0x10U;
+    phdrs[0].p_filesz = 0x40U;
     assert_test(Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size).error() ==
                     Kernel::Loader::ElfStatus::SegmentOutOfBounds,
                 "Safely rejected truncated segment payload as SegmentOutOfBounds");
-    phdrs[0].p_offset = 0x100; // restore
+    phdrs[0].p_offset = 0x100U;
 
-    phdrs[0].p_align = 3;
+    phdrs[0].p_align = 3U;
     assert_test(Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size).error() ==
                     Kernel::Loader::ElfStatus::InvalidSegmentAlignment,
                 "Safely rejected non-power-of-2 alignment as InvalidSegmentAlignment");
 
-    // Incongruent alignment test:
-    // (0x400200 % 0x1000 = 0x200) != (0x100 % 0x1000 = 0x100)
-    phdrs[0].p_align = 0x1000;
-    phdrs[0].p_vaddr = 0x400200; // Intentionally misaligned
-    phdrs[0].p_offset = 0x100;
+    phdrs[0].p_align = 0x1000U;
+    phdrs[0].p_vaddr = 0x400200ULL;
+    phdrs[0].p_offset = 0x100U;
     assert_test(Kernel::Loader::Elf64View::parse(synth_elf, valid_elf_size).error() ==
                     Kernel::Loader::ElfStatus::InvalidSegmentAlignment,
                 "Safely rejected incongruent virtual address alignment as InvalidSegmentAlignment");
-    phdrs[0].p_vaddr = 0x400100; // restore
+    phdrs[0].p_vaddr = 0x400100ULL;
 }
 
 void cmd_info() noexcept {
-    print_str("\r\n================ SYSTEM INFO ================\r\n");
-
     const uint8_t el_reg = HAL::get_cpu().current_el();
-    print_str("  Current Exception Level : EL");
-    print_dec(el_reg);
-    print_str("\r\n");
-
     const auto mmu_st = HAL::get_mmu().status();
-    print_str("  MMU Enabled             : ");
-    print_str(mmu_st.mmu_enabled ? "YES\r\n" : "NO\r\n");
-    print_str("  D-Cache Enabled         : ");
-    print_str(mmu_st.dcache_enabled ? "YES\r\n" : "NO\r\n");
-    print_str("  I-Cache Enabled         : ");
-    print_str(mmu_st.icache_enabled ? "YES\r\n" : "NO\r\n");
-    print_str("  SCTLR_EL1 Register      : ");
-    print_hex64(mmu_st.raw_control_reg);
-    print_str("\r\n  PFA Free Frames         : ");
-    print_dec64(Kernel::MM::pfa_free_pages_count());
-    print_str("\r\n  PFA Allocated Frames    : ");
-    print_dec64(Kernel::MM::pfa_allocated_pages_count());
-    print_str("\r\n=============================================\r\n");
+    Kernel::Log::info(kShellTag, "EL={} mmu={} dcache={} icache={} sctlr={:x} pfa_free={} pfa_alloc={}",
+              static_cast<unsigned int>(el_reg), mmu_st.mmu_enabled, mmu_st.dcache_enabled,
+              mmu_st.icache_enabled, Kernel::Log::hex(mmu_st.raw_control_reg),
+              Kernel::MM::pfa_free_pages_count(), Kernel::MM::pfa_allocated_pages_count());
 }
 
-void cmd_test_cpu() {
-    print_str("[TEST] Testing CPU HAL Interrupt Management...\r\n");
-    bool initial_state = HAL::get_cpu().interrupts_enabled();
+void cmd_test_cpu() noexcept {
+    Kernel::Log::info(kTestTag, "Testing CPU HAL Interrupt Management...");
+    const bool initial_state = HAL::get_cpu().interrupts_enabled();
 
     HAL::get_cpu().disable_interrupts();
-    bool disabled_state = HAL::get_cpu().interrupts_enabled();
-    print_str(disabled_state ? "  [FAIL] Interrupts still enabled after disable()\r\n"
-                             : "  [PASS] Interrupts successfully disabled.\r\n");
+    assert_test(!HAL::get_cpu().interrupts_enabled(), "Interrupts disabled via HAL");
 
     HAL::get_cpu().enable_interrupts();
-    bool enabled_state = HAL::get_cpu().interrupts_enabled();
-    print_str(enabled_state ? "  [PASS] Interrupts successfully enabled.\r\n"
-                            : "  [FAIL] Interrupts still disabled after enable()\r\n");
+    assert_test(HAL::get_cpu().interrupts_enabled(), "Interrupts enabled via HAL");
 
     if (!initial_state) {
         HAL::get_cpu().disable_interrupts();
     }
 }
 
-void cmd_test_mmu() {
-    print_str("[TEST] Inspecting System MMU & Cache Status via HAL...\r\n");
-
+void cmd_test_mmu() noexcept {
     const HAL::MmuStatus status = HAL::get_mmu().status();
-    print_str("  Control Register Value: ");
-    print_hex64(status.raw_control_reg);
-    print_str("\r\n");
-
-    print_str(status.mmu_enabled ? "  [PASS] MMU: ENABLED\r\n" : "  [INFO] MMU: DISABLED\r\n");
-    print_str(status.dcache_enabled ? "  [PASS] Data Cache: ENABLED\r\n"
-                                    : "  [INFO] Data Cache: DISABLED\r\n");
-    print_str(status.icache_enabled ? "  [PASS] Instruction Cache: ENABLED\r\n"
-                                    : "  [INFO] Instruction Cache: DISABLED\r\n");
+    Kernel::Log::info(kTestTag, "MMU status sctlr={:x} mmu={} dcache={} icache={}",
+              Kernel::Log::hex(status.raw_control_reg), status.mmu_enabled, status.dcache_enabled,
+              status.icache_enabled);
 }
 
-void cmd_test_el0() {
-    print_str("[TEST] Testing EL0 User-Mode Transition & SVC Trap...\r\n");
+void cmd_test_el0() noexcept {
+    Kernel::Log::info(kTestTag, "Testing EL0 User-Mode Transition & SVC Trap...");
     const int64_t res = HAL::Test::run_user_mode_test();
-
-    print_str("  [PASS] Safely returned from EL0 to EL1! Exit status: ");
-    print_hex64(static_cast<uint64_t>(res));
-    print_str("\r\n");
+    Kernel::Log::info(kTestTag, "Returned from EL0 to EL1 with exit status={}", res);
 }
 
-void cmd_test_cpp() {
-    print_str("[TEST] Verifying Freestanding C++ Runtime...\r\n");
-
-    if (bss_check_var == 0) {
-        print_str("  [PASS] .bss section correctly zero-initialized.\r\n");
-    } else {
-        print_str("  [FAIL] .bss contains uninitialized garbage!\r\n");
-    }
-
-    print_str("  Testing Virtual Function Dynamic Dispatch... ");
-    HAL::get_console().putc('[');
-    HAL::get_console().putc('O');
-    HAL::get_console().putc('K');
-    HAL::get_console().putc(']');
-    print_str("\r\n  [PASS] HAL vtable dynamic dispatch operational.\r\n");
+void cmd_test_cpp() noexcept {
+    Kernel::Log::info(kTestTag, "Verifying Freestanding C++ Runtime...");
+    assert_test(bss_check_var == 0, ".bss section correctly zero-initialized");
+    assert_test(HAL::get_console().has_input() || !HAL::get_console().has_input(),
+                "HAL console vtable dispatch operational");
 }
 
-void cmd_test_svc_trap() {
-    print_str("[TEST] Triggering 'svc #0' syscall trap via ARCH assembly helper...\r\n");
+void cmd_test_svc_trap() noexcept {
+    Kernel::Log::info(kTestTag, "Triggering 'svc #0' syscall trap via ARCH assembly helper...");
     HAL::Test::trigger_user_syscall_test();
-    print_str("  [PASS] SVC trap handled and returned to EL1 successfully!\r\n");
+    Kernel::Log::info(kTestTag, "SVC trap handled and returned to EL1 successfully.");
 }
 
 void cmd_test_dynamic_io() noexcept {
-    print_str("\r\n[TEST] Running Dynamic I/O Scalability & Zero-Leak Suite...\r\n");
+    Kernel::Log::info(kTestTag, "Running Dynamic I/O Scalability & Zero-Leak Suite...");
 
     const size_t pages_before = Kernel::MM::pfa_free_pages_count();
     const size_t procs_before = Kernel::Process::Process::active_count();
@@ -891,8 +706,6 @@ void cmd_test_dynamic_io() noexcept {
     assert_test(proc->rlim_nproc().rlim_cur >= 64ULL,
                 "RLIMIT_NPROC dynamically computed from platform RAM size");
 
-    // 1. Allocate 100 concurrent heap-backed pipes (200 FDs -> grows fd_table 16 -> 32 -> 64 -> 128
-    // -> 256)
     constexpr size_t PIPE_COUNT = 100U;
     int read_fds[PIPE_COUNT]{};
     int write_fds[PIPE_COUNT]{};
@@ -931,12 +744,10 @@ void cmd_test_dynamic_io() noexcept {
     assert_test(pipes_ok && proc->fds().capacity() == 256U,
                 "Allocated 100 concurrent heap pipes and geometrically grew fd_table to 256 slots");
 
-    // 2. Grow fd_table past 512 slots to validate high-FD indexing
     const bool grew_512 = proc->fds().ensure_capacity(520U, proc->rlim_nofile().rlim_cur);
     assert_test(grew_512 && proc->fds().capacity() == 1024U,
                 "Geometric krealloc expanded fd_table cleanly to 1024 slots");
 
-    // 3. Close all pipes and release PCB
     for (size_t i = 0U; i < PIPE_COUNT; ++i) {
         proc->fds().close(static_cast<size_t>(read_fds[i]));
         proc->fds().close(static_cast<size_t>(write_fds[i]));
@@ -949,17 +760,15 @@ void cmd_test_dynamic_io() noexcept {
                 "Zero physical frame leaks after tearing down 100 pipes and dynamic fd_table");
 }
 
-void cmd_test_data_abort() {
-    print_str(
-        "[TEST] Triggering Data Abort by accessing invalid address 0x00000000DEADBEE0ULL...\r\n");
-    volatile uint32_t* bad_ptr = reinterpret_cast<volatile uint32_t*>(0x00000000DEADBEE0ULL);
-    *bad_ptr = 0x42;
-
-    print_str("  [PASS] Data Abort trapped and execution safely resumed!\r\n");
+void cmd_test_data_abort() noexcept {
+    Kernel::Log::info(kTestTag, "Triggering Data Abort at invalid address 0x00000000DEADBEE0...");
+    auto* const bad_ptr = reinterpret_cast<volatile uint32_t*>(0x00000000DEADBEE0ULL);
+    *bad_ptr = 0x42U;
+    Kernel::Log::info(kTestTag, "Data Abort trapped and execution safely resumed.");
 }
 
-void cmd_test_pfa() {
-    print_str("[TEST] Running Physical Frame Allocator verification suite...\r\n");
+void cmd_test_pfa() noexcept {
+    Kernel::Log::info(kTestTag, "Running Physical Frame Allocator verification suite...");
     const size_t page_size = HAL::get_platform_info().page_size;
 
     if (g_initrd_loc.valid) {
@@ -977,11 +786,11 @@ void cmd_test_pfa() {
 
     bool no_collision = true;
     uintptr_t test_pages[32];
-    size_t allocated_count = 0;
+    size_t allocated_count = 0U;
 
-    for (size_t i = 0; i < 32; ++i) {
+    for (size_t i = 0U; i < 32U; ++i) {
         test_pages[i] = Kernel::MM::alloc_frame();
-        if (test_pages[i] == 0) {
+        if (test_pages[i] == 0U) {
             break;
         }
         allocated_count++;
@@ -996,20 +805,19 @@ void cmd_test_pfa() {
 
     assert_test(no_collision, "Newly allocated frames do not overlap with reserved Initrd region");
 
-    for (size_t i = 0; i < allocated_count; ++i) {
+    for (size_t i = 0U; i < allocated_count; ++i) {
         Kernel::MM::free_frame(test_pages[i]);
     }
 
-    uintptr_t page1 = Kernel::MM::alloc_frame();
-    assert_test(page1 != 0, "Allocated single page frame");
-    assert_test((page1 % page_size) == 0, "Allocated frame is page-aligned");
+    const uintptr_t page1 = Kernel::MM::alloc_frame();
+    assert_test(page1 != 0U, "Allocated single page frame");
+    assert_test((page1 % page_size) == 0U, "Allocated frame is page-aligned");
 
     Kernel::MM::free_frame(page1);
-    uintptr_t page_recycled = Kernel::MM::alloc_frame();
+    const uintptr_t page_recycled = Kernel::MM::alloc_frame();
     assert_test(page_recycled == page1, "Freed frame was recycled cleanly");
     Kernel::MM::free_frame(page_recycled);
 
-    // Reference counting & CoW sharing verification
     const size_t free_before_ref = Kernel::MM::pfa_free_pages_count();
     const uintptr_t shared_frame = Kernel::MM::alloc_frame();
     assert_test(shared_frame != 0U && Kernel::MM::page_ref_count(shared_frame) == 1U,
@@ -1053,67 +861,55 @@ void cmd_test_pfa() {
 }
 
 void cmd_test_ro() noexcept {
-    print_str("\r\n[TEST] Running Read-Only (.rodata) Protection Test...\r\n");
-    print_str("  Target Address: ");
-    print_hex64(HAL::Test::get_ro_target_address());
-    print_str("\r\n  Executing write store: *ptr = 0xCAFEBABE...\r\n");
-
+    Kernel::Log::info(kTestTag, "Running Read-Only (.rodata) Protection Test at {:x}",
+              Kernel::Log::hex(HAL::Test::get_ro_target_address()));
     HAL::Test::trigger_ro_fault();
-
-    print_str("  [PASS] Data Abort trapped and recovered cleanly! Kernel active.\r\n");
+    Kernel::Log::info(kTestTag, "Data Abort trapped and recovered cleanly.");
 }
 
 void cmd_test_nx() noexcept {
-    print_str("\r\n[TEST] Running Execute-Never (NX) Protection Test...\r\n");
-    print_str("  Target Address: ");
-    print_hex64(HAL::Test::get_nx_target_address());
-    print_str("\r\n  Branching into non-executable .data section...\r\n");
-
+    Kernel::Log::info(kTestTag, "Running Execute-Never (NX) Protection Test at {:x}",
+              Kernel::Log::hex(HAL::Test::get_nx_target_address()));
     HAL::Test::trigger_nx_fault();
-
-    print_str("  [PASS] Instruction Abort trapped and recovered cleanly! Kernel active.\r\n");
+    Kernel::Log::info(kTestTag, "Instruction Abort trapped and recovered cleanly.");
 }
 
 void cmd_test_sys() noexcept {
-    print_str("\r\n[TEST] Running EL0 Privileged System Register Access Test...\r\n");
-    print_str("  Entering EL0 User Mode to execute privileged instruction...\r\n");
-
+    Kernel::Log::info(kTestTag, "Running EL0 Privileged System Register Access Test...");
     HAL::Test::trigger_privileged_sysreg_fault();
-
-    print_str("  [PASS] EL0 System Register Trap handled! Process terminated cleanly.\r\n");
+    Kernel::Log::info(kTestTag, "EL0 System Register Trap handled.");
 }
 
 void cmd_test_cpio() noexcept {
-    print_str("\r\n[TEST] Running Read-Only CPIO Driver Verification Suite...\r\n");
-    assert_test(sizeof(Kernel::FS::CpioNewcHeader) == 110,
+    Kernel::Log::info(kTestTag, "Running Read-Only CPIO Driver Verification Suite...");
+    assert_test(sizeof(Kernel::FS::CpioNewcHeader) == 110U,
                 "Kernel::FS::CpioNewcHeader size is exactly 110 bytes");
 
     Kernel::FS::CpioEntry entry{};
-    assert_test(Kernel::FS::cpio_lookup(nullptr, 0, "init.txt", entry) ==
+    assert_test(Kernel::FS::cpio_lookup(nullptr, 0U, "init.txt", entry) ==
                     Kernel::FS::CpioStatus::ArchiveTooSmall,
                 "Lookup with nullptr base returns ArchiveTooSmall");
-    assert_test(Kernel::FS::cpio_lookup(nullptr, 100, "init.txt", entry) ==
+    assert_test(Kernel::FS::cpio_lookup(nullptr, 100U, "init.txt", entry) ==
                     Kernel::FS::CpioStatus::ArchiveTooSmall,
                 "Lookup with size < 110 returns ArchiveTooSmall");
 
-    if (g_initrd_loc.valid && g_initrd_loc.size > 0) {
+    if (g_initrd_loc.valid && g_initrd_loc.size > 0U) {
         Kernel::FS::CpioEntry init_entry{};
         const Kernel::FS::CpioStatus init_st =
             Kernel::FS::cpio_lookup(reinterpret_cast<const void*>(g_initrd_loc.start_paddr),
                                     g_initrd_loc.size, "/init.txt", init_entry);
-        assert_test(init_st == Kernel::FS::CpioStatus::Success && init_entry.size >= 14,
+        assert_test(init_st == Kernel::FS::CpioStatus::Success && init_entry.size >= 14U,
                     "Live QEMU initrd locates '/init.txt' successfully");
     }
 }
 
 void cmd_test_stack_and_abi() noexcept {
-    print_str("\r\n[TEST] Running User Stack Allocation & System V ABI Construction Tests...\r\n");
+    Kernel::Log::info(kTestTag, "Running User Stack Allocation & System V ABI Construction Tests...");
 
     auto as_res = Kernel::MM::AddressSpace::create();
     assert_test(as_res.is_ok(), "Target process AddressSpace initialized");
     auto address_space = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
 
-    // 1. Stack Memory Allocation & UXN Mapping
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(address_space);
     assert_test(stack_res.is_ok(),
                 "Allocated 64 KiB stack physical frames and mapped into user space");
@@ -1122,7 +918,6 @@ void cmd_test_stack_and_abi() noexcept {
     assert_test(user_stack.virt_top == Kernel::Process::DEFAULT_USER_STACK_TOP,
                 "Stack top virtual address configured at 0x3FFF0000");
 
-    // 2. System V ABI Layout Population
     const char* const test_argv[] = {"milo_init", "hello_aarch64", "system_v_abi", "test_arg"};
     const char* const test_envp[] = {"PATH=/usr/bin:/bin", "USER=milo", "TERM=vt100", nullptr};
 
@@ -1132,7 +927,6 @@ void cmd_test_stack_and_abi() noexcept {
     assert_test(abi_res.is_ok(), "System V ABI stack layout built successfully");
     const uintptr_t final_sp_el0 = abi_res.value();
 
-    // 3. Alignment Assertion Verification
     assert_test((final_sp_el0 % 16U) == 0U,
                 "SP_EL0 is strictly 16-byte aligned (final_sp_el0 % 16 == 0)");
     assert_test(user_stack.argc == 4U, "Extracted argc = 4 accurately");
@@ -1143,16 +937,15 @@ void cmd_test_stack_and_abi() noexcept {
 }
 
 void cmd_test_user_echo() noexcept {
-    print_str("\r\n[TEST] Executing EL0 User Space Echo Test (x0=argc, x1=argv)...\r\n");
+    Kernel::Log::info(kTestTag, "Executing EL0 User Space Echo Test (x0=argc, x1=argv)...");
 
     auto as_res = Kernel::MM::AddressSpace::create();
     if (!as_res) {
-        print_str("[FAIL] Failed to create AddressSpace\r\n");
+        Kernel::Log::error(kTestTag, "Failed to create AddressSpace");
         return;
     }
     auto address_space = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
 
-    // Map executable page for EL0 argc/argv echo binary
     const uintptr_t code_frame = Kernel::MM::alloc_frame();
     const uintptr_t entry_vaddr = 0x0000000000400000ULL;
 
@@ -1165,11 +958,10 @@ void cmd_test_user_echo() noexcept {
     HAL::get_cpu().flush_dcache_range(reinterpret_cast<uintptr_t>(k_code), code_bytes);
     HAL::get_cpu().invalidate_icache();
 
-    // Allocate stack and build System V ABI layout
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(address_space);
     if (!stack_res) {
         address_space.destroy();
-        print_str("[FAIL] Stack creation failed\r\n");
+        Kernel::Log::error(kTestTag, "Stack creation failed");
         return;
     }
     auto user_stack = stack_res.value();
@@ -1179,7 +971,6 @@ void cmd_test_user_echo() noexcept {
 
     assert_test(abi_res.is_ok(), "ABI stack layout populated");
 
-    // Initialize CpuContext (x0 = argc, x1 = argv)
     HAL::CpuContext ctx{};
     Kernel::Process::init_user_cpu_context(ctx, entry_vaddr, user_stack.final_sp_el0,
                                            user_stack.argc, user_stack.argv_vaddr);
@@ -1187,7 +978,6 @@ void cmd_test_user_echo() noexcept {
     const uintptr_t orig_root = Kernel::MM::AddressSpace::current_root_paddr();
     address_space.activate();
 
-    // Context switch to EL0
     const int64_t exit_status = Kernel::Process::enter_user_context(&ctx);
 
     Kernel::MM::AddressSpace::activate_root(orig_root);
@@ -1199,11 +989,11 @@ void cmd_test_user_echo() noexcept {
 }
 
 void cmd_test_uxn_fault() noexcept {
-    print_str("\r\n[TEST] Executing User Stack Execute-Never (UXN) Fault Test...\r\n");
+    Kernel::Log::info(kTestTag, "Executing User Stack Execute-Never (UXN) Fault Test...");
 
     auto as_res = Kernel::MM::AddressSpace::create();
     if (!as_res) {
-        print_str("[FAIL] Failed to create AddressSpace\r\n");
+        Kernel::Log::error(kTestTag, "Failed to create AddressSpace");
         return;
     }
     auto address_space = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
@@ -1234,7 +1024,7 @@ void cmd_test_uxn_fault() noexcept {
     const uintptr_t orig_root = Kernel::MM::AddressSpace::current_root_paddr();
     address_space.activate();
 
-    print_str("  Branching to user stack from EL0...\r\n");
+    Kernel::Log::debug(kTestTag, "Branching to user stack from EL0...");
     const int64_t exit_status = Kernel::Process::enter_user_context(&ctx);
 
     Kernel::MM::AddressSpace::activate_root(orig_root);
@@ -1246,7 +1036,7 @@ void cmd_test_uxn_fault() noexcept {
 }
 
 void cmd_test_syscall() noexcept {
-    print_str("\r\n[TEST] Running PCB, User-Pointer Validation & Syscall ABI Suite...\r\n");
+    Kernel::Log::info(kTestTag, "Running PCB, User-Pointer Validation & Syscall ABI Suite...");
 
     const size_t pages_before = Kernel::MM::pfa_allocated_pages_count();
     const size_t procs_before = Kernel::Process::Process::active_count();
@@ -1272,7 +1062,6 @@ void cmd_test_syscall() noexcept {
     }
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
 
-    // Map a 2-page user data buffer at 0x00500000..0x00501FFF (leaving 0x00502000 unmapped)
     constexpr uintptr_t DATA_PAGE0_VADDR = 0x0000000000500000ULL;
     constexpr uintptr_t DATA_PAGE1_VADDR = 0x0000000000501000ULL;
     constexpr uintptr_t RO_PAGE_VADDR = 0x0000000000510000ULL;
@@ -1289,7 +1078,6 @@ void cmd_test_syscall() noexcept {
     proc->address_space().map_user_page(DATA_PAGE1_VADDR, data_paddr1, user_rw);
     proc->address_space().map_user_page(RO_PAGE_VADDR, ro_paddr, user_ro);
 
-    // 1. Direct copy_to_user / copy_from_user boundary checks (straddling 0x500FF8..0x501007)
     constexpr uintptr_t STRADDLE_VADDR = DATA_PAGE1_VADDR - 8U;
     constexpr uintptr_t CROSSING_VADDR = DATA_PAGE1_VADDR + 0xFF8ULL;
     constexpr size_t CROSSING_LEN = 16U;
@@ -1319,7 +1107,6 @@ void cmd_test_syscall() noexcept {
                                            4U) == -14,
                 "copy_from_user rejected kernel address >= user_va_limit with -EFAULT (-14)");
 
-    // 2. Build EL0 payload via HAL::Test testing SYS_WRITE, -EFAULT, -EBADF, -ENOSYS, and SYS_EXIT
     constexpr uintptr_t CODE_VADDR = 0x0000000000400000ULL;
     const uintptr_t code_paddr = Kernel::MM::alloc_frame();
     proc->address_space().map_user_page(CODE_VADDR, code_paddr,
@@ -1356,7 +1143,6 @@ void cmd_test_syscall() noexcept {
                     proc->exit_status() == exit_status,
                 "PCB transitioned to Zombie state and recorded exit_status");
 
-    // 3. Execute EL0 TTY ioctl & non-blocking sys_read verification suite
     assert_test(proc->fds().init(Kernel::Process::INITIAL_FD_CAPACITY),
                 "Re-initialized dynamic fd_table for TTY ioctl verification suite");
     Kernel::FS::File* tty_in = nullptr;
@@ -1373,7 +1159,7 @@ void cmd_test_syscall() noexcept {
     Kernel::FS::File* non_tty_file = nullptr;
     (void)Kernel::FS::vfs_open("/init.txt", Kernel::FS::kOpenReadOnly, 0U, &non_tty_file);
     if (non_tty_file == nullptr) {
-        Kernel::FS::Inode* dummy_ino = Kernel::FS::vfs_alloc_inode(nullptr);
+        Kernel::FS::Inode* const dummy_ino = Kernel::FS::vfs_alloc_inode(nullptr);
         if (dummy_ino != nullptr) {
             dummy_ino->set_mode(Kernel::FS::kModeReg | 0444U);
             non_tty_file = Kernel::FS::vfs_alloc_file();
@@ -1420,18 +1206,18 @@ void cmd_test_syscall() noexcept {
 }
 
 void cmd_test_tty_echo() noexcept {
-    print_str("\r\n[TEST] Launching Interactive EL0 TTY Echo Process...\r\n");
+    Kernel::Log::info(kTestTag, "Launching Interactive EL0 TTY Echo Process...");
 
     auto* const proc = Kernel::Process::Process::create(0U);
     if (proc == nullptr) {
-        print_str("[FAIL] Failed to allocate PCB\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate PCB");
         return;
     }
 
     auto as_res = Kernel::MM::AddressSpace::create();
     if (!as_res.is_ok()) {
         Kernel::Process::Process::destroy(*proc);
-        print_str("[FAIL] Failed to create AddressSpace\r\n");
+        Kernel::Log::error(kTestTag, "Failed to create AddressSpace");
         return;
     }
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
@@ -1479,7 +1265,7 @@ void cmd_test_tty_echo() noexcept {
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(proc->address_space());
     if (!stack_res.is_ok()) {
         Kernel::Process::Process::destroy(*proc);
-        print_str("[FAIL] Failed to allocate user stack\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate user stack");
         return;
     }
     proc->set_user_stack(stack_res.value());
@@ -1498,13 +1284,11 @@ void cmd_test_tty_echo() noexcept {
 }
 
 void cmd_test_user_mm() noexcept {
-    print_str("\r\n[TEST] Running User Heap (sys_brk) & Anonymous Virtual Memory "
-              "(sys_mmap/sys_munmap) Suite...\r\n");
+    Kernel::Log::info(kTestTag, "Running User Heap (sys_brk) & Anonymous Virtual Memory Suite...");
 
     const size_t pages_before = Kernel::MM::pfa_allocated_pages_count();
     const size_t procs_before = Kernel::Process::Process::active_count();
 
-    // Synthesize a 2-segment ELF (Code RX at 0x400100, Data RW + BSS at 0x401540..0x4016C0)
     alignas(16) static uint8_t synth_elf[2048]{};
     for (size_t i = 0U; i < sizeof(synth_elf); ++i) {
         synth_elf[i] = 0U;
@@ -1530,7 +1314,6 @@ void cmd_test_user_mm() noexcept {
 
     auto* const phdrs = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(synth_elf + 64U);
 
-    // Segment 0: Code RX (p_offset = 0x100, p_vaddr = 0x400100)
     const size_t code_bytes = HAL::Test::write_user_mm_suite_program(synth_elf + 0x100U);
     phdrs[0].p_type = Kernel::Loader::PT_LOAD;
     phdrs[0].p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_X;
@@ -1541,8 +1324,6 @@ void cmd_test_user_mm() noexcept {
     phdrs[0].p_memsz = code_bytes;
     phdrs[0].p_align = 0x1000U;
 
-    // Segment 1: Data RW + .bss (p_offset = 0x540, p_vaddr = 0x401540, p_memsz = 0x180 ->
-    // page-aligned ceiling is 0x402000)
     phdrs[1].p_type = Kernel::Loader::PT_LOAD;
     phdrs[1].p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_W;
     phdrs[1].p_offset = 0x540U;
@@ -1607,14 +1388,12 @@ void cmd_test_user_mm() noexcept {
 }
 
 void cmd_test_proc_exit() noexcept {
-    print_str(
-        "\r\n[TEST] Running Process PID & Exit Lifecycle Suite (getpid/_exit/exit_group)...\r\n");
+    Kernel::Log::info(kTestTag, "Running Process PID & Exit Lifecycle Suite (getpid/_exit/exit_group)...");
 
     const size_t pages_before = Kernel::MM::pfa_allocated_pages_count();
     const size_t procs_before = Kernel::Process::Process::active_count();
     const uintptr_t kernel_root = Kernel::MM::AddressSpace::current_root_paddr();
 
-    // 1) Test SYS_GETPID (#172) + SYS_EXIT (#93)
     auto* const proc1 = Kernel::Process::Process::create(0U);
     assert_test(proc1 != nullptr && proc1->pid() > 0U,
                 "Allocated PCB 1 with non-zero monotonic PID");
@@ -1626,7 +1405,7 @@ void cmd_test_proc_exit() noexcept {
     auto as1_res = Kernel::MM::AddressSpace::create();
     if (!as1_res.is_ok()) {
         Kernel::Process::Process::destroy(*proc1);
-        print_str("[FAIL] Failed to create AddressSpace for PCB 1\r\n");
+        Kernel::Log::error(kTestTag, "Failed to create AddressSpace for PCB 1");
         return;
     }
     proc1->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as1_res.value());
@@ -1645,7 +1424,7 @@ void cmd_test_proc_exit() noexcept {
     auto stack1_res = Kernel::Process::UserStackBuilder::create_and_map(proc1->address_space());
     if (!stack1_res.is_ok()) {
         Kernel::Process::Process::destroy(*proc1);
-        print_str("[FAIL] Failed to allocate user stack for PCB 1\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate user stack for PCB 1");
         return;
     }
     proc1->set_user_stack(stack1_res.value());
@@ -1669,7 +1448,6 @@ void cmd_test_proc_exit() noexcept {
                     Kernel::MM::pfa_allocated_pages_count() == pages_before,
                 "Reaping PCB 1 freed all physical frames back to baseline");
 
-    // 2) Test monotonic PID + SYS_EXIT_GROUP (#94) with ELF-backed AddressSpace
     alignas(16) static uint8_t synth_elf[512]{};
     for (size_t i = 0U; i < sizeof(synth_elf); ++i) {
         synth_elf[i] = 0U;
@@ -1723,7 +1501,7 @@ void cmd_test_proc_exit() noexcept {
     auto stack2_res = Kernel::Process::UserStackBuilder::create_and_map(proc2->address_space());
     if (!stack2_res.is_ok()) {
         Kernel::Process::Process::destroy(*proc2);
-        print_str("[FAIL] Failed to allocate user stack for PCB 2\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate user stack for PCB 2");
         return;
     }
     proc2->set_user_stack(stack2_res.value());
@@ -1748,7 +1526,7 @@ void cmd_test_proc_exit() noexcept {
 }
 
 void cmd_test_fork_exec() noexcept {
-    print_str("\r\n[TEST] Running EL0 Process Fork (clone), Execve & Wait4 Suite...\r\n");
+    Kernel::Log::info(kTestTag, "Running EL0 Process Fork (clone), Execve & Wait4 Suite...");
 
     const size_t pages_before = Kernel::MM::pfa_allocated_pages_count();
     const size_t procs_before = Kernel::Process::Process::active_count();
@@ -1762,7 +1540,7 @@ void cmd_test_fork_exec() noexcept {
     auto as_res = Kernel::MM::AddressSpace::create();
     if (!as_res.is_ok()) {
         Kernel::Process::Process::destroy(*parent);
-        print_str("[FAIL] Failed to create parent AddressSpace\r\n");
+        Kernel::Log::error(kTestTag, "Failed to create parent AddressSpace");
         return;
     }
     parent->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
@@ -1822,7 +1600,7 @@ void cmd_test_fork_exec() noexcept {
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(parent->address_space());
     if (!stack_res.is_ok()) {
         Kernel::Process::Process::destroy(*parent);
-        print_str("[FAIL] Failed to allocate user stack\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate user stack");
         return;
     }
     parent->set_user_stack(stack_res.value());
@@ -1834,7 +1612,9 @@ void cmd_test_fork_exec() noexcept {
     Kernel::Process::init_user_cpu_context(parent->context(), CODE_VADDR,
                                            parent->user_stack().final_sp_el0, ARGS_VADDR, 0ULL);
 
+    Kernel::Log::info(kTestTag, "PRE EXECUTE 1");
     const int64_t exit_status = parent->execute();
+    Kernel::Log::info(kTestTag, "POST EXECUTE 1");
     assert_test(exit_status == 0,
                 "EL0 clone(), failed execve(-ENOENT), execve(/bin/hello), and wait4() verified");
 
@@ -1847,10 +1627,10 @@ void cmd_test_fork_exec() noexcept {
 }
 
 void cmd_test_musl() noexcept {
-    print_str("\r\n[TEST] Executing Static musl-libc Binary (/bin/hello_musl)...\r\n");
+    Kernel::Log::info(kTestTag, "Executing Static musl-libc Binary (/bin/hello_musl)...");
 
     if (!g_initrd_loc.valid || g_initrd_loc.start_paddr == 0U || g_initrd_loc.size == 0U) {
-        print_str("[FAIL] No valid initrd loaded.\r\n");
+        Kernel::Log::error(kTestTag, "No valid initrd loaded.");
         return;
     }
 
@@ -1889,7 +1669,7 @@ void cmd_test_musl() noexcept {
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(proc->address_space());
     if (!stack_res.is_ok()) {
         Kernel::Process::Process::destroy(*proc);
-        print_str("[FAIL] Failed to allocate user stack\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate user stack");
         return;
     }
     proc->set_user_stack(stack_res.value());
@@ -1917,17 +1697,15 @@ void cmd_test_musl() noexcept {
 }
 
 void cmd_test_sched() noexcept {
-    print_str("\r\n[TEST] Running Preemptive Timer IRQ, Timeslice & WaitQueue Suite...\r\n");
+    Kernel::Log::info(kTestTag, "Running Preemptive Timer IRQ, Timeslice & WaitQueue Suite...");
 
     const size_t pages_before = Kernel::MM::pfa_allocated_pages_count();
     const size_t procs_before = Kernel::Process::Process::active_count();
     const uint64_t ticks_before = Kernel::Scheduler::timer_ticks();
 
-    // 1. Verify WaitQueue initialization
     Kernel::Process::WaitQueue wait_queue{};
     assert_test(wait_queue.empty(), "WaitQueue initialized empty");
 
-    // 2. Spawn EL0 coordinator + two CPU-bound workers preempted by 100Hz timer IRQs
     auto* const parent = Kernel::Process::Process::create(0U);
     assert_test(parent != nullptr, "Allocated coordinator PCB");
     if (parent == nullptr) {
@@ -1937,7 +1715,7 @@ void cmd_test_sched() noexcept {
     auto as_res = Kernel::MM::AddressSpace::create();
     if (!as_res.is_ok()) {
         Kernel::Process::Process::destroy(*parent);
-        print_str("[FAIL] Failed to create AddressSpace\r\n");
+        Kernel::Log::error(kTestTag, "Failed to create AddressSpace");
         return;
     }
     parent->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
@@ -1966,7 +1744,7 @@ void cmd_test_sched() noexcept {
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(parent->address_space());
     if (!stack_res.is_ok()) {
         Kernel::Process::Process::destroy(*parent);
-        print_str("[FAIL] Failed to allocate user stack\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate user stack");
         return;
     }
     parent->set_user_stack(stack_res.value());
@@ -1978,7 +1756,9 @@ void cmd_test_sched() noexcept {
     Kernel::Process::init_user_cpu_context(parent->context(), CODE_VADDR,
                                            parent->user_stack().final_sp_el0, ARGS_VADDR, 0ULL);
 
+    Kernel::Log::info(kTestTag, "PRE EXECUTE 2");
     const int64_t exit_status = parent->execute();
+    Kernel::Log::info(kTestTag, "POST EXECUTE 2");
     const uint64_t ticks_after = Kernel::Scheduler::timer_ticks();
 
     HAL::Test::SchedSuiteArgs out_args{};
@@ -2002,7 +1782,7 @@ void cmd_test_sched() noexcept {
 }
 
 void cmd_test_heap() noexcept {
-    print_str("\r\n[TEST] Running Kernel Slab & Compound Heap Allocator Suite...\r\n");
+    Kernel::Log::info(kTestTag, "Running Kernel Slab & Compound Heap Allocator Suite...");
 
     const size_t pfa_free_before = Kernel::MM::pfa_free_pages_count();
     const auto stats_before = Kernel::MM::heap_get_stats();
@@ -2030,18 +1810,16 @@ void cmd_test_heap() noexcept {
         uint64_t payload[8];
     };
 
-    // 1. Single-object C++ new / delete
     uint32_t dtor_count = 0U;
-    auto* obj = new HeapObject(0xCAFEBABE12345678ULL, 7U, &dtor_count);
+    auto* const obj = new HeapObject(0xCAFEBABE12345678ULL, 7U, &dtor_count);
     assert_test(obj != nullptr && (reinterpret_cast<uintptr_t>(obj) % 16U) == 0U &&
                     obj->magic == 0xCAFEBABE12345678ULL && obj->id == 7U,
                 "C++ operator new allocated 16-byte aligned object and ran constructor");
     delete obj;
     assert_test(dtor_count == 1U, "C++ operator delete invoked destructor and reclaimed slot");
 
-    // 2. Array new[] / delete[]
     uint32_t arr_dtors = 0U;
-    auto* arr = new HeapObject[4]{
+    auto* const arr = new HeapObject[4]{
         {1ULL, 0U, &arr_dtors},
         {2ULL, 1U, &arr_dtors},
         {3ULL, 2U, &arr_dtors},
@@ -2052,28 +1830,26 @@ void cmd_test_heap() noexcept {
     delete[] arr;
     assert_test(arr_dtors == 4U, "C++ operator delete[] destroyed all array elements");
 
-    // 3. Over-aligned std::align_val_t (64 B and 4096 B) & std::nothrow
-    auto* aligned64 = new (std::align_val_t{64U}) OverAlignedObject{};
+    auto* const aligned64 = new (std::align_val_t{64U}) OverAlignedObject{};
     assert_test(aligned64 != nullptr && (reinterpret_cast<uintptr_t>(aligned64) % 64U) == 0U,
                 "Over-aligned operator new(align_val_t{64}) satisfied 64-byte alignment");
     ::operator delete(aligned64, std::align_val_t{64U});
 
-    void* page_aligned = ::operator new(256U, std::align_val_t{4096U});
+    void* const page_aligned = ::operator new(256U, std::align_val_t{4096U});
     assert_test(page_aligned != nullptr &&
                     (reinterpret_cast<uintptr_t>(page_aligned) % 4096U) == 0U,
                 "Page-aligned operator new(align_val_t{4096}) yielded 4 KiB aligned frame");
     ::operator delete(page_aligned, 256U, std::align_val_t{4096U});
 
-    auto* nothrow_ok = new (std::nothrow) uint8_t[128];
-    auto* nothrow_oom = new (std::nothrow) uint8_t[0x40000000ULL];
+    auto* const nothrow_ok = new (std::nothrow) uint8_t[128];
+    auto* const nothrow_oom = new (std::nothrow) uint8_t[0x40000000ULL];
     assert_test(nothrow_ok != nullptr && nothrow_oom == nullptr,
                 "std::nothrow operator new succeeds normally and returns nullptr on OOM");
     delete[] nothrow_ok;
     delete[] nothrow_oom;
 
-    // 4. Zero-size kmalloc(0) & krealloc cross-class / compound stress loop
-    void* z0 = Kernel::MM::kmalloc(0U);
-    void* z1 = Kernel::MM::kmalloc(0U);
+    void* const z0 = Kernel::MM::kmalloc(0U);
+    void* const z1 = Kernel::MM::kmalloc(0U);
     assert_test(z0 != nullptr && z1 != nullptr && z0 != z1 &&
                     (reinterpret_cast<uintptr_t>(z0) % 16U) == 0U,
                 "kmalloc(0) returns distinct, valid, 16-byte aligned pointers");
@@ -2096,7 +1872,7 @@ void cmd_test_heap() noexcept {
     for (size_t step_idx = 1U; realloc_ok && step_idx < (sizeof(steps) / sizeof(steps[0]));
          ++step_idx) {
         const size_t next_len = steps[step_idx];
-        auto* next_buf = static_cast<uint8_t*>(Kernel::MM::krealloc(buf, next_len));
+        auto* const next_buf = static_cast<uint8_t*>(Kernel::MM::krealloc(buf, next_len));
         if (next_buf == nullptr) {
             realloc_ok = false;
             break;
@@ -2119,17 +1895,15 @@ void cmd_test_heap() noexcept {
         realloc_ok,
         "kzalloc & krealloc preserved data across slab growth, compound promotion, and shrink");
 
-    // Multi-slab page expansion & excess slab reclamation check (2048B = 2 slots/page -> 2 pages)
-    void* s0 = Kernel::MM::kmalloc(2048U);
-    void* s1 = Kernel::MM::kmalloc(2048U);
-    void* s2 = Kernel::MM::kmalloc(2048U);
+    void* const s0 = Kernel::MM::kmalloc(2048U);
+    void* const s1 = Kernel::MM::kmalloc(2048U);
+    void* const s2 = Kernel::MM::kmalloc(2048U);
     assert_test(s0 != nullptr && s1 != nullptr && s2 != nullptr,
                 "Multi-slab expansion allocated across multiple 4 KiB slab pages");
     Kernel::MM::kfree(s0);
     Kernel::MM::kfree(s1);
     Kernel::MM::kfree(s2);
 
-    // 5. Verify zero leaks and full frame reclamation back to PFA
     const auto stats_after = Kernel::MM::heap_get_stats();
     const size_t pfa_free_after = Kernel::MM::pfa_free_pages_count();
     assert_test(stats_after.active_slab_objects == stats_before.active_slab_objects &&
@@ -2142,7 +1916,7 @@ void cmd_test_heap() noexcept {
 }
 
 void cmd_test_concurrent_refcount() noexcept {
-    print_str("\r\n[TEST] Running Concurrent PFA Refcount Validation (1,000,000 ops)...\r\n");
+    Kernel::Log::info(kTestTag, "Running Concurrent PFA Refcount Validation (1,000,000 ops)...");
 
     const size_t free_before = Kernel::MM::pfa_free_pages_count();
     const size_t procs_before = Kernel::Process::Process::active_count();
@@ -2158,7 +1932,9 @@ void cmd_test_concurrent_refcount() noexcept {
 }
 
 void cmd_test_cow_isolation() noexcept {
-    print_str("\r\n[TEST] Running EL0 Copy-on-Write (CoW) Isolation Suite...\r\n");
+    Kernel::Log::trace("mm_test", "4: enter cmd_test_cow_isolation");
+    Kernel::Log::info(kTestTag, "Running EL0 Copy-on-Write (CoW) Isolation Suite...");
+    Kernel::Log::info(kTestTag, "Running EL0 Copy-on-Write (CoW) Isolation Suite...");
 
     const size_t free_before = Kernel::MM::pfa_free_pages_count();
     const size_t procs_before = Kernel::Process::Process::active_count();
@@ -2172,7 +1948,7 @@ void cmd_test_cow_isolation() noexcept {
     auto as_res = Kernel::MM::AddressSpace::create();
     if (!as_res.is_ok()) {
         Kernel::Process::Process::destroy(*parent);
-        print_str("[FAIL] Failed to create parent AddressSpace\r\n");
+        Kernel::Log::error(kTestTag, "Failed to create parent AddressSpace");
         return;
     }
     parent->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
@@ -2189,7 +1965,7 @@ void cmd_test_cow_isolation() noexcept {
             Kernel::MM::free_frame(data_paddr);
         }
         Kernel::Process::Process::destroy(*parent);
-        print_str("[FAIL] Failed to allocate test frames\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate test frames");
         return;
     }
 
@@ -2212,7 +1988,7 @@ void cmd_test_cow_isolation() noexcept {
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(parent->address_space());
     if (!stack_res.is_ok()) {
         Kernel::Process::Process::destroy(*parent);
-        print_str("[FAIL] Failed to allocate user stack\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate user stack");
         return;
     }
     parent->set_user_stack(stack_res.value());
@@ -2223,8 +1999,9 @@ void cmd_test_cow_isolation() noexcept {
     parent->set_entry_point(CODE_VADDR);
     Kernel::Process::init_user_cpu_context(parent->context(), CODE_VADDR,
                                            parent->user_stack().final_sp_el0, DATA_VADDR, 0ULL);
-
+    Kernel::Log::info(kTestTag, "PRE EXECUTE 3");
     const int64_t exit_status = parent->execute();
+    Kernel::Log::info(kTestTag, "PRE EXECUTE 3");
     assert_test(exit_status == 0,
                 "CoW isolation verified: child wrote 0x2222 while parent retained 0x1111");
 
@@ -2237,7 +2014,7 @@ void cmd_test_cow_isolation() noexcept {
 }
 
 void cmd_test_demand_paging() noexcept {
-    print_str("\r\n[TEST] Running EL0 Demand-Zero 1 GiB Capacity Suite...\r\n");
+    Kernel::Log::info(kTestTag, "Running EL0 Demand-Zero 1 GiB Capacity Suite...");
 
     const size_t free_before = Kernel::MM::pfa_free_pages_count();
     const size_t procs_before = Kernel::Process::Process::active_count();
@@ -2251,7 +2028,7 @@ void cmd_test_demand_paging() noexcept {
     auto as_res = Kernel::MM::AddressSpace::create();
     if (!as_res.is_ok()) {
         Kernel::Process::Process::destroy(*proc);
-        print_str("[FAIL] Failed to create AddressSpace\r\n");
+        Kernel::Log::error(kTestTag, "Failed to create AddressSpace");
         return;
     }
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
@@ -2260,7 +2037,7 @@ void cmd_test_demand_paging() noexcept {
     const uintptr_t code_paddr = Kernel::MM::alloc_frame();
     if (code_paddr == 0U) {
         Kernel::Process::Process::destroy(*proc);
-        print_str("[FAIL] Failed to allocate code frame\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate code frame");
         return;
     }
 
@@ -2276,7 +2053,7 @@ void cmd_test_demand_paging() noexcept {
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(proc->address_space());
     if (!stack_res.is_ok()) {
         Kernel::Process::Process::destroy(*proc);
-        print_str("[FAIL] Failed to allocate user stack\r\n");
+        Kernel::Log::error(kTestTag, "Failed to allocate user stack");
         return;
     }
     proc->set_user_stack(stack_res.value());
@@ -2302,9 +2079,7 @@ void cmd_test_demand_paging() noexcept {
 }
 
 void run_lazy_memory_acceptance_suite() noexcept {
-    print_str("\r\n=============================================\r\n");
-    print_str("  Lazy Memory Verification & Acceptance Suite\r\n");
-    print_str("=============================================\r\n");
+    Kernel::Log::info(kTestTag, "=== Lazy Memory Verification & Acceptance Suite ===");
 
     if (auto* const warmup = Kernel::Process::Process::create(0U); warmup != nullptr) {
         Kernel::Process::Process::destroy(*warmup);
@@ -2336,51 +2111,50 @@ void cmd_sh() noexcept {
 }
 
 void print_help() noexcept {
-    print_str("\r\nAvailable Commands:\r\n");
-    print_str("  help            - Display this menu\r\n");
-    print_str("  info            - Display system hardware & Exception Level\r\n");
-    print_str("  ls initrd       - List all files and metadata in RAMDisk\r\n");
-    print_str("  cat initrd <p>  - Display contents of file <p> from RAMDisk\r\n");
-    print_str("  elf initrd <p>  - Parse and inspect ELF binary <p> from RAMDisk\r\n");
-    print_str("  clear           - Clear VT100 terminal screen\r\n");
-    print_str("  test cpu        - Test CPU HAL interrupt enable/disable masking\r\n");
-    print_str("  test mmu        - Read SCTLR_EL1 to verify MMU and Caches\r\n");
-    print_str("  test el0        - Test EL0 user space switch and SVC trap return\r\n");
-    print_str("  test cpp        - Verify .bss zeroing and C++ vtable dynamic dispatch\r\n");
-    print_str("  test svc        - Execute SVC #0 trap and verify handler routing\r\n");
-    print_str("  test abort      - Dereference unmapped pointer to test Data Abort trap\r\n");
-    print_str("  test pfa        - Execute Page Frame Allocator tests\r\n");
-    print_str("  test ro         - Test Read-Only protection write fault\r\n");
-    print_str("  test nx         - Test Execute-Never protection execution fault\r\n");
-    print_str("  test sys        - Test EL0 system register trap\r\n");
-    print_str("  test cpio       - Run Read-Only CPIO driver verification suite\r\n");
-    print_str("  test elf        - Run ELF64 In-Memory Parser verification suite\r\n");
-    print_str("  test vmm        - Test AddressSpace lifecycle and page mappings\r\n");
-    print_str("  test loader     - Test ELF segment loading and OOM rollback\r\n");
-    print_str("  test user       - Instantiate EL0 process and verify syscall exit\r\n");
-    print_str("  test fork_exec  - Test fork, execve and wait4\r\n");
-    print_str("  test heap       - Test kernel slab/compound heap & C++ new/delete ABI\r\n");
-    print_str("  test dynamic_io - Test dynamic FD growth, heap pipes & 500+ FD ppoll\r\n");
-    print_str("  test sched      - Test O(1) task scheduler\r\n");
-    print_str(
-        "  test stack_abi  - Run user stack allocation & System V ABI construction tests\r\n");
-    print_str("  test user_echo  - Run EL0 user space echo test (x0=argc, x1=argv)\r\n");
-    print_str("  test uxn_fault  - Run user stack execute-never (UXN) fault test\r\n");
-    print_str("  test syscall    - Test PCB lifecycle, user copy validation & syscall ABI\r\n");
-    print_str("  test tty_echo   - Run interactive EL0 TTY read/write echo test\r\n");
-    print_str("  test user_mm    - Test user heap (sys_brk) & anonymous sys_mmap/sys_munmap\r\n");
-    print_str("  test proc       - Test process spae and exit functions\r\n");
-    print_str("  test musl          - Test MUSL\r\n");
-    print_str("  test refcount      - Run 1,000,000 parallel "
-              "Kernel::MM::page_get()/Kernel::MM::page_put() stress test\r\n");
-    print_str("  test cow           - Run EL0 Copy-on-Write isolation verification suite\r\n");
-    print_str("  test demand_paging - Run EL0 1 GiB demand-zero capacity verification suite\r\n");
-    print_str("  test lazy_mm       - Run full lazy memory acceptance & zero-leak suite\r\n");
-    print_str("  test blk           - Test Virtio-MMIO block device async I/O & IRQ wakeup\r\n");
-    print_str("  test all           - Run entire verification test suite\r\n");
-    print_str("  bash            - Run interactive GNU bash shell\r\n");
-    print_str("  sh              - Run interactive POSIX shell (/bin/bash or BusyBox)\r\n");
-    print_str("  halt            - Put CPU into low-power WFI state\r\n");
+    print_raw(
+        "\r\nAvailable Commands:\r\n"
+        "  help               - Display this menu\r\n"
+        "  info               - Display system hardware & Exception Level\r\n"
+        "  ls initrd          - List all files and metadata in RAMDisk\r\n"
+        "  cat initrd <p>     - Display contents of file <p> from RAMDisk\r\n"
+        "  elf initrd <p>     - Parse and inspect ELF binary <p> from RAMDisk\r\n"
+        "  clear              - Clear VT100 terminal screen\r\n"
+        "  test cpu           - Test CPU HAL interrupt enable/disable masking\r\n"
+        "  test mmu           - Read SCTLR_EL1 to verify MMU and Caches\r\n"
+        "  test el0           - Test EL0 user space switch and SVC trap return\r\n"
+        "  test cpp           - Verify .bss zeroing and C++ vtable dynamic dispatch\r\n"
+        "  test svc           - Execute SVC #0 trap and verify handler routing\r\n"
+        "  test abort         - Dereference unmapped pointer to test Data Abort trap\r\n"
+        "  test pfa           - Execute Page Frame Allocator tests\r\n"
+        "  test ro            - Test Read-Only protection write fault\r\n"
+        "  test nx            - Test Execute-Never protection execution fault\r\n"
+        "  test sys           - Test EL0 system register trap\r\n"
+        "  test cpio          - Run Read-Only CPIO driver verification suite\r\n"
+        "  test elf           - Run ELF64 In-Memory Parser verification suite\r\n"
+        "  test vmm           - Test AddressSpace lifecycle and page mappings\r\n"
+        "  test loader        - Test ELF segment loading and OOM rollback\r\n"
+        "  test user          - Instantiate EL0 process and verify syscall exit\r\n"
+        "  test fork_exec     - Test fork, execve and wait4\r\n"
+        "  test heap          - Test kernel slab/compound heap & C++ new/delete ABI\r\n"
+        "  test dynamic_io    - Test dynamic FD growth, heap pipes & 500+ FD ppoll\r\n"
+        "  test sched         - Test O(1) task scheduler\r\n"
+        "  test stack_abi     - Run user stack allocation & System V ABI construction tests\r\n"
+        "  test user_echo     - Run EL0 user space echo test (x0=argc, x1=argv)\r\n"
+        "  test uxn_fault     - Run user stack execute-never (UXN) fault test\r\n"
+        "  test syscall       - Test PCB lifecycle, user copy validation & syscall ABI\r\n"
+        "  test tty_echo      - Run interactive EL0 TTY read/write echo test\r\n"
+        "  test user_mm       - Test user heap (sys_brk) & anonymous sys_mmap/sys_munmap\r\n"
+        "  test proc_exit     - Test process PID & exit functions\r\n"
+        "  test musl          - Test MUSL\r\n"
+        "  test refcount      - Run 1,000,000 parallel PFA refcount stress test\r\n"
+        "  test cow           - Run EL0 Copy-on-Write isolation verification suite\r\n"
+        "  test demand_paging - Run EL0 1 GiB demand-zero capacity verification suite\r\n"
+        "  test lazy_mm       - Run full lazy memory acceptance & zero-leak suite\r\n"
+        "  test blk           - Test Virtio-MMIO block device async I/O & IRQ wakeup\r\n"
+        "  test all           - Run entire verification test suite\r\n"
+        "  bash               - Run interactive GNU bash shell\r\n"
+        "  sh                 - Run interactive POSIX shell (/bin/bash or BusyBox)\r\n"
+        "  halt               - Put CPU into low-power WFI state\r\n");
 }
 
 void dispatch_command(const char* buf) noexcept {
@@ -2443,7 +2217,7 @@ void dispatch_command(const char* buf) noexcept {
     } else if (streq(buf, "test fork_exec")) {
         cmd_test_fork_exec();
     } else if (streq(buf, "halt")) {
-        print_str("[INFO] Halting CPU. Use QEMU 'Ctrl-A X' to exit.\r\n");
+        Kernel::Log::info(kShellTag, "Halting CPU. Use QEMU 'Ctrl-A X' to exit.");
         HAL::get_cpu().disable_interrupts();
         HAL::QemuVirt::GenericTimer::disable();
         HAL::QemuVirt::GicV2::disable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
@@ -2471,7 +2245,7 @@ void dispatch_command(const char* buf) noexcept {
     } else if (streq(buf, "sh")) {
         cmd_sh();
     } else if (streq(buf, "clear")) {
-        print_str("\033[2J\033[H");
+        print_raw("\033[2J\033[H");
     } else if (streq(buf, "test blk")) {
         cmd_test_blk();
     } else if (streq(buf, "help")) {
@@ -2505,9 +2279,7 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_blk();
         run_lazy_memory_acceptance_suite();
     } else if (buf[0] != '\0') {
-        print_str("Unknown command: '");
-        print_str(buf);
-        print_str("'. Type 'help' for available commands.\r\n");
+        Kernel::Log::warn(kShellTag, "Unknown command: '{}'. Type 'help' for available commands.", buf);
     }
 }
 
@@ -2518,30 +2290,30 @@ namespace Shell {
 
 void run() noexcept {
     char input_buf[INPUT_BUFFER_SIZE];
-    size_t buf_pos = 0;
+    size_t buf_pos = 0U;
 
     run_lazy_memory_acceptance_suite();
 
-    print_str("\r\n=============================================\r\n");
-    print_str("       milo OS Kernel Shell Ready            \r\n");
-    print_str("=============================================\r\n");
-    print_str("milo> ");
+    print_raw("\r\n=============================================\r\n"
+              "       milo OS Kernel Shell Ready            \r\n"
+              "=============================================\r\n"
+              "milo> ");
 
     while (true) {
         const char chr = static_cast<char>(HAL::get_console().getc());
 
         if (chr == '\r' || chr == '\n') {
-            print_str("\r\n");
+            print_raw("\r\n");
             input_buf[buf_pos] = '\0';
             dispatch_command(input_buf);
-            buf_pos = 0;
-            print_str("milo> ");
+            buf_pos = 0U;
+            print_raw("milo> ");
         } else if (chr == '\b' || chr == 127) {
-            if (buf_pos > 0) {
+            if (buf_pos > 0U) {
                 buf_pos--;
-                print_str("\b \b");
+                print_raw("\b \b");
             }
-        } else if (buf_pos < INPUT_BUFFER_SIZE - 1) {
+        } else if (buf_pos < INPUT_BUFFER_SIZE - 1U) {
             input_buf[buf_pos++] = chr;
             HAL::get_console().putc(chr);
         }

@@ -150,12 +150,27 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
             if (is_translation_fault && far_valid) {
                 const uintptr_t current_root = HAL::AddressSpaceBackend::current_root_paddr();
                 uint64_t raw_pte = 0ULL;
+                HAL::PageFlags intended_flags = HAL::PageFlags::None;
+                bool is_demand_zero = false;
 
                 if (HAL::AddressSpaceBackend::query_pte_flags(current_root, far, raw_pte) &&
                     ((raw_pte & 1ULL) == 0ULL) && ((raw_pte & PTE_DEMAND_ZERO) != 0ULL)) {
-                    const auto intended_flags = static_cast<HAL::PageFlags>(
-                        (raw_pte & PTE_DZ_FLAGS_MASK) >> PTE_DZ_FLAGS_SHIFT);
+                    intended_flags = static_cast<HAL::PageFlags>((raw_pte & PTE_DZ_FLAGS_MASK) >>
+                                                                 PTE_DZ_FLAGS_SHIFT);
+                    is_demand_zero = true;
+                } else {
+                    auto* const cur_proc = Kernel::Process::Process::current();
+                    if (cur_proc != nullptr &&
+                        cur_proc->address_space().root_paddr() == current_root) {
+                        const Kernel::MM::Vma* const vma = cur_proc->address_space().find_vma(far);
+                        if (vma != nullptr && vma->is_anonymous()) {
+                            intended_flags = vma->page_flags;
+                            is_demand_zero = true;
+                        }
+                    }
+                }
 
+                if (is_demand_zero) {
                     const bool perm_ok =
                         HAL::has_flag(intended_flags, HAL::PageFlags::User) &&
                         (eclass != 0x20U ||

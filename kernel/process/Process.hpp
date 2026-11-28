@@ -18,7 +18,7 @@ class Runqueue;
 
 namespace Kernel::Process {
 
-constexpr size_t KERNEL_STACK_PAGES = 4U; // 16 KiB per-process kernel stack
+constexpr size_t KERNEL_STACK_PAGES = 8U; // 32 KiB per-process kernel stack
 constexpr size_t MAX_PATH_LEN = 256U;
 
 enum class ProcessState : uint8_t { Unused = 0, Ready, Running, Blocked, Stopped, Zombie };
