@@ -377,3 +377,271 @@ TEST_CASE("sys_mmap all three edge cases: close after mmap, MAP_FIXED overwrite,
     Kernel::Process::Process::destroy(*proc);
     Kernel::FS::vfs_reset();
 }
+
+TEST_CASE("sys_mmap, sys_munmap, and sys_mprotect lifecycle, permissions, and file_offset splits",
+          "[vma][syscall][lifecycle]") {
+    init_vma_test_env();
+
+    Kernel::Process::Process* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    proc->set_mmap_next_vaddr(0x3FFE0000ULL);
+
+    Kernel::Process::Process* const prev_proc = Kernel::Process::Process::current();
+    Kernel::Process::Process::set_current(proc);
+
+    // Anonymous mmap validation and lazy VMA creation
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 0U, Kernel::UAPI::PROT_READ,
+                                     Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS,
+                                     static_cast<uint64_t>(-1), 0ULL) == Kernel::UAPI::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ | 0x8ULL,
+                                     Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS,
+                                     static_cast<uint64_t>(-1), 0ULL) == Kernel::UAPI::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ,
+                                     Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS, 0ULL,
+                                     0ULL) == Kernel::UAPI::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ,
+                                     Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS,
+                                     static_cast<uint64_t>(-1),
+                                     4096ULL) == Kernel::UAPI::ERR_EINVAL);
+
+    const int64_t anon_ret = Kernel::Syscalls::sys_mmap(
+        0U, 8192U, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
+        Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS, static_cast<uint64_t>(-1), 0ULL);
+    REQUIRE(anon_ret > 0);
+    const auto anon_addr = static_cast<uintptr_t>(anon_ret);
+
+    const Kernel::MM::Vma* const anon_vma = proc->address_space().find_vma(anon_addr);
+    REQUIRE(anon_vma != nullptr);
+    CHECK(anon_vma->is_anonymous());
+    CHECK(anon_vma->inode == nullptr);
+    CHECK(anon_vma->file_offset == 0ULL);
+
+    uintptr_t dummy_paddr = 0U;
+    HAL::PageFlags dummy_flags = HAL::PageFlags::None;
+    CHECK_FALSE(proc->address_space().query_user_page(anon_addr, dummy_paddr, dummy_flags));
+    CHECK(Kernel::Syscalls::sys_munmap(anon_addr, 8192U) == 0);
+    CHECK(proc->address_space().find_vma(anon_addr) == nullptr);
+
+    // File-backed permission checks: RO superblock with MAP_SHARED + PROT_WRITE, and WO fd
+    Kernel::FS::Inode* const ro_sb_inode =
+        make_test_inode(301ULL, Kernel::FS::kModeReg | 0644U, Kernel::FS::kSbReadOnly);
+    Kernel::FS::Inode* const rw_inode = make_test_inode(302ULL, Kernel::FS::kModeReg | 0644U, 0ULL);
+    REQUIRE(ro_sb_inode->get_refcount() == 1U);
+    REQUIRE(rw_inode->get_refcount() == 1U);
+
+    Kernel::FS::File* const ro_sb_file = Kernel::FS::vfs_alloc_file();
+    Kernel::FS::File* const wo_file = Kernel::FS::vfs_alloc_file();
+    Kernel::FS::File* const rw_file = Kernel::FS::vfs_alloc_file();
+    REQUIRE(ro_sb_file != nullptr);
+    REQUIRE(wo_file != nullptr);
+    REQUIRE(rw_file != nullptr);
+
+    ro_sb_file->set_inode(ro_sb_inode);
+    ro_sb_file->set_flags(Kernel::FS::kOpenReadWrite);
+    wo_file->set_inode(rw_inode);
+    wo_file->set_flags(Kernel::FS::kOpenWriteOnly);
+    rw_file->set_inode(rw_inode);
+    rw_file->set_flags(Kernel::FS::kOpenReadWrite);
+
+    REQUIRE(proc->fds().install(3U, ro_sb_file, 0U));
+    REQUIRE(proc->fds().install(4U, wo_file, 0U));
+    REQUIRE(proc->fds().install(5U, rw_file, 0U));
+
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
+                                     Kernel::UAPI::MAP_SHARED, 3ULL,
+                                     0ULL) == Kernel::UAPI::ERR_EROFS);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE,
+                                     4ULL, 0ULL) == Kernel::UAPI::ERR_EACCES);
+
+    // Map 3 pages (12288 bytes) starting at file_offset = 0x2000 (8192)
+    const int64_t map_ret =
+        Kernel::Syscalls::sys_mmap(0U, 12288U, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
+                                   Kernel::UAPI::MAP_PRIVATE, 5ULL, 0x2000ULL);
+    REQUIRE(map_ret > 0);
+    const auto base_addr = static_cast<uintptr_t>(map_ret);
+    CHECK(rw_inode->get_refcount() == 2U);
+
+    // Close FD 5; VMA still retains rw_inode
+    proc->fds().close(5U);
+    CHECK(rw_inode->get_refcount() == 1U);
+
+    // mprotect middle page [base_addr + 4096, base_addr + 8192) to PROT_READ -> 3 VMAs
+    CHECK(Kernel::Syscalls::sys_mprotect(base_addr + 4096U, 4096U, Kernel::UAPI::PROT_READ) == 0);
+    REQUIRE(proc->address_space().vma_count() == 3U);
+
+    const Kernel::MM::Vma* const vma0 = proc->address_space().vma_at(0U);
+    const Kernel::MM::Vma* const vma1 = proc->address_space().vma_at(1U);
+    const Kernel::MM::Vma* const vma2 = proc->address_space().vma_at(2U);
+    REQUIRE(vma0 != nullptr);
+    REQUIRE(vma1 != nullptr);
+    REQUIRE(vma2 != nullptr);
+
+    CHECK(vma0->start_vaddr == base_addr);
+    CHECK(vma0->end_vaddr == base_addr + 4096U);
+    CHECK(vma0->file_offset == 0x2000ULL);
+    CHECK(vma0->prot == (Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE));
+
+    CHECK(vma1->start_vaddr == base_addr + 4096U);
+    CHECK(vma1->end_vaddr == base_addr + 8192U);
+    CHECK(vma1->file_offset == 0x3000ULL);
+    CHECK(vma1->prot == Kernel::UAPI::PROT_READ);
+
+    CHECK(vma2->start_vaddr == base_addr + 8192U);
+    CHECK(vma2->end_vaddr == base_addr + 12288U);
+    CHECK(vma2->file_offset == 0x4000ULL);
+    CHECK(vma2->prot == (Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE));
+    CHECK(rw_inode->get_refcount() == 3U);
+
+    // munmap middle page [base_addr + 4096, base_addr + 8192) -> removes middle VMA and drops ref
+    CHECK(Kernel::Syscalls::sys_munmap(base_addr + 4096U, 4096U) == 0);
+    REQUIRE(proc->address_space().vma_count() == 2U);
+    CHECK(proc->address_space().find_vma(base_addr + 4096U) == nullptr);
+    CHECK(rw_inode->get_refcount() == 2U);
+
+    // Close remaining helper FDs; ro_sb_file drops ro_sb_inode to 0, wo_file drops rw_inode by 1
+    proc->fds().close(3U);
+    proc->fds().close(4U);
+    CHECK(ro_sb_inode->get_refcount() == 0U);
+    CHECK(rw_inode->get_refcount() == 1U);
+
+    // Destroy AddressSpace/Process before vfs_reset(); remaining split VMAs drop rw_inode to 0
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    CHECK(ro_sb_inode->get_refcount() == 0U);
+    CHECK(rw_inode->get_refcount() == 0U);
+    Kernel::FS::vfs_reset();
+}
+
+TEST_CASE("sys_mmap/mprotect/munmap multi-VMA spans, open vs alloc file refs, and teardown order",
+          "[vma][syscall][edge]") {
+    init_vma_test_env();
+
+    Kernel::FS::Superblock* const root_sb = Kernel::FS::vfs_alloc_superblock();
+    REQUIRE(root_sb != nullptr);
+    root_sb->set_fs_type("mock-vma-root");
+
+    Kernel::FS::Inode* const root_ino = Kernel::FS::vfs_alloc_inode(root_sb);
+    REQUIRE(root_ino != nullptr);
+    root_ino->set_ino(1ULL);
+    root_ino->set_mode(Kernel::FS::kModeDir | 0755U);
+    root_ino->set_nlink(2U);
+
+    Kernel::FS::Dentry* const root_dentry = Kernel::FS::vfs_alloc_dentry(root_sb, nullptr, "/");
+    REQUIRE(root_dentry != nullptr);
+    root_dentry->bind_inode(root_ino);
+    root_sb->set_root(root_dentry);
+    REQUIRE(Kernel::FS::vfs_mount_root(root_sb) == Kernel::FS::kOk);
+
+    Kernel::Process::Process* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    proc->set_mmap_next_vaddr(0x3FFDC000ULL);
+
+    Kernel::Process::Process* const prev_proc = Kernel::Process::Process::current();
+    Kernel::Process::Process::set_current(proc);
+
+    // 1) Compare vfs_open() (retains inode) vs. vfs_alloc_file() + set_inode() (does not retain)
+    Kernel::FS::Inode* const opened_inode =
+        make_test_inode(401ULL, Kernel::FS::kModeReg | 0644U, 0ULL);
+    Kernel::FS::Inode* const span_inode =
+        make_test_inode(402ULL, Kernel::FS::kModeReg | 0644U, 0ULL);
+    REQUIRE(opened_inode != nullptr);
+    REQUIRE(span_inode != nullptr);
+    REQUIRE(opened_inode->get_refcount() == 1U);
+    REQUIRE(span_inode->get_refcount() == 1U);
+
+    Kernel::FS::Dentry* const mounted_root = Kernel::FS::vfs_root_dentry();
+    REQUIRE(mounted_root != nullptr);
+    Kernel::FS::Dentry* const opened_dentry =
+        Kernel::FS::vfs_alloc_dentry(opened_inode->get_sb(), mounted_root, "opened_edge.bin");
+    REQUIRE(opened_dentry != nullptr);
+    opened_inode->retain();
+    opened_dentry->bind_inode(opened_inode);
+    mounted_root->attach_child(opened_dentry);
+    REQUIRE(opened_inode->get_refcount() == 2U);
+
+    Kernel::FS::File* vfs_opened_file = nullptr;
+    REQUIRE(Kernel::FS::vfs_open("/opened_edge.bin", Kernel::FS::kOpenReadWrite, 0644U,
+                                 &vfs_opened_file) == Kernel::FS::kOk);
+    REQUIRE(vfs_opened_file != nullptr);
+    CHECK(opened_inode->get_refcount() == 3U);
+
+    Kernel::FS::File* const raw_alloc_file = Kernel::FS::vfs_alloc_file();
+    REQUIRE(raw_alloc_file != nullptr);
+    raw_alloc_file->set_inode(span_inode);
+    raw_alloc_file->set_flags(Kernel::FS::kOpenReadWrite);
+    CHECK(span_inode->get_refcount() == 1U);
+
+    REQUIRE(proc->fds().install(3U, vfs_opened_file, 0U));
+    REQUIRE(proc->fds().install(4U, raw_alloc_file, 0U));
+
+    // Closing vfs_open() file drops one inode ref; VMA retains one ref when mapped
+    const int64_t map_opened_ret = Kernel::Syscalls::sys_mmap(
+        0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE, 3ULL, 0ULL);
+    REQUIRE(map_opened_ret > 0);
+    const auto opened_map_addr = static_cast<uintptr_t>(map_opened_ret);
+    CHECK(opened_inode->get_refcount() == 4U);
+
+    proc->fds().close(3U);
+    CHECK(opened_inode->get_refcount() == 3U);
+
+    CHECK(Kernel::Syscalls::sys_munmap(opened_map_addr, 4096U) == 0);
+    CHECK(opened_inode->get_refcount() == 2U);
+
+    // 2) Create 3 contiguous file-backed VMAs on span_inode (total 12 KiB = 3 pages)
+    //    VMA A: [base, base + 4096), offset 0x1000
+    //    VMA B: [base + 4096, base + 8192), offset 0x2000
+    //    VMA C: [base + 8192, base + 12288), offset 0x3000
+    const int64_t map_a =
+        Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
+                                   Kernel::UAPI::MAP_PRIVATE, 4ULL, 0x1000ULL);
+    REQUIRE(map_a > 0);
+    const auto base = static_cast<uintptr_t>(map_a);
+
+    const int64_t map_b = Kernel::Syscalls::sys_mmap(base + 4096U, 4096U, Kernel::UAPI::PROT_READ,
+                                                     Kernel::UAPI::MAP_PRIVATE, 4ULL, 0x2000ULL);
+    REQUIRE(map_b == static_cast<int64_t>(base + 4096U));
+
+    const int64_t map_c = Kernel::Syscalls::sys_mmap(base + 8192U, 4096U, Kernel::UAPI::PROT_READ,
+                                                     Kernel::UAPI::MAP_PRIVATE, 4ULL, 0x3000ULL);
+    REQUIRE(map_c == static_cast<int64_t>(base + 8192U));
+    CHECK(span_inode->get_refcount() == 4U);
+
+    // Close FD 4; 3 VMA references remain on span_inode
+    proc->fds().close(4U);
+    CHECK(span_inode->get_refcount() == 3U);
+
+    // mprotect spanning 3 VMAs updates protections while preserving file_offset values
+    CHECK(Kernel::Syscalls::sys_mprotect(base, 8192U,
+                                         Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_EXEC) == 0);
+    CHECK(proc->address_space().vma_at(0U)->prot ==
+          (Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_EXEC));
+    CHECK(proc->address_space().vma_at(1U)->prot ==
+          (Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_EXEC));
+    CHECK(proc->address_space().vma_at(0U)->file_offset == 0x1000ULL);
+    CHECK(proc->address_space().vma_at(1U)->file_offset == 0x2000ULL);
+    CHECK(proc->address_space().vma_at(2U)->file_offset == 0x3000ULL);
+
+    // munmap middle VMA [base + 4096, base + 8192); lower and upper VMAs remain with exact offsets
+    CHECK(Kernel::Syscalls::sys_munmap(base + 4096U, 4096U) == 0);
+    REQUIRE(proc->address_space().vma_count() == 2U);
+    CHECK(proc->address_space().find_vma(base + 4096U) == nullptr);
+    CHECK(proc->address_space().vma_at(0U)->start_vaddr == base);
+    CHECK(proc->address_space().vma_at(0U)->file_offset == 0x1000ULL);
+    CHECK(proc->address_space().vma_at(1U)->start_vaddr == base + 8192U);
+    CHECK(proc->address_space().vma_at(1U)->file_offset == 0x3000ULL);
+    CHECK(span_inode->get_refcount() == 2U);
+
+    // 3) Destroy Process/AddressSpace before vfs_reset() so VMA Inode refs release cleanly
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    CHECK(span_inode->get_refcount() == 0U);
+    Kernel::FS::vfs_reset();
+}
