@@ -124,6 +124,11 @@ class AddressSpace {
     static bool remap_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
                                 HAL::PageFlags flags) noexcept;
 
+    // Resolves a translation fault on a file-backed VMA via PageCache and MAP_PRIVATE / CoW rules.
+    [[nodiscard]] static bool resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vaddr,
+                                                       bool require_write, bool require_exec,
+                                                       uintptr_t& out_paddr) noexcept;
+
     void activate() const noexcept;
 
     void destroy() noexcept;

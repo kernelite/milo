@@ -202,8 +202,8 @@ bool map_block_2m_in_root(uint64_t* root_l0, uintptr_t virt_addr, uintptr_t phys
     return true;
 }
 
-bool map_page_in_root(uint64_t* root_l0, uintptr_t virt_addr, uintptr_t phys_addr,
-                      HAL::PageFlags flags) noexcept {
+bool map_page_in_root_with_cow(uint64_t* root_l0, uintptr_t virt_addr, uintptr_t phys_addr,
+                               HAL::PageFlags flags, bool mark_cow) noexcept {
     const size_t l0_idx = (virt_addr >> 39U) & 0x1FFU;
     const size_t l1_idx = (virt_addr >> 30U) & 0x1FFU;
     const size_t l2_idx = (virt_addr >> 21U) & 0x1FFU;
@@ -233,7 +233,7 @@ bool map_page_in_root(uint64_t* root_l0, uintptr_t virt_addr, uintptr_t phys_add
     uint64_t desc = (phys_addr & TABLE_ADDR_MASK) | DESC_TYPE_TABLE; // Valid + Page Descriptor
     desc |= DESC_AF;
 
-    const bool is_write = HAL::has_flag(flags, HAL::PageFlags::Write);
+    const bool is_write = mark_cow ? false : HAL::has_flag(flags, HAL::PageFlags::Write);
     const bool is_user = HAL::has_flag(flags, HAL::PageFlags::User);
     const bool is_exec = HAL::has_flag(flags, HAL::PageFlags::Execute);
     const bool is_device = HAL::has_flag(flags, HAL::PageFlags::Device);
@@ -261,9 +261,18 @@ bool map_page_in_root(uint64_t* root_l0, uintptr_t virt_addr, uintptr_t phys_add
         desc |= DESC_UXN;
     }
 
+    if (mark_cow) {
+        desc |= DESC_COW;
+    }
+
     l3_table[l3_idx] = desc;
     flush_dcache_range(reinterpret_cast<uintptr_t>(&l3_table[l3_idx]), sizeof(uint64_t));
     return true;
+}
+
+bool map_page_in_root(uint64_t* root_l0, uintptr_t virt_addr, uintptr_t phys_addr,
+                      HAL::PageFlags flags) noexcept {
+    return map_page_in_root_with_cow(root_l0, virt_addr, phys_addr, flags, false);
 }
 
 bool unmap_page_in_root(const uint64_t* root_l0, uintptr_t virt_addr) noexcept {
@@ -655,7 +664,16 @@ bool AddressSpaceBackend::map_user_page(uintptr_t root_paddr, uintptr_t vaddr, u
         return false;
     }
     auto* const root_l0 = reinterpret_cast<uint64_t*>(Kernel::MM::phys_to_virt(root_paddr));
-    return map_page_in_root(root_l0, vaddr, paddr, flags);
+    return map_page_in_root_with_cow(root_l0, vaddr, paddr, flags, false);
+}
+
+bool AddressSpaceBackend::map_cow_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
+                                            HAL::PageFlags flags) noexcept {
+    if (root_paddr == 0U || !is_allowed_user_vaddr(vaddr)) {
+        return false;
+    }
+    auto* const root_l0 = reinterpret_cast<uint64_t*>(Kernel::MM::phys_to_virt(root_paddr));
+    return map_page_in_root_with_cow(root_l0, vaddr, paddr, flags, true);
 }
 
 bool AddressSpaceBackend::unmap_user_page(uintptr_t root_paddr, uintptr_t vaddr) noexcept {
@@ -801,7 +819,7 @@ bool AddressSpaceBackend::remap_user_page(uintptr_t root_paddr, uintptr_t vaddr,
     }
 
     auto* const root_l0 = reinterpret_cast<uint64_t*>(Kernel::MM::phys_to_virt(root_paddr));
-    return map_page_in_root(root_l0, vaddr, paddr, flags);
+    return map_page_in_root_with_cow(root_l0, vaddr, paddr, flags, false);
 }
 
 void AddressSpaceBackend::activate_root(uintptr_t root_paddr) noexcept {

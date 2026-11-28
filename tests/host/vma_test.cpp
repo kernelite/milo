@@ -1,3 +1,4 @@
+#include "fs/PageCache.hpp"
 #include "fs/Vfs.hpp"
 #include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
@@ -7,10 +8,48 @@
 #include "process/Process.hpp"
 #include "syscalls/SyscallInternal.hpp"
 
+#include <array>
 #include <cstdint>
+#include <cstring>
 #include <snitch/snitch.hpp>
 
 namespace {
+
+struct FileBackedBacking {
+    std::array<uint8_t, 8192> bytes{};
+};
+
+int64_t file_backed_read(Kernel::FS::File* file, void* buf, size_t count,
+                         uint64_t* offset) noexcept {
+    if (file == nullptr || file->get_inode() == nullptr || offset == nullptr || buf == nullptr) {
+        return Kernel::FS::kEinval;
+    }
+    auto* const backing = static_cast<FileBackedBacking*>(file->get_inode()->get_fs_private());
+    if (backing == nullptr) {
+        return Kernel::FS::kEio;
+    }
+    const uint64_t fsize = file->get_inode()->get_size();
+    if (*offset >= fsize) {
+        return 0;
+    }
+    const size_t avail = static_cast<size_t>(fsize - *offset);
+    const size_t to_copy = (count < avail) ? count : avail;
+    std::memcpy(buf, backing->bytes.data() + static_cast<size_t>(*offset), to_copy);
+    *offset += to_copy;
+    return static_cast<int64_t>(to_copy);
+}
+
+const Kernel::FS::FileOperations kFileBackedOps{
+    .read = file_backed_read,
+    .write = nullptr,
+    .open = nullptr,
+    .release = nullptr,
+    .lseek = nullptr,
+    .ioctl = nullptr,
+    .fsync = nullptr,
+    .readdir = nullptr,
+    .poll = nullptr,
+};
 
 void init_vma_test_env() noexcept {
     HostTest::reset_host_hal();
@@ -31,6 +70,7 @@ void init_vma_test_env() noexcept {
                          nullptr);
     Kernel::MM::heap_init();
     Kernel::FS::vfs_reset();
+    Kernel::FS::page_cache_reset();
 }
 
 Kernel::FS::Inode* make_test_inode(uint64_t ino_num, uint32_t mode, uint64_t sb_flags = 0ULL) {
@@ -643,5 +683,102 @@ TEST_CASE("sys_mmap/mprotect/munmap multi-VMA spans, open vs alloc file refs, an
     Kernel::Process::Process::set_current(prev_proc);
     Kernel::Process::Process::destroy(*proc);
     CHECK(span_inode->get_refcount() == 0U);
+    Kernel::FS::vfs_reset();
+}
+
+TEST_CASE("File-backed VMA page cache faulting, MAP_PRIVATE CoW isolation, and shared read-only",
+          "[vma][page_cache][cow]") {
+    init_vma_test_env();
+
+    FileBackedBacking backing{};
+    for (size_t idx = 0U; idx < 4096U; ++idx) {
+        backing.bytes[idx] = 0x11U;
+    }
+    for (size_t idx = 4096U; idx < 8192U; ++idx) {
+        backing.bytes[idx] = static_cast<uint8_t>(0xA0U + (idx & 0xFU));
+    }
+
+    Kernel::FS::Inode* const inode = make_test_inode(505ULL, Kernel::FS::kModeReg | 0644U, 0ULL);
+    inode->set_size(8192ULL);
+    inode->set_f_ops(&kFileBackedOps);
+    inode->set_fs_private(&backing);
+
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    Kernel::MM::AddressSpace as = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+
+    constexpr uintptr_t PRIV_RW_BASE = 0x22000000ULL;
+    constexpr uintptr_t RO_SHARED_BASE = 0x23000000ULL;
+
+    // Writable MAP_PRIVATE VMA starting at file_offset = 4096 (page 1 of backing)
+    REQUIRE(as.add_vma(PRIV_RW_BASE, PRIV_RW_BASE + 4096U,
+                       HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write,
+                       Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
+                       Kernel::UAPI::MAP_PRIVATE, inode, 4096ULL));
+
+    // Read-only MAP_PRIVATE VMA starting at file_offset = 4096 (clean shared library page)
+    REQUIRE(as.add_vma(RO_SHARED_BASE, RO_SHARED_BASE + 4096U,
+                       HAL::PageFlags::User | HAL::PageFlags::Read, Kernel::UAPI::PROT_READ,
+                       Kernel::UAPI::MAP_PRIVATE, inode, 4096ULL));
+
+    Kernel::Process::Process* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as);
+
+    auto* const prev_proc = Kernel::Process::Process::current();
+    Kernel::Process::Process::set_current(proc);
+
+    // 1) Read from PRIV_RW_BASE + 3 resolves file_offset 4099 via PageCache
+    uint8_t read_byte = 0U;
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), &read_byte, PRIV_RW_BASE + 3U, 1U) ==
+            0);
+    CHECK(read_byte == backing.bytes[4099U]);
+
+    uintptr_t cached_paddr = 0U;
+    HAL::PageFlags mapped_flags = HAL::PageFlags::None;
+    REQUIRE(proc->address_space().query_user_page(PRIV_RW_BASE, cached_paddr, mapped_flags));
+    const uintptr_t cached_frame = cached_paddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
+    CHECK(Kernel::FS::PageCache::instance().entry_count_for_inode(inode) == 1U);
+
+    // 2) Read from RO_SHARED_BASE shares the exact same cached frame without CoW
+    uint8_t ro_byte = 0U;
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), &ro_byte, RO_SHARED_BASE + 3U, 1U) ==
+            0);
+    CHECK(ro_byte == backing.bytes[4099U]);
+
+    uintptr_t ro_paddr = 0U;
+    HAL::PageFlags ro_flags = HAL::PageFlags::None;
+    REQUIRE(proc->address_space().query_user_page(RO_SHARED_BASE, ro_paddr, ro_flags));
+    CHECK((ro_paddr & ~(Arch::AArch64::PAGE_SIZE - 1U)) == cached_frame);
+    CHECK_FALSE(HAL::has_flag(ro_flags, HAL::PageFlags::Write));
+
+    // Writing to RO_SHARED_BASE must fail with -EFAULT (-14)
+    const uint8_t patch = 0xEEU;
+    CHECK(Kernel::MM::copy_to_user(proc->address_space(), RO_SHARED_BASE, &patch, 1U) == -14);
+
+    // 3) Writing to PRIV_RW_BASE triggers CoW into a private frame while preserving PageCache
+    const uint8_t new_val = 0x77U;
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), PRIV_RW_BASE + 3U, &new_val, 1U) == 0);
+
+    uintptr_t cow_paddr = 0U;
+    HAL::PageFlags cow_flags = HAL::PageFlags::None;
+    REQUIRE(proc->address_space().query_user_page(PRIV_RW_BASE, cow_paddr, cow_flags));
+    CHECK((cow_paddr & ~(Arch::AArch64::PAGE_SIZE - 1U)) != cached_frame);
+    CHECK(HAL::has_flag(cow_flags, HAL::PageFlags::Write));
+
+    // Page cache frame and RO_SHARED_BASE remain untouched at 0xA3U
+    const auto* const cache_kva =
+        reinterpret_cast<const uint8_t*>(Kernel::MM::phys_to_virt(cached_frame));
+    CHECK(cache_kva[3U] == backing.bytes[4099U]);
+    CHECK(backing.bytes[4099U] == 0xA3U);
+
+    uint8_t verify_priv = 0U;
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), &verify_priv, PRIV_RW_BASE + 3U,
+                                       1U) == 0);
+    CHECK(verify_priv == 0x77U);
+
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    Kernel::FS::page_cache_reset();
     Kernel::FS::vfs_reset();
 }

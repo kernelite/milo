@@ -224,12 +224,22 @@ bool validate_user_range(uintptr_t root_paddr, uintptr_t user_buf, size_t count,
         HAL::PageFlags flags = HAL::PageFlags::None;
         if (!Kernel::MM::AddressSpace::query_user_page(root_paddr, page_vaddr, out_paddr, flags)) {
             uint64_t raw_pte = 0ULL;
-            if (!Kernel::MM::AddressSpace::query_pte_flags(root_paddr, page_vaddr, raw_pte) ||
-                (raw_pte & PTE_DEMAND_ZERO) == 0ULL) {
-                return false;
+            if (Kernel::MM::AddressSpace::query_pte_flags(root_paddr, page_vaddr, raw_pte) &&
+                (raw_pte & PTE_DEMAND_ZERO) != 0ULL) {
+                flags = static_cast<HAL::PageFlags>((raw_pte & PTE_DZ_FLAGS_MASK) >>
+                                                    PTE_DZ_FLAGS_SHIFT);
+            } else {
+                const Kernel::MM::Vma* const vma =
+                    (Kernel::Process::Process::current() != nullptr &&
+                     Kernel::Process::Process::current()->address_space().root_paddr() ==
+                         root_paddr)
+                        ? Kernel::Process::Process::current()->address_space().find_vma(page_vaddr)
+                        : nullptr;
+                if (vma == nullptr || !vma->is_file_backed() || vma->inode == nullptr) {
+                    return false;
+                }
+                flags = vma->page_flags;
             }
-            flags =
-                static_cast<HAL::PageFlags>((raw_pte & PTE_DZ_FLAGS_MASK) >> PTE_DZ_FLAGS_SHIFT);
         } else if (!HAL::has_flag(flags, HAL::PageFlags::Write)) {
             uint64_t raw_pte = 0ULL;
             if (Kernel::MM::AddressSpace::query_pte_flags(root_paddr, page_vaddr, raw_pte) &&

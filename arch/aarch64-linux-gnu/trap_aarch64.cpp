@@ -146,12 +146,13 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
             const bool is_write = (esr & (1ULL << 6U)) != 0ULL;       // WnR bit
             const bool far_valid = (esr & (1ULL << 10U)) == 0ULL;     // FnV == 0
 
-            // 1. Lazy Demand-Zero Translation Fault Resolution
+            // 1. Lazy Demand-Zero & File-Backed Translation Fault Resolution
             if (is_translation_fault && far_valid) {
                 const uintptr_t current_root = HAL::AddressSpaceBackend::current_root_paddr();
                 uint64_t raw_pte = 0ULL;
                 HAL::PageFlags intended_flags = HAL::PageFlags::None;
                 bool is_demand_zero = false;
+                bool is_file_backed = false;
 
                 if (HAL::AddressSpaceBackend::query_pte_flags(current_root, far, raw_pte) &&
                     ((raw_pte & 1ULL) == 0ULL) && ((raw_pte & PTE_DEMAND_ZERO) != 0ULL)) {
@@ -166,6 +167,8 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
                         if (vma != nullptr && vma->is_anonymous()) {
                             intended_flags = vma->page_flags;
                             is_demand_zero = true;
+                        } else if (vma != nullptr && vma->is_file_backed()) {
+                            is_file_backed = true;
                         }
                     }
                 }
@@ -195,6 +198,12 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
                             }
                             Kernel::MM::free_frame(new_paddr);
                         }
+                    }
+                } else if (is_file_backed) {
+                    uintptr_t resolved_paddr = 0U;
+                    if (Kernel::MM::AddressSpace::resolve_file_backed_page(
+                            current_root, far, is_write, eclass == 0x20U, resolved_paddr)) {
+                        return; // Resume user execution; faulting instruction retries
                     }
                 }
             }
