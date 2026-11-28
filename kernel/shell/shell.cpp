@@ -460,8 +460,7 @@ void cmd_test_file_vma() noexcept {
     HAL::PageFlags ro_flags = HAL::PageFlags::None;
     const int64_t ro_read_rc =
         Kernel::MM::copy_from_user(proc->address_space(), &ro_byte, RO_SHARED_BASE + 3U, 1U);
-    const bool has_ro =
-        proc->address_space().query_user_page(RO_SHARED_BASE, ro_paddr, ro_flags);
+    const bool has_ro = proc->address_space().query_user_page(RO_SHARED_BASE, ro_paddr, ro_flags);
     const uint8_t ro_reject_byte = 0xEEU;
     const int64_t ro_write_rc =
         Kernel::MM::copy_to_user(proc->address_space(), RO_SHARED_BASE, &ro_reject_byte, 1U);
@@ -476,16 +475,14 @@ void cmd_test_file_vma() noexcept {
         Kernel::MM::copy_to_user(proc->address_space(), PRIV_RW_BASE + 3U, &patched_byte, 1U);
     uintptr_t cow_paddr = 0U;
     HAL::PageFlags cow_flags = HAL::PageFlags::None;
-    const bool has_cow =
-        proc->address_space().query_user_page(PRIV_RW_BASE, cow_paddr, cow_flags);
+    const bool has_cow = proc->address_space().query_user_page(PRIV_RW_BASE, cow_paddr, cow_flags);
     uint8_t verify_byte = 0U;
     const int64_t verify_rc =
         Kernel::MM::copy_from_user(proc->address_space(), &verify_byte, PRIV_RW_BASE + 3U, 1U);
     const auto* const cache_kva =
         reinterpret_cast<const uint8_t*>(Kernel::MM::phys_to_virt(cached_frame));
 
-    assert_test(cow_write_rc == 0 && has_cow &&
-                    ((cow_paddr & ~(page_size - 1U)) != cached_frame) &&
+    assert_test(cow_write_rc == 0 && has_cow && ((cow_paddr & ~(page_size - 1U)) != cached_frame) &&
                     HAL::has_flag(cow_flags, HAL::PageFlags::Write) && verify_rc == 0 &&
                     verify_byte == 0x77U && cache_kva[3U] == 0xA3U,
                 "MAP_PRIVATE write copied into private frame while preserving PageCache frame");
