@@ -68,6 +68,16 @@ TEST_CASE("AddressSpace VMA lookup, split, unmap, protect, clone, and Inode rele
                        inode, 0x1000ULL));
     CHECK(inode->get_refcount() == 2U);
 
+    // Overlapping and invalid VMA insertions must fail without altering vma_count
+    CHECK_FALSE(as.add_vma(BASE + 0x1000ULL, BASE + 0x3000ULL,
+                           HAL::PageFlags::User | HAL::PageFlags::Read, Kernel::UAPI::PROT_READ,
+                           Kernel::UAPI::MAP_PRIVATE, nullptr, 0ULL));
+    constexpr uintptr_t INV_START = END;
+    constexpr uintptr_t INV_END = BASE;
+    CHECK_FALSE(as.add_vma(INV_START, INV_END, HAL::PageFlags::User | HAL::PageFlags::Read,
+                           Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE, nullptr, 0ULL));
+    CHECK(as.vma_count() == 1U);
+
     const Kernel::MM::Vma* const found = as.find_vma(BASE + 0x500U);
     REQUIRE(found != nullptr);
     CHECK(found->start_vaddr == BASE);
@@ -102,13 +112,20 @@ TEST_CASE("AddressSpace VMA lookup, split, unmap, protect, clone, and Inode rele
     CHECK(cloned.vma_count() == 3U);
     CHECK(inode->get_refcount() == 7U);
 
+    // Mutating cloned VMAs must not remove or alter parent VMA metadata
+    REQUIRE(cloned.unmap_vma_range(MID, MID + 0x1000ULL));
+    CHECK(cloned.vma_count() == 2U);
+    CHECK(as.vma_count() == 3U);
+    CHECK(as.find_vma(MID + 0x500ULL) != nullptr);
+    CHECK(inode->get_refcount() == 6U);
+
     // Unmap [0x20002000, 0x20004000) in original AddressSpace
     REQUIRE(as.unmap_vma_range(MID, END));
     CHECK(as.vma_count() == 1U);
-    CHECK(inode->get_refcount() == 5U);
+    CHECK(inode->get_refcount() == 4U);
 
     as.destroy();
-    CHECK(inode->get_refcount() == 4U);
+    CHECK(inode->get_refcount() == 3U);
 
     cloned.destroy();
     CHECK(inode->get_refcount() == 1U);
