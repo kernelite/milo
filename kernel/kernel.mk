@@ -1,4 +1,5 @@
 SRCS_CXX += kernel/main.cpp \
+            kernel/core/log.cpp \
             kernel/runtime/cxx_abi.cpp \
             kernel/syscalls/SyscallDispatcher.cpp \
             kernel/syscalls/FileSyscalls.cpp \

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fs/Inode.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "loader/elf64.hpp"
@@ -33,10 +34,34 @@ enum class AddressSpaceError : uint8_t {
     RootAllocationFailed
 };
 
+struct Vma {
+    uintptr_t start_vaddr{0U};
+    uintptr_t end_vaddr{0U};
+    HAL::PageFlags page_flags{HAL::PageFlags::None};
+    uint64_t prot{0ULL};
+    uint64_t map_flags{0ULL};
+    Kernel::FS::Inode* inode{nullptr};
+    uint64_t file_offset{0ULL};
+
+    [[nodiscard]] constexpr size_t size() const noexcept {
+        return (end_vaddr > start_vaddr) ? (end_vaddr - start_vaddr) : 0U;
+    }
+
+    [[nodiscard]] constexpr bool contains(uintptr_t vaddr) const noexcept {
+        return vaddr >= start_vaddr && vaddr < end_vaddr;
+    }
+
+    [[nodiscard]] constexpr bool is_file_backed() const noexcept { return inode != nullptr; }
+
+    [[nodiscard]] constexpr bool is_anonymous() const noexcept { return inode == nullptr; }
+};
+
 const char* address_space_error_str(AddressSpaceError error) noexcept;
 
 class AddressSpace {
   public:
+    static constexpr size_t MAX_VMAS = 64U;
+
     constexpr AddressSpace() noexcept = default;
     explicit constexpr AddressSpace(uintptr_t root_paddr) noexcept : m_root_paddr(root_paddr) {}
 
@@ -45,18 +70,8 @@ class AddressSpace {
     AddressSpace(const AddressSpace&) = delete;
     AddressSpace& operator=(const AddressSpace&) = delete;
 
-    AddressSpace(AddressSpace&& other) noexcept : m_root_paddr(other.m_root_paddr) {
-        other.m_root_paddr = 0U;
-    }
-
-    AddressSpace& operator=(AddressSpace&& other) noexcept {
-        if (this != &other) {
-            destroy();
-            m_root_paddr = other.m_root_paddr;
-            other.m_root_paddr = 0U;
-        }
-        return *this;
-    }
+    AddressSpace(AddressSpace&& other) noexcept;
+    AddressSpace& operator=(AddressSpace&& other) noexcept;
 
     static Result<AddressSpace, AddressSpaceError> create() noexcept;
 
@@ -65,6 +80,22 @@ class AddressSpace {
     [[nodiscard]] uintptr_t root_paddr() const noexcept { return m_root_paddr; }
 
     [[nodiscard]] Result<AddressSpace, AddressSpaceError> clone() const noexcept;
+
+    [[nodiscard]] bool add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::PageFlags flags,
+                               uint64_t prot, uint64_t map_flags,
+                               Kernel::FS::Inode* backing_inode = nullptr,
+                               uint64_t file_offset = 0ULL) noexcept;
+    [[nodiscard]] const Vma* find_vma(uintptr_t vaddr) const noexcept;
+    [[nodiscard]] Vma* find_vma(uintptr_t vaddr) noexcept;
+    [[nodiscard]] bool unmap_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr) noexcept;
+    [[nodiscard]] bool protect_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
+                                         HAL::PageFlags new_flags, uint64_t new_prot) noexcept;
+    void clear_vmas() noexcept;
+
+    [[nodiscard]] size_t vma_count() const noexcept { return m_vma_count; }
+    [[nodiscard]] const Vma* vma_at(size_t index) const noexcept {
+        return (m_vmas != nullptr && index < m_vma_count) ? &m_vmas[index] : nullptr;
+    }
 
     bool map_user_page(uintptr_t vaddr, uintptr_t paddr, HAL::PageFlags flags) const noexcept;
 
@@ -102,7 +133,12 @@ class AddressSpace {
     static uintptr_t current_root_paddr() noexcept;
 
   private:
+    static void release_vma_inode(Vma& vma) noexcept;
+    static void retain_vma_inode(const Vma& vma) noexcept;
+
     uintptr_t m_root_paddr{0U};
+    Vma* m_vmas{nullptr};
+    size_t m_vma_count{0U};
 };
 
 // Safe freestanding user-memory transfer helpers.

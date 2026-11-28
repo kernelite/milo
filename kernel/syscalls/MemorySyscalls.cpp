@@ -4,6 +4,27 @@
 
 namespace Kernel::Syscalls {
 
+namespace {
+
+constexpr HAL::PageFlags prot_to_page_flags(uint64_t prot) noexcept {
+    if (prot == PROT_NONE) {
+        return HAL::PageFlags::None;
+    }
+    HAL::PageFlags page_flags = HAL::PageFlags::User;
+    if ((prot & PROT_READ) != 0U) {
+        page_flags |= HAL::PageFlags::Read;
+    }
+    if ((prot & PROT_WRITE) != 0U) {
+        page_flags |= HAL::PageFlags::Write;
+    }
+    if ((prot & PROT_EXEC) != 0U) {
+        page_flags |= HAL::PageFlags::Execute;
+    }
+    return page_flags;
+}
+
+} // namespace
+
 int64_t sys_brk(uintptr_t addr) noexcept {
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
@@ -73,14 +94,52 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
     if ((prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0U) {
         return ERR_EINVAL;
     }
-    if ((flags & MAP_ANONYMOUS) == 0U || (flags & MAP_PRIVATE) == 0U) {
+
+    const bool has_shared = (flags & MAP_SHARED) != 0U;
+    const bool has_private = (flags & MAP_PRIVATE) != 0U;
+    if (has_shared == has_private) {
         return ERR_EINVAL;
     }
-    if ((flags & MAP_SHARED) != 0U) {
-        return ERR_EINVAL;
-    }
-    if (static_cast<int64_t>(raw_fd) != -1 || offset != 0U) {
-        return ERR_EINVAL;
+
+    const bool is_anon = (flags & MAP_ANONYMOUS) != 0U;
+    Kernel::FS::Inode* backing_inode = nullptr;
+
+    if (is_anon) {
+        if (static_cast<int64_t>(raw_fd) != -1 || offset != 0U) {
+            return ERR_EINVAL;
+        }
+    } else {
+        if ((offset & static_cast<uint64_t>(page_mask)) != 0ULL) {
+            return ERR_EINVAL;
+        }
+        if (offset > (UINT64_MAX - length)) {
+            return ERR_EINVAL;
+        }
+        if (raw_fd > static_cast<uint64_t>(INT32_MAX)) {
+            return ERR_EBADF;
+        }
+
+        const auto* const desc = proc->fds().at(static_cast<size_t>(raw_fd));
+        if (desc == nullptr || !desc->is_open() || desc->file() == nullptr) {
+            return ERR_EBADF;
+        }
+
+        Kernel::FS::File* const file = desc->file();
+        backing_inode = file->get_inode();
+        if (backing_inode == nullptr) {
+            return ERR_EBADF;
+        }
+
+        if ((prot & PROT_READ) != 0U && !desc->is_readable()) {
+            return ERR_EACCES;
+        }
+        if ((prot & PROT_WRITE) != 0U && has_shared && !desc->is_writable()) {
+            return ERR_EACCES;
+        }
+        if ((prot & PROT_WRITE) != 0U && has_shared && backing_inode->get_sb() != nullptr &&
+            backing_inode->get_sb()->is_read_only()) {
+            return ERR_EROFS;
+        }
     }
 
     const bool is_fixed = (flags & MAP_FIXED) != 0U;
@@ -105,6 +164,9 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
             return ERR_ENOMEM;
         }
         unmap_and_free_range(proc->address_space(), map_start, map_end, page_size);
+        if (!proc->address_space().unmap_vma_range(map_start, map_end)) {
+            return ERR_ENOMEM;
+        }
     } else if (addr != 0U && (addr & page_mask) == 0U && addr < va_limit &&
                length <= (va_limit - addr) &&
                is_valid_mmap_span(addr, addr + static_cast<uintptr_t>(length))) {
@@ -114,7 +176,8 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
             uintptr_t tmp_pa = 0U;
             HAL::PageFlags tmp_fl = HAL::PageFlags::None;
             uint64_t tmp_pte = 0ULL;
-            if (proc->address_space().query_user_page(page, tmp_pa, tmp_fl) ||
+            if (proc->address_space().find_vma(page) != nullptr ||
+                proc->address_space().query_user_page(page, tmp_pa, tmp_fl) ||
                 proc->address_space().query_pte_flags(page, tmp_pte)) {
                 hint_free = false;
                 break;
@@ -150,7 +213,8 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
                 uintptr_t tmp_pa = 0U;
                 HAL::PageFlags tmp_fl = HAL::PageFlags::None;
                 uint64_t tmp_pte = 0ULL;
-                if (proc->address_space().query_user_page(probe, tmp_pa, tmp_fl) ||
+                if (proc->address_space().find_vma(probe) != nullptr ||
+                    proc->address_space().query_user_page(probe, tmp_pa, tmp_fl) ||
                     proc->address_space().query_pte_flags(probe, tmp_pte)) {
                     range_free = false;
                     cand = probe & ~(HIGH_MMAP_SEARCH_STEP - 1U);
@@ -169,25 +233,13 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
         return ERR_ENOMEM;
     }
 
-    HAL::PageFlags page_flags = HAL::PageFlags::None;
-    if (prot != PROT_NONE) {
-        page_flags = HAL::PageFlags::User;
-        if ((prot & PROT_READ) != 0U) {
-            page_flags |= HAL::PageFlags::Read;
-        }
-        if ((prot & PROT_WRITE) != 0U) {
-            page_flags |= HAL::PageFlags::Write;
-        }
-        if ((prot & PROT_EXEC) != 0U) {
-            page_flags |= HAL::PageFlags::Execute;
-        }
-    }
+    const HAL::PageFlags page_flags = prot_to_page_flags(prot);
+    const uint64_t recorded_map_flags =
+        (flags & (MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS)) | (is_anon ? MAP_ANONYMOUS : 0ULL);
 
-    for (uintptr_t page_vaddr = map_start; page_vaddr < map_end; page_vaddr += page_size) {
-        if (!proc->address_space().map_demand_zero(page_vaddr, page_flags)) {
-            unmap_and_free_range(proc->address_space(), map_start, page_vaddr, page_size);
-            return ERR_ENOMEM;
-        }
+    if (!proc->address_space().add_vma(map_start, map_end, page_flags, prot, recorded_map_flags,
+                                       backing_inode, is_anon ? 0ULL : offset)) {
+        return ERR_ENOMEM;
     }
 
     if (used_arena_bump) {
@@ -226,6 +278,9 @@ int64_t sys_munmap(uintptr_t addr, uint64_t length) noexcept {
     }
 
     unmap_and_free_range(proc->address_space(), addr, end_addr, page_size);
+    if (!proc->address_space().unmap_vma_range(addr, end_addr)) {
+        return ERR_ENOMEM;
+    }
 
     if (in_lower_arena && addr == proc->mmap_next_vaddr()) {
         proc->set_mmap_next_vaddr(end_addr);
@@ -265,24 +320,18 @@ int64_t sys_mprotect(uintptr_t addr, uint64_t length, uint64_t prot) noexcept {
         return ERR_ENOMEM;
     }
 
-    HAL::PageFlags page_flags = HAL::PageFlags::None;
-    if (prot != PROT_NONE) {
-        page_flags = HAL::PageFlags::User;
-        if ((prot & PROT_READ) != 0U) {
-            page_flags |= HAL::PageFlags::Read;
-        }
-        if ((prot & PROT_WRITE) != 0U) {
-            page_flags |= HAL::PageFlags::Write;
-        }
-        if ((prot & PROT_EXEC) != 0U) {
-            page_flags |= HAL::PageFlags::Execute;
-        }
+    const HAL::PageFlags page_flags = prot_to_page_flags(prot);
+    const uintptr_t end_addr = addr + static_cast<uintptr_t>(aligned_len);
+
+    if (!proc->address_space().protect_vma_range(addr, end_addr, page_flags, prot)) {
+        return ERR_ENOMEM;
     }
 
-    const uintptr_t end_addr = addr + static_cast<uintptr_t>(aligned_len);
     for (uintptr_t page_vaddr = addr; page_vaddr < end_addr; page_vaddr += page_size) {
-        if (!proc->address_space().protect_user_page(page_vaddr, page_flags)) {
-            return ERR_ENOMEM;
+        uintptr_t mapped_paddr = 0U;
+        HAL::PageFlags mapped_flags = HAL::PageFlags::None;
+        if (proc->address_space().query_user_page(page_vaddr, mapped_paddr, mapped_flags)) {
+            (void)proc->address_space().protect_user_page(page_vaddr, page_flags);
         }
     }
 

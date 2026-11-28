@@ -1,24 +1,34 @@
 #pragma once
 
-#include "process/Process.hpp"
+#include "hal/cpu.hpp"
 
 #include <cstddef>
 #include <cstdint>
 
+namespace Kernel::Process {
+class Process;
+} // namespace Kernel::Process
+
 namespace Kernel::Scheduler {
 
-constexpr uint32_t DEFAULT_TIMESLICE_TICKS = 5U; // 50 ms at 100 Hz
+inline constexpr uint32_t DEFAULT_TIMESLICE_TICKS = 4U;
 
-class Runqueue {
+class Runqueue final {
   public:
-    constexpr Runqueue() = default;
+    constexpr Runqueue() noexcept = default;
+    ~Runqueue() = default;
+
+    Runqueue(const Runqueue&) = delete;
+    Runqueue& operator=(const Runqueue&) = delete;
+    Runqueue(Runqueue&&) = default;
+    Runqueue& operator=(Runqueue&&) = default;
 
     void enqueue(Process::Process* proc) noexcept;
     Process::Process* dequeue() noexcept;
     void remove(Process::Process* proc) noexcept;
 
-    [[nodiscard]] bool empty() const noexcept { return m_head == nullptr; }
-    [[nodiscard]] size_t size() const noexcept { return m_count; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return m_head == nullptr; }
+    [[nodiscard]] constexpr size_t size() const noexcept { return m_count; }
 
   private:
     Process::Process* m_head{nullptr};
@@ -30,12 +40,11 @@ void init() noexcept;
 void enqueue(Process::Process* proc) noexcept;
 void remove(Process::Process* proc) noexcept;
 void yield() noexcept;
-void schedule() noexcept;
-void on_timer_tick(bool from_user = true) noexcept;
-uint64_t timer_ticks() noexcept;
 [[nodiscard]] bool is_in_atomic_context() noexcept;
-
-// Runs all enqueued processes until none remain Ready/Running/Blocked, then returns
+void schedule() noexcept;
+void on_timer_tick(bool from_user) noexcept;
+[[nodiscard]] uint64_t timer_ticks() noexcept;
 void run_until_idle() noexcept;
+[[nodiscard]] HAL::KernelContext* idle_context() noexcept;
 
 } // namespace Kernel::Scheduler

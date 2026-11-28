@@ -58,6 +58,7 @@ HOST_COV_LDFLAGS  := --coverage -L/usr/local/lib -lsnitch
 
 HOST_ONLY_TEST_SRCS := \
     tests/host/mocks/host_hal.cpp \
+    tests/host/vma_test.cpp \
 	tests/host/ext2_test.cpp \
     tests/host/pfa_test.cpp \
     tests/host/vfs_test.cpp \
@@ -68,6 +69,7 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/virtio_ring_test.cpp
 
 HOST_KERNEL_SRCS := \
+    kernel/core/log.cpp \
     kernel/boot/fdt.cpp \
     kernel/drivers/irq/gicv2.cpp \
     kernel/drivers/virtio/SplitVirtqueue.cpp \
@@ -89,7 +91,9 @@ HOST_KERNEL_SRCS := \
     kernel/process/resource.cpp \
     kernel/process/scheduler.cpp \
     kernel/process/stack_builder.cpp \
-    kernel/process/wait_queue.cpp
+    kernel/process/wait_queue.cpp \
+    kernel/syscalls/MemorySyscalls.cpp \
+    kernel/syscalls/SyscallHelpers.cpp
 
 HOST_TEST_SRCS      := $(HOST_ONLY_TEST_SRCS) $(HOST_KERNEL_SRCS)
 HOST_ONLY_TEST_OBJS := $(patsubst %.cpp, $(HOST_BUILD_DIR)/%.o, $(HOST_ONLY_TEST_SRCS))

@@ -1,5 +1,6 @@
 #include "process/Process.hpp"
 
+#include "core/log.hpp"
 #include "fs/devfs/devfs.hpp"
 #include "hal/cpu.hpp"
 #include "mm/heap.hpp"
@@ -10,6 +11,8 @@
 #include <new>
 
 namespace {
+
+constexpr const char* kProcTag = "proc";
 
 Kernel::Process::Process* g_process_list_head = nullptr;
 Kernel::Process::Process* g_process_list_tail = nullptr;
@@ -50,6 +53,20 @@ void copy_bounded_str(char* dst, const char* src, size_t cap) noexcept {
         }
     }
     dst[idx] = '\0';
+}
+
+bool has_any_non_zombie_process() noexcept {
+    for (const Kernel::Process::Process* proc = Kernel::Process::Process::list_head();
+         proc != nullptr; proc = proc->next_global()) {
+        const auto st = proc->state();
+        if (st == Kernel::Process::ProcessState::Ready ||
+            st == Kernel::Process::ProcessState::Running ||
+            st == Kernel::Process::ProcessState::Blocked ||
+            st == Kernel::Process::ProcessState::Stopped) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -153,18 +170,27 @@ void Process::prepare_kstack() noexcept {
 
 int64_t Process::execute() noexcept {
     if (!m_address_space.is_valid()) {
+        Kernel::Log::warn(kProcTag, "execute rejected invalid address space pid={}", m_pid);
         return -1;
     }
 
     const uintptr_t orig_root = MM::AddressSpace::current_root_paddr();
     Process* const prev_proc = g_current_process;
 
+    Kernel::Log::debug(kProcTag, "execute enqueue pid={} ppid={} entry={:x}", m_pid, m_ppid,
+                       Kernel::Log::hex(m_entry_point));
+
     m_kctx_initialized = false;
     Scheduler::enqueue(this);
-    Scheduler::run_until_idle();
+
+    while (m_state != ProcessState::Zombie && has_any_non_zombie_process()) {
+        Scheduler::run_until_idle();
+    }
 
     MM::AddressSpace::activate_root(orig_root);
     g_current_process = prev_proc;
+
+    Kernel::Log::debug(kProcTag, "execute complete pid={} status={}", m_pid, m_exit_status);
     return m_exit_status;
 }
 
@@ -335,8 +361,7 @@ size_t Process::active_count() noexcept {
 bool Process::has_runnable() noexcept {
     for (const Process* proc = g_process_list_head; proc != nullptr; proc = proc->m_global_next) {
         const auto cur_state = proc->m_state;
-        if (cur_state == ProcessState::Ready || cur_state == ProcessState::Running ||
-            cur_state == ProcessState::Blocked) {
+        if (cur_state == ProcessState::Ready || cur_state == ProcessState::Running) {
             return true;
         }
     }
@@ -362,8 +387,21 @@ void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_
 
     auto* const proc = Process::current();
     if (proc == nullptr) {
-        cpu.return_to_kernel(exit_code);
+        Kernel::Log::warn(kProcTag, "exit_current_process with null current code={}", exit_code);
+        while (true) {
+            cpu.halt();
+        }
     }
+
+    if (proc->state() == ProcessState::Zombie) {
+        Process::set_current(nullptr);
+        while (true) {
+            cpu.halt();
+        }
+    }
+
+    Kernel::Log::debug(kProcTag, "exit_current_process pid={} ppid={} code={}", proc->pid(),
+                       proc->ppid(), exit_code);
 
     proc->set_exit_status(exit_code);
     proc->set_state(ProcessState::Zombie);
@@ -412,7 +450,6 @@ void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_
     Scheduler::remove(proc);
     Scheduler::schedule();
 
-    cpu.return_to_kernel(exit_code);
     while (true) {
         cpu.halt();
     }

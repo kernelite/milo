@@ -1,8 +1,10 @@
 #include "process/scheduler.hpp"
 
+#include "core/log.hpp"
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
 #include "mm/AddressSpace.hpp"
+#include "process/Process.hpp"
 #include "sync/IrqGuard.hpp"
 
 namespace {
@@ -21,6 +23,19 @@ bool g_in_schedule = false;
     while (true) {
         HAL::get_cpu().halt();
     }
+}
+
+bool has_any_active_process() noexcept {
+    for (const Kernel::Process::Process* proc = Kernel::Process::Process::list_head();
+         proc != nullptr; proc = proc->next_global()) {
+        const auto st = proc->state();
+        if (st == Kernel::Process::ProcessState::Ready ||
+            st == Kernel::Process::ProcessState::Running ||
+            st == Kernel::Process::ProcessState::Blocked) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -222,7 +237,7 @@ void run_until_idle() noexcept {
     auto& cpu = HAL::get_cpu();
     const Sync::IrqGuard irq_guard;
 
-    while (Process::Process::has_runnable()) {
+    while (has_any_active_process()) {
         if (!g_runqueue.empty()) {
             schedule();
         } else {
@@ -234,6 +249,11 @@ void run_until_idle() noexcept {
             cpu.disable_interrupts();
         }
     }
+    Kernel::Log::trace("sched", "run_until_idle done ticks={}", g_timer_ticks);
+}
+
+HAL::KernelContext* idle_context() noexcept {
+    return &g_idle_kctx;
 }
 
 } // namespace Kernel::Scheduler

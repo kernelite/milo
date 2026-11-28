@@ -1,3 +1,4 @@
+#include "core/log.hpp"
 #include "hal/cpu.hpp"
 #include "loader/elf_loader.hpp"
 #include "mm/pfa.hpp"
@@ -6,7 +7,15 @@
 #include "process/stack_builder.hpp"
 #include "syscalls/SyscallInternal.hpp"
 
+namespace {
+
+constexpr const char* kSysProcTag = "sys_proc";
+
+} // namespace
+
 namespace Kernel::Syscalls {
+
+// --- sys_core ---
 
 int64_t sys_setpgid(int32_t raw_pid, int32_t raw_pgid) noexcept {
     auto* const caller = Kernel::Process::Process::current();
@@ -72,7 +81,10 @@ int64_t sys_setsid() noexcept {
 [[noreturn]] void sys_exit(uint64_t raw_status) noexcept {
     const auto exit_code =
         static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(raw_status)));
-    if (Kernel::Process::Process::current() != nullptr) {
+    const auto* const cur = Kernel::Process::Process::current();
+    Kernel::Log::debug(kSysProcTag, "sys_exit pid={} raw={:x} code={}",
+                       (cur != nullptr) ? cur->pid() : 0U, Kernel::Log::hex(raw_status), exit_code);
+    if (cur != nullptr) {
         Kernel::Process::exit_current_process(exit_code);
     }
     HAL::get_cpu().return_to_kernel(exit_code);
@@ -174,6 +186,17 @@ int64_t sys_prlimit64(int32_t pid, uint32_t resource, uintptr_t user_new_rlim,
     return 0;
 }
 
+int64_t sys_set_tid_address(uintptr_t tidptr) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return 0;
+    }
+    proc->set_clear_child_tid(tidptr);
+    return static_cast<int64_t>(proc->pid());
+}
+
+// --- sys_clone ---
+
 int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_stack,
                   uintptr_t parent_tid, uint64_t tls, uintptr_t child_tid) noexcept {
     (void)tls;
@@ -267,6 +290,8 @@ int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_s
     return static_cast<int64_t>(child->pid());
 }
 
+// --- sys_execve ---
+
 int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user_argv,
                    uintptr_t user_envp) noexcept {
     auto* const proc = Kernel::Process::Process::current();
@@ -302,6 +327,8 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
         Kernel::MM::free_frame(scratch_paddr);
         return ERR_ENOENT;
     }
+
+    Kernel::Log::debug(kSysProcTag, "sys_execve pid={} path={}", proc->pid(), canon_path);
 
     size_t pool_offset = 0U;
     int argc = 0;
@@ -374,6 +401,8 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
     const int64_t read_exec_res =
         open_and_read_exec(canon_path, exec_buf_paddr, exec_buf_pages, exec_file_size);
     if (read_exec_res < 0) {
+        Kernel::Log::debug(kSysProcTag, "sys_execve open/read failed pid={} path={} rc={}",
+                           proc->pid(), canon_path, read_exec_res);
         Kernel::MM::free_frame(scratch_paddr);
         return read_exec_res;
     }
@@ -464,6 +493,8 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
     auto load_res = Kernel::Loader::load_elf(exec_bytes, exec_file_size);
     Kernel::MM::free_frames(exec_buf_paddr, exec_buf_pages);
     if (!load_res.is_ok()) {
+        Kernel::Log::error(kSysProcTag, "sys_execve load_elf failed pid={} path={}", proc->pid(),
+                           exec_binary_path);
         Kernel::MM::free_frame(scratch_paddr);
         return (load_res.error() == Kernel::Loader::ElfLoaderError::OutOfMemory) ? ERR_ENOMEM
                                                                                  : ERR_ENOEXEC;
@@ -528,9 +559,15 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
                                            proc->user_stack().final_sp_el0, proc->user_stack().argc,
                                            proc->user_stack().argv_vaddr);
 
+    Kernel::Log::debug(kSysProcTag, "sys_execve ok pid={} bin={} entry={:x} sp={:x}", proc->pid(),
+                       exec_binary_path, Kernel::Log::hex(proc->entry_point()),
+                       Kernel::Log::hex(proc->user_stack().final_sp_el0));
+
     Kernel::MM::free_frame(scratch_paddr);
     return 0;
 }
+
+// --- sys_wait4 ---
 
 int64_t sys_wait4(int32_t target_pid, uintptr_t user_wstatus, uint64_t options,
                   uintptr_t user_rusage) noexcept {
@@ -546,6 +583,9 @@ int64_t sys_wait4(int32_t target_pid, uintptr_t user_wstatus, uint64_t options,
 
     auto& cpu = HAL::get_cpu();
     const bool irq_was_enabled = cpu.interrupts_enabled();
+
+    Kernel::Log::debug(kSysProcTag, "sys_wait4 enter pid={} target={} opts={:x}", parent->pid(),
+                       target_pid, Kernel::Log::hex(options));
 
     Kernel::Process::Process* target_child = nullptr;
     int32_t encoded_wstatus = 0;
@@ -602,6 +642,8 @@ int64_t sys_wait4(int32_t target_pid, uintptr_t user_wstatus, uint64_t options,
             if (irq_was_enabled) {
                 cpu.enable_interrupts();
             }
+            Kernel::Log::debug(kSysProcTag, "sys_wait4 ECHILD pid={} target={}", parent->pid(),
+                               target_pid);
             return ERR_ECHILD;
         }
 
@@ -661,16 +703,9 @@ int64_t sys_wait4(int32_t target_pid, uintptr_t user_wstatus, uint64_t options,
         parent->accumulate_child_ticks(*target_child);
         Kernel::Process::Process::destroy(*target_child);
     }
+    Kernel::Log::debug(kSysProcTag, "sys_wait4 exit pid={} reaped={} wstatus={:x}", parent->pid(),
+                       reported_pid, Kernel::Log::hex(static_cast<uint64_t>(encoded_wstatus)));
     return static_cast<int64_t>(reported_pid);
-}
-
-int64_t sys_set_tid_address(uintptr_t tidptr) noexcept {
-    auto* const proc = Kernel::Process::Process::current();
-    if (proc == nullptr) {
-        return 0;
-    }
-    proc->set_clear_child_tid(tidptr);
-    return static_cast<int64_t>(proc->pid());
 }
 
 } // namespace Kernel::Syscalls

@@ -20,6 +20,7 @@
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
 #endif
+#include "core/log.hpp"
 
 namespace Kernel::MM {
 
@@ -499,10 +500,20 @@ bool run_concurrent_refcount_test() noexcept {
 
     Kernel::Scheduler::enqueue(thread_a);
     Kernel::Scheduler::enqueue(thread_b);
-    Kernel::Scheduler::run_until_idle();
+    while (thread_a->state() != Kernel::Process::ProcessState::Zombie ||
+           thread_b->state() != Kernel::Process::ProcessState::Zombie) {
+        Kernel::Scheduler::run_until_idle();
+        static constexpr char kBackFromIdle[] = "[DBG] back from run_until_idle\r\n";
+        HAL::get_console().write(kBackFromIdle, sizeof(kBackFromIdle) - 1U);
+    }
+    static constexpr char kAfterIdle[] = "[DBG] after run_until_idle\r\n";
+    HAL::get_console().write(kAfterIdle, sizeof(kAfterIdle) - 1U);
 
     Kernel::Process::Process::destroy(*thread_a);
     Kernel::Process::Process::destroy(*thread_b);
+
+    static constexpr char kAfterDestroy[] = "[DBG] after destroy workers\r\n";
+    HAL::get_console().write(kAfterDestroy, sizeof(kAfterDestroy) - 1U);
 #endif
 
     const bool workers_ok =
@@ -521,6 +532,7 @@ bool run_concurrent_refcount_test() noexcept {
                                    !pfa_is_page_allocated(shared_frame) &&
                                    (pfa_free_pages_count() == free_before);
 
+    Kernel::Log::trace("mm_test", "3: refcount test done ok={}", workers_ok);
     return workers_ok && still_held && reclaimed_cleanly;
 }
 
