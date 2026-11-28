@@ -238,17 +238,17 @@ TEST_CASE("sys_mmap edge cases: closing fd, MAP_FIXED overwrite, overflow, and l
     CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE,
                                      99ULL, 0ULL) == Kernel::UAPI::ERR_EBADF);
     CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE,
-                                     static_cast<uint64_t>(INT32_MAX) + 1ULL, 0ULL) ==
-          Kernel::UAPI::ERR_EBADF);
+                                     static_cast<uint64_t>(INT32_MAX) + 1ULL,
+                                     0ULL) == Kernel::UAPI::ERR_EBADF);
     CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE,
                                      3ULL, UINT64_MAX - 2048ULL) == Kernel::UAPI::ERR_EINVAL);
 
     const size_t free_before_mmap = Kernel::MM::pfa_free_pages_count();
 
     // Map two pages from file_a at page-aligned offset 4096, then close fd 3
-    const int64_t map_a_ret = Kernel::Syscalls::sys_mmap(
-        0U, 8192U, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE, Kernel::UAPI::MAP_SHARED,
-        3ULL, 4096ULL);
+    const int64_t map_a_ret =
+        Kernel::Syscalls::sys_mmap(0U, 8192U, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
+                                   Kernel::UAPI::MAP_SHARED, 3ULL, 4096ULL);
     REQUIRE(map_a_ret > 0);
     const auto addr_a = static_cast<uintptr_t>(map_a_ret);
 
@@ -269,8 +269,13 @@ TEST_CASE("sys_mmap edge cases: closing fd, MAP_FIXED overwrite, overflow, and l
 
     // MAP_FIXED overwrite of [addr_a, addr_a + 4096) with file_b trims front of file_a VMA
     const int64_t fixed_ret = Kernel::Syscalls::sys_mmap(
+<<<<<<< HEAD
         addr_a, 4096U, Kernel::UAPI::PROT_READ,
         Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_FIXED, 4ULL, 8192ULL);
+=======
+        addr_a, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_FIXED,
+        4ULL, 8192ULL);
+>>>>>>> b2ac57c (feat(mm): support lazy file-backed mappings in sys_mmap and add edge tests)
     REQUIRE(fixed_ret == static_cast<int64_t>(addr_a));
     CHECK(inode_a->get_refcount() == 1U);
     CHECK(inode_b->get_refcount() == 2U);
@@ -287,7 +292,12 @@ TEST_CASE("sys_mmap edge cases: closing fd, MAP_FIXED overwrite, overflow, and l
     proc->fds().close(4U);
     CHECK(inode_b->get_refcount() == 1U);
 
+<<<<<<< HEAD
     // Unmap both ranges; inode_a and inode_b drop to 0 while the VMA table page stays until destroy()
+=======
+    // Unmap both ranges; inode_a and inode_b drop to 0 while the VMA table page stays until
+    // destroy()
+>>>>>>> b2ac57c (feat(mm): support lazy file-backed mappings in sys_mmap and add edge tests)
     CHECK(Kernel::Syscalls::sys_munmap(addr_a, 8192U) == 0);
     CHECK(inode_a->get_refcount() == 0U);
     CHECK(inode_b->get_refcount() == 0U);
