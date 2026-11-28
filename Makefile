@@ -58,6 +58,7 @@ HOST_COV_LDFLAGS  := --coverage -L/usr/local/lib -lsnitch
 
 HOST_ONLY_TEST_SRCS := \
     tests/host/mocks/host_hal.cpp \
+	tests/host/page_cache_test.cpp \
     tests/host/vma_test.cpp \
 	tests/host/ext2_test.cpp \
     tests/host/pfa_test.cpp \
@@ -74,9 +75,10 @@ HOST_KERNEL_SRCS := \
     kernel/drivers/irq/gicv2.cpp \
     kernel/drivers/virtio/SplitVirtqueue.cpp \
     kernel/drivers/virtio/VirtioMmioTransport.cpp \
-	kernel/drivers/virtio/virtio_blk.cpp \
+    kernel/drivers/virtio/virtio_blk.cpp \
     kernel/fs/cpio.cpp \
-	kernel/fs/ext2/ext2.cpp \
+    kernel/fs/PageCache.cpp \
+    kernel/fs/ext2/ext2.cpp \
     kernel/fs/Vfs.cpp \
     kernel/fs/rootfs/rootfs.cpp \
     kernel/fs/devfs/devfs.cpp \

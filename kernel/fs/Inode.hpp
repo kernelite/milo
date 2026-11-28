@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fs/PageCache.hpp"
 #include "fs/VfsTypes.hpp"
 
 namespace Kernel::FS {
@@ -27,6 +28,7 @@ class Inode final {
     Inode& operator=(Inode&&) = delete;
 
     void reset() noexcept {
+        page_cache_invalidate_inode(this);
         m_ino = 0U;
         m_mode = 0U;
         m_uid = 0U;
@@ -166,9 +168,14 @@ class Inode final {
 
     [[nodiscard]] int32_t truncate(uint64_t new_size) noexcept {
         if (m_i_ops != nullptr && m_i_ops->truncate != nullptr) {
-            return m_i_ops->truncate(this, new_size);
+            const int32_t trc = m_i_ops->truncate(this, new_size);
+            if (trc == kOk) {
+                page_cache_truncate_inode(this, new_size, 4096U);
+            }
+            return trc;
         }
         m_size = new_size;
+        page_cache_truncate_inode(this, new_size, 4096U);
         return kOk;
     }
 

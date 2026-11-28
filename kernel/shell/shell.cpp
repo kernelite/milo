@@ -1,6 +1,7 @@
 #include "boot/fdt.hpp"
 #include "core/log.hpp"
 #include "drivers/block/block_device.hpp"
+#include "fs/PageCache.hpp"
 #include "fs/Vfs.hpp"
 #include "fs/cpio.hpp"
 #include "fs/devfs/devfs.hpp"
@@ -19,6 +20,7 @@
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
+#include "syscalls/SyscallInternal.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +36,42 @@ constexpr const char* kShellTag = "shell";
 constexpr const char* kTestTag = "test";
 constexpr size_t INPUT_BUFFER_SIZE = 128U;
 int bss_check_var = 0;
+
+struct ShellCachedFileBacking {
+    uint8_t bytes[8192]{};
+};
+
+int64_t shell_cached_file_read(Kernel::FS::File* file, void* buf, size_t count,
+                               uint64_t* offset) noexcept {
+    if (file == nullptr || file->get_inode() == nullptr || offset == nullptr || buf == nullptr) {
+        return Kernel::FS::kEinval;
+    }
+    auto* const backing = static_cast<ShellCachedFileBacking*>(file->get_inode()->get_fs_private());
+    if (backing == nullptr) {
+        return Kernel::FS::kEio;
+    }
+    const uint64_t fsize = file->get_inode()->get_size();
+    if (*offset >= fsize) {
+        return 0;
+    }
+    const size_t avail = static_cast<size_t>(fsize - *offset);
+    const size_t to_copy = (count < avail) ? count : avail;
+    std::memcpy(buf, backing->bytes + static_cast<size_t>(*offset), to_copy);
+    *offset += to_copy;
+    return static_cast<int64_t>(to_copy);
+}
+
+constexpr Kernel::FS::FileOperations kShellCachedFileOps{
+    .read = shell_cached_file_read,
+    .write = nullptr,
+    .open = nullptr,
+    .release = nullptr,
+    .lseek = nullptr,
+    .ioctl = nullptr,
+    .fsync = nullptr,
+    .readdir = nullptr,
+    .poll = nullptr,
+};
 
 bool streq(const char* str1, const char* str2) noexcept {
     if (str1 == nullptr || str2 == nullptr) {
@@ -247,6 +285,148 @@ void cmd_test_vmm() noexcept {
     const size_t pages_after = Kernel::MM::pfa_allocated_pages_count();
     assert_test(pages_before == pages_after,
                 "AddressSpace destruction freed all intermediate L1/L2/L3 & L0 tables");
+}
+
+void cmd_test_vma_mmap() noexcept {
+    Kernel::Log::info(kTestTag, "Running VMA mmap/munmap/mprotect Integration Suite...");
+
+    const size_t procs_before = Kernel::Process::Process::active_count();
+    auto* const proc = Kernel::Process::Process::create(0U);
+    assert_test(proc != nullptr, "Allocated PCB for VMA mmap/munmap/mprotect integration test");
+    if (proc == nullptr) {
+        return;
+    }
+
+    auto as_res = Kernel::MM::AddressSpace::create();
+    if (!as_res.is_ok()) {
+        Kernel::Process::Process::destroy(*proc);
+        assert_test(false, "Created AddressSpace for VMA mmap integration test");
+        return;
+    }
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    proc->set_mmap_next_vaddr(0x3FFDC000ULL);
+
+    auto* const prev_proc = Kernel::Process::Process::current();
+    Kernel::Process::Process::set_current(proc);
+
+    assert_test(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ,
+                                           Kernel::UAPI::MAP_PRIVATE, 99ULL,
+                                           0ULL) == Kernel::UAPI::ERR_EBADF,
+                "sys_mmap rejected closed/invalid FD with ERR_EBADF");
+
+    Kernel::FS::Superblock* const sb = Kernel::FS::vfs_alloc_superblock();
+    Kernel::FS::Inode* const inode = (sb != nullptr) ? Kernel::FS::vfs_alloc_inode(sb) : nullptr;
+    Kernel::FS::File* const file = (inode != nullptr) ? Kernel::FS::vfs_alloc_file() : nullptr;
+    if (sb == nullptr || inode == nullptr || file == nullptr) {
+        if (file != nullptr) {
+            (void)Kernel::FS::vfs_close(file);
+        } else if (inode != nullptr) {
+            inode->release();
+        }
+        if (sb != nullptr) {
+            Kernel::FS::vfs_free_superblock(sb);
+        }
+        Kernel::Process::Process::set_current(prev_proc);
+        Kernel::Process::Process::destroy(*proc);
+        assert_test(false, "Allocated mock VFS superblock/inode/file for VMA test");
+        return;
+    }
+
+    sb->set_fs_type("mock-vma-integ");
+    inode->set_ino(701ULL);
+    inode->set_mode(Kernel::FS::kModeReg | 0644U);
+    inode->set_size(16384ULL);
+    file->set_inode(inode);
+    file->set_flags(Kernel::FS::kOpenReadWrite);
+    assert_test(proc->fds().install(3U, file, 0U), "Installed file-backed FD 3");
+
+    assert_test(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ,
+                                           Kernel::UAPI::MAP_PRIVATE, 3ULL,
+                                           512ULL) == Kernel::UAPI::ERR_EINVAL,
+                "sys_mmap rejected unaligned file offset with ERR_EINVAL");
+
+    const int64_t map_ret =
+        Kernel::Syscalls::sys_mmap(0U, 8192U, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
+                                   Kernel::UAPI::MAP_PRIVATE, 3ULL, 0x1000ULL);
+    assert_test(map_ret > 0, "sys_mmap created lazy 8 KiB file-backed VMA");
+    const auto base_addr = static_cast<uintptr_t>(map_ret);
+    assert_test(inode->get_refcount() == 2U, "File-backed VMA retained Inode reference");
+
+    proc->fds().close(3U);
+    assert_test(inode->get_refcount() == 1U, "Closing FD kept Inode alive via VMA");
+
+    assert_test(Kernel::Syscalls::sys_mprotect(base_addr + 4096U, 4096U, Kernel::UAPI::PROT_READ) ==
+                    0,
+                "sys_mprotect split VMA and updated upper page protection");
+    const auto* const upper_vma = proc->address_space().find_vma(base_addr + 4096U);
+    assert_test(upper_vma != nullptr && upper_vma->file_offset == 0x2000ULL &&
+                    upper_vma->prot == Kernel::UAPI::PROT_READ,
+                "Split upper VMA advanced file_offset to 0x2000");
+
+    assert_test(Kernel::Syscalls::sys_munmap(base_addr, 8192U) == 0,
+                "sys_munmap unmapped split file-backed VMAs");
+    assert_test(inode->get_refcount() == 0U, "Unmapping VMAs released retained Inode reference");
+
+    Kernel::FS::vfs_free_superblock(sb);
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    assert_test(Kernel::Process::Process::active_count() == procs_before,
+                "PCB count returned to baseline after VMA integration test");
+}
+
+void cmd_test_page_cache() noexcept {
+    Kernel::Log::info(kTestTag, "Running PageCache Integration Suite...");
+
+    const size_t free_before = Kernel::MM::pfa_free_pages_count();
+    ShellCachedFileBacking backing{};
+    for (size_t idx = 0U; idx < sizeof(backing.bytes); ++idx) {
+        backing.bytes[idx] = static_cast<uint8_t>((idx * 11U + 3U) & 0xFFU);
+    }
+
+    Kernel::FS::Superblock* const sb = Kernel::FS::vfs_alloc_superblock();
+    Kernel::FS::Inode* const inode = (sb != nullptr) ? Kernel::FS::vfs_alloc_inode(sb) : nullptr;
+    if (sb == nullptr || inode == nullptr) {
+        if (sb != nullptr) {
+            Kernel::FS::vfs_free_superblock(sb);
+        }
+        assert_test(false, "Allocated VFS superblock and inode for PageCache integration test");
+        return;
+    }
+
+    sb->set_fs_type("mock-pc-integ");
+    inode->set_ino(702ULL);
+    inode->set_mode(Kernel::FS::kModeReg | 0444U);
+    inode->set_size(8192ULL);
+    inode->set_f_ops(&kShellCachedFileOps);
+    inode->set_fs_private(&backing);
+
+    auto& cache = Kernel::FS::PageCache::instance();
+    const size_t page_size = HAL::get_platform_info().page_size;
+
+    uintptr_t p0_first = 0U;
+    uintptr_t p0_second = 0U;
+    const int32_t miss_rc = cache.get_or_load_page(inode, 0ULL, page_size, p0_first);
+    const int32_t hit_rc = cache.get_or_load_page(inode, 0ULL, page_size, p0_second);
+
+    assert_test(miss_rc == Kernel::FS::kOk && p0_first != 0U,
+                "PageCache miss loaded frame from file read path");
+    assert_test(hit_rc == Kernel::FS::kOk && p0_second == p0_first &&
+                    Kernel::MM::page_ref_count(p0_first) == 3U,
+                "PageCache hit returned same frame and incremented PFA refcount");
+
+    Kernel::MM::page_put(p0_second);
+    Kernel::MM::page_put(p0_first);
+    assert_test(Kernel::MM::page_ref_count(p0_first) == 1U,
+                "Releasing caller refs left cache refcount at 1");
+
+    assert_test(inode->truncate(0ULL) == Kernel::FS::kOk &&
+                    cache.entry_count_for_inode(inode) == 0U,
+                "Truncating inode invalidated cached frame");
+
+    inode->reset();
+    Kernel::FS::vfs_free_superblock(sb);
+    assert_test(Kernel::MM::pfa_free_pages_count() == free_before,
+                "PageCache teardown returned all PFA frames to baseline");
 }
 
 void cmd_test_loader_pipeline() noexcept {
@@ -1635,7 +1815,7 @@ void cmd_test_musl() noexcept {
     Kernel::Log::info(kTestTag, "Executing Static musl-libc Binary (/bin/hello_musl)...");
 
     if (!g_initrd_loc.valid || g_initrd_loc.start_paddr == 0U || g_initrd_loc.size == 0U) {
-        Kernel::Log::error(kTestTag, "No valid initrd loaded.");
+        Kernel::Log::error(kShellTag, "No valid initrd loaded.");
         return;
     }
 
@@ -2137,6 +2317,8 @@ void print_help() noexcept {
         "  test cpio          - Run Read-Only CPIO driver verification suite\r\n"
         "  test elf           - Run ELF64 In-Memory Parser verification suite\r\n"
         "  test vmm           - Test AddressSpace lifecycle and page mappings\r\n"
+        "  test vma_mmap      - Test VMA file-backed mmap/munmap/mprotect & Inode refs\r\n"
+        "  test page_cache    - Test PageCache hit/miss, PFA refcounts & truncate/reset\r\n"
         "  test loader        - Test ELF segment loading and OOM rollback\r\n"
         "  test user          - Instantiate EL0 process and verify syscall exit\r\n"
         "  test fork_exec     - Test fork, execve and wait4\r\n"
@@ -2201,6 +2383,10 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_elf();
     } else if (streq(buf, "test vmm")) {
         cmd_test_vmm();
+    } else if (streq(buf, "test vma_mmap")) {
+        cmd_test_vma_mmap();
+    } else if (streq(buf, "test page_cache")) {
+        cmd_test_page_cache();
     } else if (streq(buf, "test loader")) {
         cmd_test_loader_pipeline();
     } else if (streq(buf, "test user")) {
@@ -2269,6 +2455,8 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_cpio();
         cmd_test_elf();
         cmd_test_vmm();
+        cmd_test_vma_mmap();
+        cmd_test_page_cache();
         cmd_test_loader_pipeline();
         cmd_test_user_isolation();
         cmd_test_user_echo();
