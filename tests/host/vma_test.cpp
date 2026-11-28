@@ -202,3 +202,100 @@ TEST_CASE("sys_mmap, sys_munmap, and sys_mprotect support file-backed and anonym
     CHECK(ro_inode->get_refcount() == 0U);
     Kernel::FS::vfs_reset();
 }
+
+TEST_CASE("sys_mmap edge cases: closing fd, MAP_FIXED overwrite, overflow, and lazy mapping",
+          "[vma][syscall][edge]") {
+    init_vma_test_env();
+
+    Kernel::Process::Process* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    proc->set_mmap_next_vaddr(0x3FFE0000ULL);
+
+    Kernel::Process::Process* const prev_proc = Kernel::Process::Process::current();
+    Kernel::Process::Process::set_current(proc);
+
+    Kernel::FS::Inode* const inode_a = make_test_inode(101ULL, Kernel::FS::kModeReg | 0644U, 0ULL);
+    Kernel::FS::Inode* const inode_b = make_test_inode(102ULL, Kernel::FS::kModeReg | 0644U, 0ULL);
+    REQUIRE(inode_a->get_refcount() == 1U);
+    REQUIRE(inode_b->get_refcount() == 1U);
+
+    Kernel::FS::File* const file_a = Kernel::FS::vfs_alloc_file();
+    Kernel::FS::File* const file_b = Kernel::FS::vfs_alloc_file();
+    REQUIRE(file_a != nullptr);
+    REQUIRE(file_b != nullptr);
+    file_a->set_inode(inode_a);
+    file_a->set_flags(Kernel::FS::kOpenReadWrite);
+    file_b->set_inode(inode_b);
+    file_b->set_flags(Kernel::FS::kOpenReadWrite);
+    REQUIRE(proc->fds().install(3U, file_a, 0U));
+    REQUIRE(proc->fds().install(4U, file_b, 0U));
+
+    // Invalid / closed FDs and invalid flags/offsets
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE,
+                                     99ULL, 0ULL) == Kernel::UAPI::ERR_EBADF);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE,
+                                     static_cast<uint64_t>(INT32_MAX) + 1ULL,
+                                     0ULL) == Kernel::UAPI::ERR_EBADF);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE,
+                                     3ULL, UINT64_MAX - 2048ULL) == Kernel::UAPI::ERR_EINVAL);
+
+    const size_t free_before_mmap = Kernel::MM::pfa_free_pages_count();
+
+    // Map two pages from file_a at page-aligned offset 4096, then close fd 3
+    const int64_t map_a_ret =
+        Kernel::Syscalls::sys_mmap(0U, 8192U, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
+                                   Kernel::UAPI::MAP_SHARED, 3ULL, 4096ULL);
+    REQUIRE(map_a_ret > 0);
+    const auto addr_a = static_cast<uintptr_t>(map_a_ret);
+
+    // Lazy mapping: 1 PFA frame is used for the VMA table page; no L3 PTEs are mapped yet
+    const size_t free_with_vma_table = Kernel::MM::pfa_free_pages_count();
+    CHECK(free_with_vma_table == free_before_mmap - 1U);
+    uintptr_t dummy_paddr = 0U;
+    HAL::PageFlags dummy_flags = HAL::PageFlags::None;
+    CHECK_FALSE(proc->address_space().query_user_page(addr_a, dummy_paddr, dummy_flags));
+    CHECK_FALSE(proc->address_space().query_user_page(addr_a + 4096U, dummy_paddr, dummy_flags));
+    CHECK(inode_a->get_refcount() == 2U);
+
+    // Closing fd 3 keeps inode_a alive via the VMA
+    proc->fds().close(3U);
+    CHECK(inode_a->get_refcount() == 1U);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE,
+                                     3ULL, 0ULL) == Kernel::UAPI::ERR_EBADF);
+
+    // MAP_FIXED overwrite of [addr_a, addr_a + 4096) with file_b trims front of file_a VMA
+    const int64_t fixed_ret = Kernel::Syscalls::sys_mmap(
+        addr_a, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_FIXED,
+        4ULL, 8192ULL);
+    REQUIRE(fixed_ret == static_cast<int64_t>(addr_a));
+    CHECK(inode_a->get_refcount() == 1U);
+    CHECK(inode_b->get_refcount() == 2U);
+
+    const Kernel::MM::Vma* const first_vma = proc->address_space().find_vma(addr_a);
+    const Kernel::MM::Vma* const second_vma = proc->address_space().find_vma(addr_a + 4096U);
+    REQUIRE(first_vma != nullptr);
+    REQUIRE(second_vma != nullptr);
+    CHECK(first_vma->inode == inode_b);
+    CHECK(first_vma->file_offset == 8192ULL);
+    CHECK(second_vma->inode == inode_a);
+    CHECK(second_vma->file_offset == 8192ULL);
+
+    proc->fds().close(4U);
+    CHECK(inode_b->get_refcount() == 1U);
+
+    // Unmap both ranges; inode_a and inode_b drop to 0 while the VMA table page stays until
+    // destroy()
+    CHECK(Kernel::Syscalls::sys_munmap(addr_a, 8192U) == 0);
+    CHECK(inode_a->get_refcount() == 0U);
+    CHECK(inode_b->get_refcount() == 0U);
+    CHECK(Kernel::MM::pfa_free_pages_count() == free_with_vma_table);
+
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    CHECK(Kernel::MM::pfa_free_pages_count() >= free_before_mmap);
+    Kernel::FS::vfs_reset();
+}
