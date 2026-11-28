@@ -78,6 +78,8 @@ struct AddressSpaceBackend {
     static bool clone_user_space(uintptr_t src_root, uintptr_t dst_root) noexcept;
     static bool map_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
                               PageFlags flags) noexcept;
+    static bool map_cow_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
+                                  PageFlags flags) noexcept;
     static bool map_demand_zero(uintptr_t root_paddr, uintptr_t vaddr,
                                 PageFlags expected_flags) noexcept;
     static bool resolve_cow_page(uintptr_t root_paddr, uintptr_t vaddr,

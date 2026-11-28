@@ -1,14 +1,33 @@
 #include "mm/AddressSpace.hpp"
 
+#include "fs/PageCache.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "mm/pfa.hpp"
+#include "process/Process.hpp"
+#include "uapi/sys.hpp"
 
 extern "C" void* memcpy(void* dest, const void* src, size_t count) noexcept;
 
 namespace {
 
 constexpr int64_t ERR_EFAULT = -14;
+
+[[nodiscard]] const Kernel::MM::Vma* find_vma_for_root(uintptr_t root_paddr,
+                                                       uintptr_t vaddr) noexcept {
+    auto* const cur_proc = Kernel::Process::Process::current();
+    if (cur_proc != nullptr && cur_proc->address_space().root_paddr() == root_paddr) {
+        return cur_proc->address_space().find_vma(vaddr);
+    }
+    for (const auto* proc = Kernel::Process::Process::list_head(); proc != nullptr;
+         proc = proc->next_global()) {
+        if (proc->state() != Kernel::Process::ProcessState::Unused &&
+            proc->address_space().root_paddr() == root_paddr) {
+            return proc->address_space().find_vma(vaddr);
+        }
+    }
+    return nullptr;
+}
 
 } // namespace
 
@@ -384,6 +403,82 @@ bool AddressSpace::protect_user_page(uintptr_t vaddr, HAL::PageFlags flags) cons
     return HAL::AddressSpaceBackend::protect_user_page(m_root_paddr, vaddr, flags);
 }
 
+bool AddressSpace::resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vaddr,
+                                            bool require_write, bool require_exec,
+                                            uintptr_t& out_paddr) noexcept {
+    out_paddr = 0U;
+    if (root_paddr == 0U || vaddr >= user_addr_space_limit()) {
+        return false;
+    }
+
+    const Vma* const vma = find_vma_for_root(root_paddr, vaddr);
+    if (vma == nullptr || !vma->is_file_backed() || vma->inode == nullptr) {
+        return false;
+    }
+
+    const HAL::PageFlags intended_flags = vma->page_flags;
+    if (!HAL::has_flag(intended_flags, HAL::PageFlags::User) ||
+        !HAL::has_flag(intended_flags, HAL::PageFlags::Read)) {
+        return false;
+    }
+    if (require_write && !HAL::has_flag(intended_flags, HAL::PageFlags::Write)) {
+        return false;
+    }
+    if (require_exec && !HAL::has_flag(intended_flags, HAL::PageFlags::Execute)) {
+        return false;
+    }
+
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const uintptr_t page_mask = page_size - 1U;
+    const uintptr_t aligned_vaddr = vaddr & ~page_mask;
+    const uintptr_t page_offset_in_page = vaddr & page_mask;
+    const uint64_t page_offset =
+        vma->file_offset + static_cast<uint64_t>(aligned_vaddr - vma->start_vaddr);
+
+    uintptr_t cached_paddr = 0U;
+    const int32_t pc_rc = Kernel::FS::PageCache::instance().get_or_load_page(
+        vma->inode, page_offset, page_size, cached_paddr);
+    if (pc_rc != Kernel::FS::kOk || cached_paddr == 0U) {
+        return false;
+    }
+
+    const bool is_private = (vma->map_flags & Kernel::UAPI::MAP_PRIVATE) != 0ULL;
+    const bool wants_write = HAL::has_flag(intended_flags, HAL::PageFlags::Write);
+    const bool use_cow_pte = is_private && wants_write;
+
+    // Retain one PFA reference owned by this user PTE before dropping the temporary
+    // PageCache caller reference so PageCache's frame remains shared and protected.
+    Kernel::MM::page_get(cached_paddr);
+
+    const bool mapped = use_cow_pte ? HAL::AddressSpaceBackend::map_cow_user_page(
+                                          root_paddr, aligned_vaddr, cached_paddr, intended_flags)
+                                    : HAL::AddressSpaceBackend::map_user_page(
+                                          root_paddr, aligned_vaddr, cached_paddr, intended_flags);
+    if (!mapped) {
+        Kernel::MM::page_put(cached_paddr);
+        Kernel::MM::page_put(cached_paddr);
+        return false;
+    }
+
+    Kernel::MM::page_put(cached_paddr);
+
+    if (HAL::has_flag(intended_flags, HAL::PageFlags::Execute)) {
+        HAL::get_cpu().invalidate_icache();
+    }
+
+    if (use_cow_pte && require_write) {
+        uintptr_t cow_paddr = 0U;
+        if (!HAL::AddressSpaceBackend::resolve_cow_page(root_paddr, vaddr, cow_paddr)) {
+            return false;
+        }
+        out_paddr = cow_paddr;
+        return true;
+    }
+
+    out_paddr = cached_paddr | page_offset_in_page;
+    return true;
+}
+
 int64_t copy_from_user(uintptr_t root_paddr, void* dst, uintptr_t user_src, size_t len) noexcept {
     const uintptr_t va_limit = user_addr_space_limit();
     if (user_src >= va_limit) {
@@ -412,7 +507,9 @@ int64_t copy_from_user(uintptr_t root_paddr, void* dst, uintptr_t user_src, size
                 return ERR_EFAULT;
             }
         } else if (!HAL::AddressSpaceBackend::resolve_demand_zero_page(root_paddr, curr_vaddr,
-                                                                       false, out_paddr)) {
+                                                                       false, out_paddr) &&
+                   !AddressSpace::resolve_file_backed_page(root_paddr, curr_vaddr, false, false,
+                                                           out_paddr)) {
             return ERR_EFAULT;
         }
 
@@ -463,7 +560,9 @@ int64_t copy_to_user(uintptr_t root_paddr, uintptr_t user_dst, const void* src,
                 return ERR_EFAULT;
             }
         } else if (!HAL::AddressSpaceBackend::resolve_demand_zero_page(root_paddr, curr_vaddr, true,
-                                                                       out_paddr)) {
+                                                                       out_paddr) &&
+                   !AddressSpace::resolve_file_backed_page(root_paddr, curr_vaddr, true, false,
+                                                           out_paddr)) {
             return ERR_EFAULT;
         }
 

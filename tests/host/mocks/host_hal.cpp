@@ -5,10 +5,13 @@
 #include "hal/mmu.hpp"
 #include "hal/targets/qemu_virt/timer.hpp"
 #include "memory_config.hpp"
+#include "mm/AddressSpace.hpp"
+#include "mm/pfa.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace {
 
@@ -20,6 +23,7 @@ constexpr uintptr_t AARCH64_USER_VA_LIMIT = 0x0000000100000000ULL;
 constexpr uintptr_t AARCH64_USER_STACK_TOP = 0x000000003FFF0000ULL;
 constexpr uintptr_t AARCH64_USER_BRK_BASE = 0x0000000010000000ULL;
 constexpr uintptr_t AARCH64_USER_MMAP_BASE = 0x000000003FFE0000ULL;
+constexpr uint64_t MOCK_COW_BIT = 1ULL << 63U;
 
 alignas(Arch::AArch64::PAGE_SIZE) uint8_t g_sim_ram[HostTest::SIM_RAM_SIZE]{};
 
@@ -33,6 +37,7 @@ struct MockPageMapping {
     uintptr_t vaddr{0U};
     uintptr_t paddr{0U};
     HAL::PageFlags flags{HAL::PageFlags::None};
+    bool cow{false};
     bool valid{false};
 };
 
@@ -258,6 +263,48 @@ bool is_valid_root(uintptr_t root_paddr) noexcept {
     });
 }
 
+bool insert_mock_mapping(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
+                         HAL::PageFlags flags, bool mark_cow, bool allow_overwrite) noexcept {
+    if (!is_valid_root(root_paddr)) {
+        return false;
+    }
+    if (!allow_overwrite) {
+        if (g_map_calls_remaining == 0U) {
+            return false;
+        }
+        if (g_map_calls_remaining != static_cast<size_t>(-1)) {
+            --g_map_calls_remaining;
+        }
+    }
+
+    const uintptr_t aligned_vaddr = vaddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
+    for (auto& entry : g_mappings) {
+        if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
+            if (!allow_overwrite) {
+                return false;
+            }
+            entry.paddr = paddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
+            entry.flags = mark_cow ? (flags & ~HAL::PageFlags::Write) : flags;
+            entry.cow = mark_cow;
+            return true;
+        }
+    }
+
+    for (auto& entry : g_mappings) {
+        if (!entry.valid) {
+            entry.valid = true;
+            entry.root_paddr = root_paddr;
+            entry.vaddr = aligned_vaddr;
+            entry.paddr = paddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
+            entry.flags = mark_cow ? (flags & ~HAL::PageFlags::Write) : flags;
+            entry.cow = mark_cow;
+            ++g_stats.mapped_page_count;
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 namespace HAL {
@@ -311,8 +358,8 @@ bool AddressSpaceBackend::clone_user_space(uintptr_t src_root, uintptr_t dst_roo
     }
     for (size_t idx = 0U; idx < MAX_MOCK_MAPPINGS; ++idx) {
         if (g_mappings[idx].valid && g_mappings[idx].root_paddr == src_root) {
-            if (!map_user_page(dst_root, g_mappings[idx].vaddr, g_mappings[idx].paddr,
-                               g_mappings[idx].flags)) {
+            if (!insert_mock_mapping(dst_root, g_mappings[idx].vaddr, g_mappings[idx].paddr,
+                                     g_mappings[idx].flags, g_mappings[idx].cow, false)) {
                 return false;
             }
         }
@@ -322,35 +369,12 @@ bool AddressSpaceBackend::clone_user_space(uintptr_t src_root, uintptr_t dst_roo
 
 bool AddressSpaceBackend::map_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
                                         PageFlags flags) noexcept {
-    if (!is_valid_root(root_paddr)) {
-        return false;
-    }
-    if (g_map_calls_remaining == 0U) {
-        return false;
-    }
-    if (g_map_calls_remaining != static_cast<size_t>(-1)) {
-        --g_map_calls_remaining;
-    }
+    return insert_mock_mapping(root_paddr, vaddr, paddr, flags, false, false);
+}
 
-    const uintptr_t aligned_vaddr = vaddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
-    for (const auto& entry : g_mappings) {
-        if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
-            return false;
-        }
-    }
-
-    for (auto& entry : g_mappings) {
-        if (!entry.valid) {
-            entry.valid = true;
-            entry.root_paddr = root_paddr;
-            entry.vaddr = aligned_vaddr;
-            entry.paddr = paddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
-            entry.flags = flags;
-            ++g_stats.mapped_page_count;
-            return true;
-        }
-    }
-    return false;
+bool AddressSpaceBackend::map_cow_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
+                                            PageFlags flags) noexcept {
+    return insert_mock_mapping(root_paddr, vaddr, paddr, flags, true, false);
 }
 
 bool AddressSpaceBackend::map_demand_zero(uintptr_t root_paddr, uintptr_t vaddr,
@@ -360,8 +384,45 @@ bool AddressSpaceBackend::map_demand_zero(uintptr_t root_paddr, uintptr_t vaddr,
 
 bool AddressSpaceBackend::resolve_cow_page(uintptr_t root_paddr, uintptr_t vaddr,
                                            uintptr_t& out_paddr) noexcept {
-    PageFlags flags = PageFlags::None;
-    return query_user_page(root_paddr, vaddr, out_paddr, flags);
+    if (!is_valid_root(root_paddr)) {
+        return false;
+    }
+    const uintptr_t aligned_vaddr = vaddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
+    const uintptr_t page_offset = vaddr & (Arch::AArch64::PAGE_SIZE - 1U);
+
+    for (auto& entry : g_mappings) {
+        if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
+            if (!entry.cow) {
+                return false;
+            }
+            const uintptr_t old_paddr = entry.paddr;
+            Kernel::MM::Page* const page = Kernel::MM::page_from_paddr(old_paddr);
+            const PageFlags rw_flags =
+                entry.flags | PageFlags::User | PageFlags::Read | PageFlags::Write;
+
+            if (page != nullptr && page->has_shared_refs()) {
+                const uintptr_t new_paddr = Kernel::MM::alloc_frame();
+                if (new_paddr == 0U) {
+                    return false;
+                }
+                std::memcpy(reinterpret_cast<void*>(Kernel::MM::phys_to_virt(new_paddr)),
+                            reinterpret_cast<const void*>(Kernel::MM::phys_to_virt(old_paddr)),
+                            Arch::AArch64::PAGE_SIZE);
+                entry.paddr = new_paddr;
+                entry.flags = rw_flags;
+                entry.cow = false;
+                Kernel::MM::page_put(old_paddr);
+                out_paddr = new_paddr | page_offset;
+                return true;
+            }
+
+            entry.flags = rw_flags;
+            entry.cow = false;
+            out_paddr = old_paddr | page_offset;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool AddressSpaceBackend::resolve_demand_zero_page(uintptr_t root_paddr, uintptr_t vaddr,
@@ -380,6 +441,7 @@ bool AddressSpaceBackend::unmap_user_page(uintptr_t root_paddr, uintptr_t vaddr)
     for (auto& entry : g_mappings) {
         if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
             entry.valid = false;
+            entry.cow = false;
             if (g_stats.mapped_page_count > 0U) {
                 --g_stats.mapped_page_count;
             }
@@ -398,6 +460,9 @@ bool AddressSpaceBackend::protect_user_page(uintptr_t root_paddr, uintptr_t vadd
     for (auto& entry : g_mappings) {
         if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
             entry.flags = flags;
+            if (!has_flag(flags, PageFlags::Write)) {
+                entry.cow = false;
+            }
             return true;
         }
     }
@@ -412,7 +477,7 @@ bool AddressSpaceBackend::query_user_page(uintptr_t root_paddr, uintptr_t vaddr,
     const uintptr_t aligned_vaddr = vaddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
     for (const auto& entry : g_mappings) {
         if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
-            out_paddr = entry.paddr;
+            out_paddr = entry.paddr | (vaddr & (Arch::AArch64::PAGE_SIZE - 1U));
             out_flags = entry.flags;
             return true;
         }
@@ -422,29 +487,22 @@ bool AddressSpaceBackend::query_user_page(uintptr_t root_paddr, uintptr_t vaddr,
 
 bool AddressSpaceBackend::query_pte_flags(uintptr_t root_paddr, uintptr_t vaddr,
                                           uint64_t& out_raw_pte) noexcept {
-    uintptr_t paddr = 0U;
-    PageFlags flags = PageFlags::None;
-    if (!query_user_page(root_paddr, vaddr, paddr, flags)) {
-        return false;
-    }
-    out_raw_pte = static_cast<uint64_t>(flags);
-    return true;
-}
-
-bool AddressSpaceBackend::remap_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
-                                          PageFlags flags) noexcept {
     if (!is_valid_root(root_paddr)) {
         return false;
     }
     const uintptr_t aligned_vaddr = vaddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
-    for (auto& entry : g_mappings) {
+    for (const auto& entry : g_mappings) {
         if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
-            entry.paddr = paddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
-            entry.flags = flags;
+            out_raw_pte = static_cast<uint64_t>(entry.flags) | (entry.cow ? MOCK_COW_BIT : 0ULL);
             return true;
         }
     }
     return false;
+}
+
+bool AddressSpaceBackend::remap_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
+                                          PageFlags flags) noexcept {
+    return insert_mock_mapping(root_paddr, vaddr, paddr, flags, false, true);
 }
 
 void AddressSpaceBackend::activate_root(uintptr_t root_paddr) noexcept {
@@ -459,6 +517,7 @@ void AddressSpaceBackend::destroy_root(uintptr_t root_paddr) noexcept {
     for (auto& entry : g_mappings) {
         if (entry.valid && entry.root_paddr == root_paddr) {
             entry.valid = false;
+            entry.cow = false;
             if (g_stats.mapped_page_count > 0U) {
                 --g_stats.mapped_page_count;
             }
