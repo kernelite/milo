@@ -1,3 +1,7 @@
+# ==========================================================================
+# File: .github/workflows/ci.yml
+# ==========================================================================
+
 name: CI
 
 on:
@@ -21,3 +25,52 @@ jobs:
 
       - name: Run quality gate (format, clang-tidy, host tests + coverage)
         run: make -j$(nproc) quality
+
+      - name: Upload coverage artifact
+        if: github.event.pull_request.head.repo.fork != true
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-cobertura
+          path: build/reports/cobertura.xml
+          if-no-files-found: ignore
+
+  upload-coverage:
+    needs: build-and-quality
+    if: github.event.pull_request.head.repo.fork != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure git safe directory
+        run: git config --global --add safe.directory "$(pwd)"
+
+      - name: Download coverage artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-cobertura
+          path: build/reports
+
+      - name: Upload coverage to Coveralls
+        uses: coverallsapp/github-action@v2
+        continue-on-error: true
+        env:
+          TZ: UTC
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          file: build/reports/cobertura.xml
+          format: cobertura
+          git-branch: ${{ github.head_ref || github.ref_name }}
+          git-commit: ${{ github.sha }}
+
+      - name: Upload coverage to Qlty
+        uses: qltysh/qlty-action/coverage@v2.8.0
+        continue-on-error: true
+        with:
+          oidc: true
+          files: build/reports/cobertura.xml
+          skip-errors: true
