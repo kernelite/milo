@@ -60,6 +60,7 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/mocks/host_hal.cpp \
 	tests/host/page_cache_test.cpp \
     tests/host/vma_test.cpp \
+	tests/host/elf_interp_test.cpp \
 	tests/host/ext2_test.cpp \
     tests/host/pfa_test.cpp \
     tests/host/vfs_test.cpp \
@@ -84,6 +85,8 @@ HOST_KERNEL_SRCS := \
     kernel/fs/devfs/devfs.cpp \
     kernel/fs/tmpfs/tmpfs.cpp \
     kernel/ipc/Pipe.cpp \
+	kernel/loader/elf64.cpp \
+	kernel/loader/elf_loader.cpp \
     kernel/mm/pfa.cpp \
     kernel/mm/heap.cpp \
     kernel/mm/AddressSpace.cpp \

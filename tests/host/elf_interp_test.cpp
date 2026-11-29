@@ -1,0 +1,228 @@
+#include "loader/elf64.hpp"
+#include "loader/elf_loader.hpp"
+#include "memory_config.hpp"
+#include "mm/AddressSpace.hpp"
+#include "mm/pfa.hpp"
+#include "mocks/host_hal.hpp"
+#include "process/stack_builder.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <snitch/snitch.hpp>
+#include <string_view>
+
+namespace {
+
+constexpr uintptr_t RAM_BASE = HostTest::SIM_RAM_BASE;
+constexpr size_t RAM_SIZE = 8UL * 1024UL * 1024UL; // 8 MiB
+constexpr uintptr_t KERNEL_START = RAM_BASE;
+constexpr uintptr_t KERNEL_END = RAM_BASE + (64UL * 1024UL);
+
+void init_interp_test_env() noexcept {
+    HostTest::reset_host_hal();
+    Kernel::Boot::MemoryMap map{};
+    map.regions[0] = Kernel::Boot::MemoryRegion{.base_paddr = RAM_BASE, .size = RAM_SIZE};
+    map.count = 1U;
+    map.min_paddr = RAM_BASE;
+    map.max_paddr = RAM_BASE + RAM_SIZE;
+    map.total_usable_bytes = RAM_SIZE;
+    Kernel::MM::pfa_init(map, KERNEL_START, KERNEL_END, 0U, 0U, 0U, 0U, nullptr);
+}
+
+template <size_t Cap>
+size_t build_elf_with_interp(std::array<uint8_t, Cap>& buf, uint16_t e_type, uint64_t entry,
+                             uint64_t seg_vaddr, uint64_t seg_offset, uint64_t seg_filesz,
+                             uint64_t seg_memsz, uint32_t seg_flags, std::string_view interp_path) {
+    buf.fill(0U);
+    const bool has_interp = !interp_path.empty();
+    const uint16_t phnum = has_interp ? 2U : 1U;
+
+    auto* const ehdr = reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(buf.data());
+    ehdr->e_ident[Kernel::Loader::EI_MAG0] = Kernel::Loader::ELFMAG0;
+    ehdr->e_ident[Kernel::Loader::EI_MAG1] = Kernel::Loader::ELFMAG1;
+    ehdr->e_ident[Kernel::Loader::EI_MAG2] = Kernel::Loader::ELFMAG2;
+    ehdr->e_ident[Kernel::Loader::EI_MAG3] = Kernel::Loader::ELFMAG3;
+    ehdr->e_ident[Kernel::Loader::EI_CLASS] = Kernel::Loader::ELFCLASS64;
+    ehdr->e_ident[Kernel::Loader::EI_DATA] = Kernel::Loader::ELFDATA2LSB;
+    ehdr->e_ident[Kernel::Loader::EI_VERSION] = Kernel::Loader::EV_CURRENT;
+    ehdr->e_ident[Kernel::Loader::EI_OSABI] = Kernel::Loader::ELFOSABI_SYSV;
+    ehdr->e_type = e_type;
+    ehdr->e_machine = Kernel::Loader::EM_AARCH64;
+    ehdr->e_version = Kernel::Loader::EV_CURRENT;
+    ehdr->e_entry = entry;
+    ehdr->e_phoff = sizeof(Kernel::Loader::Elf64_Ehdr);
+    ehdr->e_ehsize = sizeof(Kernel::Loader::Elf64_Ehdr);
+    ehdr->e_phentsize = sizeof(Kernel::Loader::Elf64_Phdr);
+    ehdr->e_phnum = phnum;
+
+    const uint64_t seg_align = Arch::AArch64::PAGE_SIZE;
+    const uint64_t aligned_seg_vaddr =
+        (seg_vaddr & ~(seg_align - 1U)) | (seg_offset & (seg_align - 1U));
+
+    auto* const phdrs = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(
+        buf.data() + sizeof(Kernel::Loader::Elf64_Ehdr));
+
+    phdrs[0].p_type = Kernel::Loader::PT_LOAD;
+    phdrs[0].p_flags = seg_flags;
+    phdrs[0].p_offset = seg_offset;
+    phdrs[0].p_vaddr = aligned_seg_vaddr;
+    phdrs[0].p_paddr = aligned_seg_vaddr;
+    phdrs[0].p_filesz = seg_filesz;
+    phdrs[0].p_memsz = seg_memsz;
+    phdrs[0].p_align = seg_align;
+
+    size_t total_size = static_cast<size_t>(seg_offset + seg_filesz);
+
+    if (has_interp) {
+        const size_t interp_off = 0x100U;
+        const size_t interp_len = interp_path.size() + 1U;
+        REQUIRE(interp_off + interp_len <= Cap);
+        std::memcpy(buf.data() + interp_off, interp_path.data(), interp_path.size());
+        buf[interp_off + interp_path.size()] = '\0';
+
+        phdrs[1].p_type = Kernel::Loader::PT_INTERP;
+        phdrs[1].p_flags = Kernel::Loader::PF_R;
+        phdrs[1].p_offset = interp_off;
+        phdrs[1].p_vaddr = 0U;
+        phdrs[1].p_paddr = 0U;
+        phdrs[1].p_filesz = interp_len;
+        phdrs[1].p_memsz = interp_len;
+        phdrs[1].p_align = 1U;
+
+        if (interp_off + interp_len > total_size) {
+            total_size = interp_off + interp_len;
+        }
+    }
+
+    return total_size;
+}
+
+uint64_t read_stack_u64(const Kernel::Process::UserStack& stack, uintptr_t vaddr) noexcept {
+    const auto* const base =
+        reinterpret_cast<const uint8_t*>(Kernel::MM::phys_to_virt(stack.phys_base));
+    const size_t offset = static_cast<size_t>(vaddr - stack.virt_base);
+    uint64_t val = 0ULL;
+    std::memcpy(&val, base + offset, sizeof(val));
+    return val;
+}
+
+} // namespace
+
+TEST_CASE("Elf64View parses PT_INTERP path and rejects out-of-bounds PT_INTERP", "[elf][interp]") {
+    std::array<uint8_t, 1024> elf_buf{};
+    const size_t elf_size = build_elf_with_interp(
+        elf_buf, Kernel::Loader::ET_DYN, 0x1000ULL, 0ULL, 0x200U, 0x20U, 0x20U,
+        Kernel::Loader::PF_R | Kernel::Loader::PF_X, "/lib/ld-musl-aarch64.so.1");
+
+    auto parsed = Kernel::Loader::Elf64View::parse(elf_buf.data(), elf_size);
+    REQUIRE(parsed.is_ok());
+    CHECK(parsed->has_interpreter());
+
+    char interp_path[64]{};
+    REQUIRE(parsed->extract_interpreter_path(interp_path, sizeof(interp_path)));
+    CHECK(std::string_view(interp_path) == "/lib/ld-musl-aarch64.so.1");
+
+    // Truncate buffer so PT_INTERP exceeds available size
+    auto truncated = Kernel::Loader::Elf64View::parse(elf_buf.data(), 0x105U);
+    REQUIRE(truncated.is_err());
+    CHECK(truncated.error() == Kernel::Loader::ElfStatus::SegmentOutOfBounds);
+}
+
+TEST_CASE("load_elf_interpreter maps non-overlapping dynamic linker and auxv includes AT_BASE",
+          "[elf][interp][auxv]") {
+    init_interp_test_env();
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+
+    std::array<uint8_t, 1024> main_elf{};
+    constexpr uint64_t kMainSegVaddr = 0x00400200ULL;
+    const size_t main_size = build_elf_with_interp(
+        main_elf, Kernel::Loader::ET_EXEC, kMainSegVaddr, kMainSegVaddr, 0x200U, 0x40U, 0x40U,
+        Kernel::Loader::PF_R | Kernel::Loader::PF_X, "/lib/ld-linux-aarch64.so.1");
+
+    auto main_loaded_res = Kernel::Loader::load_elf(main_elf.data(), main_size);
+    REQUIRE(main_loaded_res.is_ok());
+    Kernel::Loader::LoadedElf main_loaded =
+        static_cast<Kernel::Loader::LoadedElf&&>(main_loaded_res.value());
+
+    uintptr_t main_seg_pa = 0U;
+    HAL::PageFlags main_seg_flags = HAL::PageFlags::None;
+    REQUIRE(main_loaded.address_space.query_user_page(kMainSegVaddr, main_seg_pa, main_seg_flags));
+    const uintptr_t main_seg_frame = main_seg_pa & ~(Arch::AArch64::PAGE_SIZE - 1U);
+
+    std::array<uint8_t, 1024> interp_elf{};
+    constexpr uint64_t kInterpRelEntry = 0x0000000000000400ULL;
+    const size_t interp_size =
+        build_elf_with_interp(interp_elf, Kernel::Loader::ET_DYN, kInterpRelEntry, 0ULL, 0x200U,
+                              0x80U, 0x100U, Kernel::Loader::PF_R | Kernel::Loader::PF_X, "");
+
+    auto interp_res = Kernel::Loader::load_elf_interpreter(
+        interp_elf.data(), interp_size, main_loaded.address_space, main_loaded.max_vaddr);
+    REQUIRE(interp_res.is_ok());
+
+    const Kernel::Loader::LoadedInterpreter interp = interp_res.value();
+    CHECK(interp.base_addr != 0U);
+    CHECK(interp.base_addr >= main_loaded.max_vaddr);
+    CHECK(interp.entry_point == interp.base_addr + kInterpRelEntry);
+    CHECK(interp.loaded_segment_count == 1U);
+
+    uintptr_t mapped_pa = 0U;
+    HAL::PageFlags mapped_flags = HAL::PageFlags::None;
+    REQUIRE(main_loaded.address_space.query_user_page(interp.base_addr, mapped_pa, mapped_flags));
+    CHECK(HAL::has_flag(mapped_flags, HAL::PageFlags::User));
+    CHECK(HAL::has_flag(mapped_flags, HAL::PageFlags::Read));
+    CHECK(HAL::has_flag(mapped_flags, HAL::PageFlags::Execute));
+    const uintptr_t interp_seg_frame = mapped_pa & ~(Arch::AArch64::PAGE_SIZE - 1U);
+
+    auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(main_loaded.address_space);
+    REQUIRE(stack_res.is_ok());
+    Kernel::Process::UserStack stack = stack_res.value();
+
+    Kernel::Loader::Elf64_auxv_t auxv[Kernel::Process::INTERP_AUXV_COUNT]{};
+    const size_t auxv_count = Kernel::Process::populate_standard_auxv(
+        main_loaded, auxv, Kernel::Process::INTERP_AUXV_COUNT, interp.base_addr);
+    REQUIRE(auxv_count == Kernel::Process::INTERP_AUXV_COUNT);
+
+    const char* const argv[] = {"/bin/dyn_app", nullptr};
+    auto abi_res = Kernel::Process::UserStackBuilder::build_abi_layout(stack, 1, argv, nullptr,
+                                                                       auxv, auxv_count);
+    REQUIRE(abi_res.is_ok());
+
+    // Walk stack past argc (1 word) + argv[0], argv[NULL] (2 words) + envp[NULL] (1 word)
+    const uintptr_t auxv_start = abi_res.value() + (4U * sizeof(uint64_t));
+    bool found_at_base = false;
+    bool found_at_entry = false;
+    bool found_at_phdr = false;
+    bool found_at_random = false;
+
+    for (size_t idx = 0U; idx <= auxv_count; ++idx) {
+        const uintptr_t entry_addr = auxv_start + (idx * sizeof(Kernel::Loader::Elf64_auxv_t));
+        const uint64_t a_type = read_stack_u64(stack, entry_addr);
+        const uint64_t a_val = read_stack_u64(stack, entry_addr + 8U);
+        if (a_type == Kernel::Loader::AT_BASE) {
+            found_at_base = true;
+            CHECK(a_val == interp.base_addr);
+        } else if (a_type == Kernel::Loader::AT_ENTRY) {
+            found_at_entry = true;
+            CHECK(a_val == main_loaded.entry_point);
+        } else if (a_type == Kernel::Loader::AT_PHDR) {
+            found_at_phdr = true;
+            CHECK(a_val == main_loaded.phdr_vaddr);
+        } else if (a_type == Kernel::Loader::AT_RANDOM) {
+            found_at_random = true;
+            CHECK(a_val != 0ULL);
+        }
+    }
+
+    CHECK(found_at_base);
+    CHECK(found_at_entry);
+    CHECK(found_at_phdr);
+    CHECK(found_at_random);
+
+    Kernel::MM::free_frames(stack.phys_base, stack.num_pages);
+    Kernel::MM::free_frame(interp_seg_frame);
+    Kernel::MM::free_frame(main_seg_frame);
+    main_loaded.address_space.destroy();
+    CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
+}

@@ -251,6 +251,9 @@ class Elf64View {
 
     constexpr size_t buffer_size() const noexcept { return m_size; }
 
+    bool has_interpreter() const noexcept;
+    bool extract_interpreter_path(char* out_buf, size_t out_cap) const noexcept;
+
     size_t load_segment_count() const noexcept {
         if (m_ehdr == nullptr || m_phdrs == nullptr) {
             return 0U;

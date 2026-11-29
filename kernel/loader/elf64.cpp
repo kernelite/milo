@@ -31,6 +31,56 @@ const char* elf_status_str(ElfStatus status) noexcept {
     }
 }
 
+bool Elf64View::has_interpreter() const noexcept {
+    if (m_ehdr == nullptr || m_phdrs == nullptr || m_data == nullptr) {
+        return false;
+    }
+    for (size_t i = 0U; i < m_ehdr->e_phnum; ++i) {
+        const auto& phdr = m_phdrs[i];
+        if (phdr.p_type == PT_INTERP && phdr.p_filesz > 0U && phdr.p_offset <= m_size &&
+            phdr.p_filesz <= (m_size - phdr.p_offset)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Elf64View::extract_interpreter_path(char* out_buf, size_t out_cap) const noexcept {
+    if (out_buf == nullptr || out_cap < 2U || m_ehdr == nullptr || m_phdrs == nullptr ||
+        m_data == nullptr) {
+        return false;
+    }
+
+    for (size_t i = 0U; i < m_ehdr->e_phnum; ++i) {
+        const auto& phdr = m_phdrs[i];
+        if (phdr.p_type != PT_INTERP) {
+            continue;
+        }
+        if (phdr.p_filesz == 0U || phdr.p_offset > m_size ||
+            phdr.p_filesz > (m_size - phdr.p_offset)) {
+            return false;
+        }
+
+        const auto* const raw = reinterpret_cast<const char*>(m_data + phdr.p_offset);
+        const auto max_scan = static_cast<size_t>(phdr.p_filesz);
+        size_t path_len = 0U;
+        while (path_len < max_scan && raw[path_len] != '\0') {
+            ++path_len;
+        }
+        if (path_len == 0U || path_len >= out_cap) {
+            return false;
+        }
+
+        for (size_t idx = 0U; idx < path_len; ++idx) {
+            out_buf[idx] = raw[idx];
+        }
+        out_buf[path_len] = '\0';
+        return true;
+    }
+
+    return false;
+}
+
 Result<Elf64View, ElfStatus> Elf64View::parse(const uint8_t* data, size_t size) noexcept {
     // 1. Validate minimum buffer size
     if (data == nullptr || size < sizeof(Elf64_Ehdr)) {
@@ -93,7 +143,7 @@ Result<Elf64View, ElfStatus> Elf64View::parse(const uint8_t* data, size_t size) 
 
     const auto* phdrs = reinterpret_cast<const Elf64_Phdr*>(data + ehdr->e_phoff);
 
-    // 9. Validate each PT_LOAD segment
+    // 9. Validate each PT_LOAD and PT_INTERP segment
     for (size_t i = 0U; i < ehdr->e_phnum; ++i) {
         const auto& phdr = phdrs[i];
         if (phdr.p_type == PT_LOAD) {
@@ -116,6 +166,11 @@ Result<Elf64View, ElfStatus> Elf64View::parse(const uint8_t* data, size_t size) 
                 if ((phdr.p_vaddr % phdr.p_align) != (phdr.p_offset % phdr.p_align)) {
                     return ElfStatus::InvalidSegmentAlignment;
                 }
+            }
+        } else if (phdr.p_type == PT_INTERP) {
+            if (phdr.p_filesz == 0U || phdr.p_offset > size ||
+                phdr.p_filesz > (size - phdr.p_offset)) {
+                return ElfStatus::SegmentOutOfBounds;
             }
         }
     }
