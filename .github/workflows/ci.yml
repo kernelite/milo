@@ -8,6 +8,9 @@ on:
 jobs:
   build-and-quality:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # Qlty coverage upload via OIDC
     container:
       image: ghcr.io/${{ github.repository_owner }}/milo-ci:latest
       options: --user root
@@ -21,3 +24,10 @@ jobs:
 
       - name: Run quality gate (format, clang-tidy, host tests + coverage)
         run: make -j$(nproc) quality
+
+      - name: Upload coverage to Qlty
+        if: github.event.pull_request.head.repo.fork != true
+        uses: qltysh/qlty-action/coverage@v2
+        with:
+          oidc: true
+          files: build/reports/cobertura.xml
