@@ -212,7 +212,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     print_str("[KERNEL] Virtio-MMIO driver attached.");
     HAL::Platform::init_block_devices(dtb_paddr);
     if (auto* const blk = HAL::Platform::primary_block_device(); blk != nullptr) {
-        if (Kernel::FS::ext2_mount(blk, "/mnt/disk") == Kernel::FS::kOk) {
+        if (Kernel::FS::ext2_mount(blk, "/mnt/disk", nullptr) == Kernel::FS::kOk) {
             print_str("[KERNEL] Mounted ext2 block device at /mnt/disk.\r\n");
         } else {
             print_str("[KERNEL] Warning: Primary block device is not a valid ext2 image.\r\n");
