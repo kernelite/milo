@@ -8,9 +8,6 @@ on:
 jobs:
   build-and-quality:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
     container:
       image: ghcr.io/${{ github.repository_owner }}/milo-ci:latest
       options: --user root
