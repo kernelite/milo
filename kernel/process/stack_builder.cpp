@@ -1,4 +1,3 @@
-// File: kernel/process/stack_builder.cpp
 #include "process/stack_builder.hpp"
 
 #include "hal/cpu.hpp"
@@ -57,8 +56,10 @@ const char* stack_builder_error_str(StackBuilderError error) noexcept {
 }
 
 size_t populate_standard_auxv(const Loader::LoadedElf& loaded,
-                              Kernel::Loader::Elf64_auxv_t* out_auxv, size_t capacity) noexcept {
-    if (out_auxv == nullptr || capacity < STANDARD_AUXV_COUNT) {
+                              Kernel::Loader::Elf64_auxv_t* out_auxv, size_t capacity,
+                              uintptr_t at_base) noexcept {
+    const size_t required = (at_base != 0U) ? INTERP_AUXV_COUNT : STANDARD_AUXV_COUNT;
+    if (out_auxv == nullptr || capacity < required) {
         return 0U;
     }
 
@@ -68,6 +69,9 @@ size_t populate_standard_auxv(const Loader::LoadedElf& loaded,
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_PHDR, {loaded.phdr_vaddr}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_PHENT, {loaded.phentsize}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_PHNUM, {loaded.phnum}};
+    if (at_base != 0U) {
+        out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_BASE, {at_base}};
+    }
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_ENTRY, {loaded.entry_point}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_UID, {0ULL}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_EUID, {0ULL}};

@@ -490,6 +490,17 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
         argc += extra;
     }
 
+    const auto parsed_main = Kernel::Loader::Elf64View::parse(exec_bytes, exec_file_size);
+    if (!parsed_main) {
+        Kernel::MM::free_frames(exec_buf_paddr, exec_buf_pages);
+        Kernel::MM::free_frame(scratch_paddr);
+        return ERR_ENOEXEC;
+    }
+
+    char pt_interp_raw[Kernel::Process::MAX_PATH_LEN]{};
+    const bool has_pt_interp =
+        parsed_main.value().extract_interpreter_path(pt_interp_raw, sizeof(pt_interp_raw));
+
     auto load_res = Kernel::Loader::load_elf(exec_bytes, exec_file_size);
     Kernel::MM::free_frames(exec_buf_paddr, exec_buf_pages);
     if (!load_res.is_ok()) {
@@ -501,6 +512,49 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
     }
 
     auto loaded = static_cast<Kernel::Loader::LoadedElf&&>(load_res.value());
+    const auto platform = HAL::get_platform_info();
+    const uintptr_t main_entry_point = loaded.entry_point;
+    const uintptr_t new_brk = (loaded.max_vaddr != 0U) ? loaded.max_vaddr : platform.user_brk_base;
+
+    uintptr_t at_base = 0U;
+    uintptr_t initial_pc = main_entry_point;
+
+    if (has_pt_interp) {
+        char pt_interp_canon[Kernel::Process::MAX_PATH_LEN]{};
+        if (!normalize_vfs_path("/", pt_interp_raw, pt_interp_canon, sizeof(pt_interp_canon))) {
+            loaded.address_space.destroy();
+            Kernel::MM::free_frame(scratch_paddr);
+            return ERR_ENOENT;
+        }
+
+        uintptr_t interp_buf_paddr = 0U;
+        size_t interp_buf_pages = 0U;
+        size_t interp_file_size = 0U;
+        const int64_t read_interp_res = open_and_read_exec(pt_interp_canon, interp_buf_paddr,
+                                                           interp_buf_pages, interp_file_size);
+        if (read_interp_res < 0) {
+            loaded.address_space.destroy();
+            Kernel::MM::free_frame(scratch_paddr);
+            return read_interp_res;
+        }
+
+        const auto* interp_bytes =
+            reinterpret_cast<const uint8_t*>(Kernel::MM::phys_to_virt(interp_buf_paddr));
+        auto interp_load_res = Kernel::Loader::load_elf_interpreter(interp_bytes, interp_file_size,
+                                                                    loaded.address_space, new_brk);
+        Kernel::MM::free_frames(interp_buf_paddr, interp_buf_pages);
+
+        if (!interp_load_res.is_ok()) {
+            const auto lerr = interp_load_res.error();
+            loaded.address_space.destroy();
+            Kernel::MM::free_frame(scratch_paddr);
+            return (lerr == Kernel::Loader::ElfLoaderError::OutOfMemory) ? ERR_ENOMEM : ERR_ENOEXEC;
+        }
+
+        at_base = interp_load_res.value().base_addr;
+        initial_pc = interp_load_res.value().entry_point;
+    }
+
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(loaded.address_space);
     if (!stack_res.is_ok()) {
         loaded.address_space.destroy();
@@ -509,9 +563,9 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
     }
 
     auto new_stack = stack_res.value();
-    Kernel::Loader::Elf64_auxv_t auxv[Kernel::Process::STANDARD_AUXV_COUNT]{};
-    const size_t auxv_count =
-        Kernel::Process::populate_standard_auxv(loaded, auxv, Kernel::Process::STANDARD_AUXV_COUNT);
+    Kernel::Loader::Elf64_auxv_t auxv[Kernel::Process::INTERP_AUXV_COUNT]{};
+    const size_t auxv_count = Kernel::Process::populate_standard_auxv(
+        loaded, auxv, Kernel::Process::INTERP_AUXV_COUNT, at_base);
 
     auto abi_res = Kernel::Process::UserStackBuilder::build_abi_layout(
         new_stack, argc, argv_kptrs, envp_kptrs, auxv, auxv_count);
@@ -547,20 +601,18 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
     proc->fds().close_cloexec();
     proc->signals().reset_caught_for_exec();
 
-    const auto platform = HAL::get_platform_info();
-    proc->set_entry_point(loaded.entry_point);
+    proc->set_entry_point(main_entry_point);
     proc->set_user_stack(new_stack);
-    const uintptr_t new_brk = (loaded.max_vaddr != 0U) ? loaded.max_vaddr : platform.user_brk_base;
     proc->set_brk_start(new_brk);
     proc->set_brk_current(new_brk);
     proc->set_mmap_next_vaddr(platform.user_mmap_base);
 
-    Kernel::Process::init_user_cpu_context(ctx, proc->entry_point(),
-                                           proc->user_stack().final_sp_el0, proc->user_stack().argc,
-                                           proc->user_stack().argv_vaddr);
+    Kernel::Process::init_user_cpu_context(ctx, initial_pc, proc->user_stack().final_sp_el0,
+                                           proc->user_stack().argc, proc->user_stack().argv_vaddr);
 
-    Kernel::Log::debug(kSysProcTag, "sys_execve ok pid={} bin={} entry={:x} sp={:x}", proc->pid(),
-                       exec_binary_path, Kernel::Log::hex(proc->entry_point()),
+    Kernel::Log::debug(kSysProcTag, "sys_execve ok pid={} bin={} pc={:x} base={:x} sp={:x}",
+                       proc->pid(), exec_binary_path, Kernel::Log::hex(initial_pc),
+                       Kernel::Log::hex(at_base),
                        Kernel::Log::hex(proc->user_stack().final_sp_el0));
 
     Kernel::MM::free_frame(scratch_paddr);
