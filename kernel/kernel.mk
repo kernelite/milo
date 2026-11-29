@@ -1,3 +1,7 @@
+# ==========================================================================
+# File: kernel/kernel.mk
+# ==========================================================================
+
 SRCS_CXX += kernel/main.cpp \
             kernel/core/log.cpp \
             kernel/runtime/cxx_abi.cpp \
@@ -10,16 +14,54 @@ SRCS_CXX += kernel/main.cpp \
             kernel/syscalls/ProcessSyscalls.cpp \
             arch/$(ARCH)/cpu.cpp \
             kernel/shell/shell.cpp \
+            kernel/shell/tests/test_common.cpp \
+            kernel/shell/tests/test_blk.cpp \
+            kernel/shell/tests/test_vmm.cpp \
+            kernel/shell/tests/test_vma_mmap.cpp \
+            kernel/shell/tests/test_file_vma.cpp \
+            kernel/shell/tests/test_page_cache.cpp \
+            kernel/shell/tests/test_loader_pipeline.cpp \
+            kernel/shell/tests/test_elf_interp.cpp \
+            kernel/shell/tests/test_dyn_exec.cpp \
+            kernel/shell/tests/test_user_isolation.cpp \
+            kernel/shell/tests/test_elf.cpp \
+            kernel/shell/tests/test_cpu.cpp \
+            kernel/shell/tests/test_mmu.cpp \
+            kernel/shell/tests/test_el0.cpp \
+            kernel/shell/tests/test_cpp.cpp \
+            kernel/shell/tests/test_svc_trap.cpp \
+            kernel/shell/tests/test_dynamic_io.cpp \
+            kernel/shell/tests/test_data_abort.cpp \
+            kernel/shell/tests/test_pfa.cpp \
+            kernel/shell/tests/test_ro.cpp \
+            kernel/shell/tests/test_nx.cpp \
+            kernel/shell/tests/test_sys.cpp \
+            kernel/shell/tests/test_cpio.cpp \
+            kernel/shell/tests/test_stack_and_abi.cpp \
+            kernel/shell/tests/test_user_echo.cpp \
+            kernel/shell/tests/test_uxn_fault.cpp \
+            kernel/shell/tests/test_syscall.cpp \
+            kernel/shell/tests/test_tty_echo.cpp \
+            kernel/shell/tests/test_user_mm.cpp \
+            kernel/shell/tests/test_proc_exit.cpp \
+            kernel/shell/tests/test_fork_exec.cpp \
+            kernel/shell/tests/test_musl.cpp \
+            kernel/shell/tests/test_sched.cpp \
+            kernel/shell/tests/test_heap.cpp \
+            kernel/shell/tests/test_concurrent_refcount.cpp \
+            kernel/shell/tests/test_cow_isolation.cpp \
+            kernel/shell/tests/test_demand_paging.cpp \
+            kernel/shell/tests/test_lazy_mm_suite.cpp \
             kernel/mm/pfa.cpp \
             kernel/mm/AddressSpace.cpp \
             kernel/boot/fdt.cpp \
             kernel/fs/cpio.cpp \
+            kernel/fs/ext2/ext2.cpp \
             kernel/fs/PageCache.cpp \
             kernel/fs/Vfs.cpp \
             kernel/fs/rootfs/rootfs.cpp \
             kernel/fs/devfs/devfs.cpp \
             kernel/fs/tmpfs/tmpfs.cpp \
-            kernel/fs/ext2/ext2.cpp \
             kernel/ipc/Pipe.cpp \
             kernel/loader/elf64.cpp \
             kernel/loader/elf_loader.cpp \
