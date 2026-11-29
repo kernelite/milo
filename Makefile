@@ -28,7 +28,7 @@ LDFLAGS  := -nostdlib -T arch/$(ARCH)/linker.ld
 # Source lists appended by arch.mk and kernel.mk
 SRCS_CXX :=
 SRCS_ASM :=
-SRCS_C   := user/hello_musl.c
+SRCS_C   := user/hello_musl.c user/hello_dyn.c
 
 # Include architecture and core modules
 include arch/$(ARCH)/arch.mk
@@ -175,8 +175,10 @@ clean-tests:
 
 MUSL_CC       ?= $(shell command -v aarch64-linux-musl-gcc 2>/dev/null || echo /opt/aarch64-musl/bin/musl-gcc)
 HAS_MUSL_CC   := $(wildcard $(MUSL_CC))
+MUSL_SYSROOT  := /opt/aarch64-musl
 MUSL_USER_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/hello_musl)
-LINUX_VER := 6.6.63
+DYN_USER_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/hello_dyn)
+MUSL_LDSO_LIB := $(wildcard $(MUSL_SYSROOT)/lib/libc.so)LINUX_VER := 6.6.63
 
 setup-musl:
 	@curl -fL https://musl.libc.org/releases/musl-1.2.5.tar.gz | tar -xz -C /tmp
@@ -194,6 +196,10 @@ $(BUILD_DIR)/user/hello: user/hello.s
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) $< -o $(BUILD_DIR)/user/hello.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -e _start -Ttext=0x00400000 -o $@ $(BUILD_DIR)/user/hello.o
+
+$(BUILD_DIR)/user/hello_dyn: user/hello_dyn.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -O2 -Wall -Wextra -Wl,-dynamic-linker,/lib/ld-musl-aarch64.so.1 $< -o $@ || true
 
 $(BUILD_DIR)/user/hello_musl: user/hello_musl.c
 	@mkdir -p $(dir $@)
@@ -214,13 +220,21 @@ $(BUSYBOX_BIN):
 		sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config && \
 		$(MAKE) -j$$(nproc) CROSS_COMPILE=aarch64-linux-musl- CC="$(MUSL_CC)"
 
-$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(wildcard $(BUSYBOX_BIN))
+$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(wildcard $(BUSYBOX_BIN))
 	@rm -rf $(BUSYBOX_ROOTFS_DIR)
-	@mkdir -p $(INITRDS_DIR) $(BUSYBOX_ROOTFS_DIR)/bin $(BUSYBOX_ROOTFS_DIR)/dev $(BUSYBOX_ROOTFS_DIR)/proc $(BUSYBOX_ROOTFS_DIR)/tmp
+	@mkdir -p $(INITRDS_DIR) $(BUSYBOX_ROOTFS_DIR)/bin $(BUSYBOX_ROOTFS_DIR)/lib $(BUSYBOX_ROOTFS_DIR)/dev $(BUSYBOX_ROOTFS_DIR)/proc $(BUSYBOX_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BUSYBOX_ROOTFS_DIR)/init.txt
 	@install -m 0755 $(BUILD_DIR)/user/hello $(BUSYBOX_ROOTFS_DIR)/bin/hello
 	@if [ -f "$(BUILD_DIR)/user/hello_musl" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/hello_musl $(BUSYBOX_ROOTFS_DIR)/bin/hello_musl; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/hello_dyn" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/hello_dyn $(BUSYBOX_ROOTFS_DIR)/bin/hello_dyn; \
+	fi
+	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
+		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BUSYBOX_ROOTFS_DIR)/lib/libc.so && \
+		ln -sf libc.so $(BUSYBOX_ROOTFS_DIR)/lib/ld-musl-aarch64.so.1 && \
+		ln -sf ld-musl-aarch64.so.1 $(BUSYBOX_ROOTFS_DIR)/lib/ld.so; \
 	fi
 	@if [ -f "$(BUSYBOX_BIN)" ]; then \
 		install -m 0755 $(BUSYBOX_BIN) $(BUSYBOX_ROOTFS_DIR)/bin/busybox && \
@@ -259,18 +273,25 @@ $(BASH_BIN):
 		$(MAKE) -j$$(nproc) && \
 		aarch64-linux-musl-strip bash
 
-$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(BASH_BIN)
+$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(BASH_BIN)
 	@rm -rf $(BASH_ROOTFS_DIR)
-	@mkdir -p $(INITRDS_DIR) $(BASH_ROOTFS_DIR)/bin $(BASH_ROOTFS_DIR)/dev $(BASH_ROOTFS_DIR)/proc $(BASH_ROOTFS_DIR)/tmp
+	@mkdir -p $(INITRDS_DIR) $(BASH_ROOTFS_DIR)/bin $(BASH_ROOTFS_DIR)/lib $(BASH_ROOTFS_DIR)/dev $(BASH_ROOTFS_DIR)/proc $(BASH_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BASH_ROOTFS_DIR)/init.txt
 	@install -m 0755 $(BUILD_DIR)/user/hello $(BASH_ROOTFS_DIR)/bin/hello
 	@if [ -f "$(BUILD_DIR)/user/hello_musl" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/hello_musl $(BASH_ROOTFS_DIR)/bin/hello_musl; \
 	fi
+	@if [ -f "$(BUILD_DIR)/user/hello_dyn" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/hello_dyn $(BASH_ROOTFS_DIR)/bin/hello_dyn; \
+	fi
+	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
+		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BASH_ROOTFS_DIR)/lib/libc.so && \
+		ln -sf libc.so $(BASH_ROOTFS_DIR)/lib/ld-musl-aarch64.so.1 && \
+		ln -sf ld-musl-aarch64.so.1 $(BASH_ROOTFS_DIR)/lib/ld.so; \
+	fi
 	@install -m 0755 $(BASH_BIN) $(BASH_ROOTFS_DIR)/bin/bash
 	@ln -sf bash $(BASH_ROOTFS_DIR)/bin/sh
 	@cd $(BASH_ROOTFS_DIR) && find . | cpio -o -H newc > ../../$(BASH_CPIO) 2>/dev/null
-
 setup-bash: $(BASH_CPIO)
 
 -include $(DEPS)
