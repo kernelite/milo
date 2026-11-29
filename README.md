@@ -1,6 +1,8 @@
 # 🛡️ Milo — Bare-Metal C++20 Microkernel
 
 [![Build & Test](https://github.com/kernelite/milo/actions/workflows/ci.yml/badge.svg)](https://github.com/kernelite/milo/actions)
+[![Coverage Status](https://coveralls.io/repos/github/kernelite/milo/badge.svg?branch=main)](https://coveralls.io/github/kernelite/milo?branch=main)
+[![Qlty Coverage](https://qlty.sh/gh/kernelite/projects/milo/coverage.svg)](https://qlty.sh/gh/kernelite/projects/milo)
 ![C++ Standard](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)
 ![Architecture](https://img.shields.io/badge/Arch-AArch64%20%2F%20Arm64-0091BD?style=flat-square&logo=arm&logoColor=white)
 ![Target Platform](https://img.shields.io/badge/Target-QEMU%20virt%20(Cortex--A53)-FF6600?style=flat-square&logo=qemu&logoColor=white)

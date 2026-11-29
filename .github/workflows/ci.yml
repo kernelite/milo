@@ -8,6 +8,9 @@ on:
 jobs:
   build-and-quality:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     container:
       image: ghcr.io/${{ github.repository_owner }}/milo-ci:latest
       options: --user root
@@ -21,3 +24,21 @@ jobs:
 
       - name: Run quality gate (format, clang-tidy, host tests + coverage)
         run: make -j$(nproc) quality
+
+      - name: Upload coverage to Coveralls
+        if: github.event.pull_request.head.repo.fork != true
+        uses: coverallsapp/github-action@v2
+        continue-on-error: true
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          file: build/reports/cobertura.xml
+          format: cobertura
+
+      - name: Upload coverage to Qlty
+        if: github.event.pull_request.head.repo.fork != true
+        uses: qltysh/qlty-action/coverage@v2
+        continue-on-error: true
+        with:
+          oidc: true
+          files: build/reports/cobertura.xml
+          skip-errors: true
