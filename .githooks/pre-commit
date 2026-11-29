@@ -1,6 +1,11 @@
 #!/bin/bash
 set -e
 
+if [ "${MILO_MAKE_COMMIT:-}" != "1" ]; then
+    echo "❌ [Pre-Commit] Direct 'git commit' is blocked. Use 'make commit' (run 'make setup-hooks' once if hooks are not configured)." >&2
+    exit 1
+fi
+
 echo "🔍 [Pre-Commit] Running incremental C++ code quality checks..."
 
 STAGED_ALL=$(git diff --cached --name-only --diff-filter=ACMR || true)

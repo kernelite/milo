@@ -386,4 +386,4 @@ setup-hooks:
 	@echo "[HOOKS] Configured git core.hooksPath -> .githooks"
 
 commit: quality
-	git commit
+	MILO_MAKE_COMMIT=1 git commit
