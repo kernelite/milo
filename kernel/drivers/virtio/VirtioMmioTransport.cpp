@@ -310,6 +310,15 @@ uint64_t VirtioMmioTransport::read_config64(size_t offset) const noexcept {
     return (static_cast<uint64_t>(high) << 32U) | low;
 }
 
+void VirtioMmioTransport::write_config8(size_t offset, uint8_t value) const noexcept {
+    if (!m_valid || REG_CONFIG_SPACE + offset >= m_region_size) {
+        return;
+    }
+    auto* const reg = reinterpret_cast<volatile uint8_t*>(m_virt_base + REG_CONFIG_SPACE + offset);
+    *reg = value;
+    virtio_mb();
+}
+
 uint32_t VirtioMmioTransport::status() const noexcept {
     if (m_virt_base == 0U) {
         return 0U;

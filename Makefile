@@ -76,7 +76,8 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/fw_cfg_test.cpp \
     tests/host/ramfb_test.cpp \
     tests/host/virtio_ring_test.cpp \
-    tests/host/virtio_bus_test.cpp
+    tests/host/virtio_bus_test.cpp \
+    tests/host/virtio_input_test.cpp
 
 HOST_KERNEL_SRCS := \
     kernel/core/log.cpp \
@@ -87,6 +88,7 @@ HOST_KERNEL_SRCS := \
     kernel/drivers/virtio/VirtioMmioTransport.cpp \
     kernel/drivers/virtio/VirtioMmioBus.cpp \
     kernel/drivers/virtio/virtio_blk.cpp \
+    kernel/drivers/virtio/virtio_input.cpp \
     kernel/drivers/firmware/fw_cfg.cpp \
     kernel/drivers/video/framebuffer.cpp \
     kernel/drivers/video/ramfb.cpp \
@@ -97,6 +99,7 @@ HOST_KERNEL_SRCS := \
     kernel/fs/rootfs/rootfs.cpp \
     kernel/fs/devfs/devfs.cpp \
     kernel/fs/tmpfs/tmpfs.cpp \
+    kernel/input/InputQueue.cpp \
     kernel/ipc/Pipe.cpp \
     kernel/loader/elf64.cpp \
     kernel/loader/elf_loader.cpp \
@@ -191,7 +194,8 @@ HAS_MUSL_CC   := $(wildcard $(MUSL_CC))
 MUSL_SYSROOT  := /opt/aarch64-musl
 MUSL_USER_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/hello_musl)
 DYN_USER_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/hello_dyn)
-MUSL_LDSO_LIB := $(wildcard $(MUSL_SYSROOT)/lib/libc.so)LINUX_VER := 6.6.63
+MUSL_LDSO_LIB := $(wildcard $(MUSL_SYSROOT)/lib/libc.so)
+LINUX_VER := 6.6.63
 
 setup-musl:
 	@curl -fL https://musl.libc.org/releases/musl-1.2.5.tar.gz | tar -xz -C /tmp
@@ -330,7 +334,9 @@ QEMUFLAGS := -M virt \
              -initrd $(INITRD) \
 			 -global virtio-mmio.force-legacy=false \
 			 -drive file=disk.img,format=raw,if=none,id=hd0 \
-			 -device virtio-blk-device,drive=hd0
+			 -device virtio-blk-device,drive=hd0 \
+			 -device virtio-keyboard-device \
+			 -device virtio-tablet-device
 GDB       ?= gdb-multiarch
 
 DISK_IMG ?= disk.img

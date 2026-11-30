@@ -3,6 +3,7 @@
 
 #include "drivers/virtio/SplitVirtqueue.hpp"
 
+#include "hal/cpu.hpp"
 #include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
@@ -118,6 +119,8 @@ bool SplitVirtqueue::init(uint16_t queue_size) noexcept {
             (idx + 1U < queue_size) ? static_cast<uint16_t>(idx + 1U) : VRING_INVALID_DESC;
     }
 
+    HAL::get_cpu().flush_dcache_range(reinterpret_cast<uintptr_t>(base_kva),
+                                      num_pages * Arch::AArch64::PAGE_SIZE);
     virtio_wmb();
     return true;
 }
@@ -281,6 +284,8 @@ bool SplitVirtqueue::submit_chain(const VirtqBuffer* buffers, size_t count,
     // Ensure descriptor table and avail->ring entries are visible before advancing avail->idx
     virtio_wmb();
     hdr->idx = static_cast<uint16_t>(hdr->idx + 1U);
+    HAL::get_cpu().flush_dcache_range(Kernel::MM::phys_to_virt(m_base_paddr),
+                                      m_num_pages * Arch::AArch64::PAGE_SIZE);
     virtio_mb();
 
     if (out_head != nullptr) {
@@ -293,6 +298,8 @@ bool SplitVirtqueue::has_used() const noexcept {
     if (!m_initialized) {
         return false;
     }
+    HAL::get_cpu().flush_dcache_range(Kernel::MM::phys_to_virt(m_used_paddr),
+                                      sizeof(VringUsedHeader));
     virtio_rmb();
     const VringUsedHeader* const hdr = used_header();
     return hdr != nullptr && m_last_used_idx != hdr->idx;
@@ -304,8 +311,11 @@ bool SplitVirtqueue::pop_used(uint16_t& out_head_idx, uint32_t& out_written_len,
         return false;
     }
 
+    const size_t used_region_bytes =
+        sizeof(VringUsedHeader) + (static_cast<size_t>(m_queue_size) * sizeof(VringUsedElem));
+    HAL::get_cpu().flush_dcache_range(Kernel::MM::phys_to_virt(m_used_paddr), used_region_bytes);
     const VringUsedHeader* const hdr = used_header();
-    if (m_last_used_idx == hdr->idx) {
+    if (hdr == nullptr || m_last_used_idx == hdr->idx) {
         return false;
     }
 

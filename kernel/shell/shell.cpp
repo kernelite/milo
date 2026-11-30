@@ -320,6 +320,7 @@ void print_help() noexcept {
         "  test demand_paging - Run EL0 1 GiB demand-zero capacity verification suite\r\n"
         "  test lazy_mm       - Run full lazy memory acceptance & zero-leak suite\r\n"
         "  test virtio        - Test VirtIO-MMIO bus slot discovery & device binding\r\n"
+        "  test input         - Test VirtIO HID input devices & evdev event queue\r\n"
         "  test blk           - Test Virtio-MMIO block device async I/O & IRQ wakeup\r\n"
         "  test all           - Run entire verification test suite\r\n"
         "  bash               - Run interactive GNU bash shell\r\n"
@@ -428,6 +429,8 @@ void dispatch_command(const char* buf) noexcept {
         print_raw("\033[2J\033[H");
     } else if (streq(buf, "test virtio")) {
         cmd_test_virtio();
+    } else if (streq(buf, "test input")) {
+        cmd_test_input(true);
     } else if (streq(buf, "test blk")) {
         cmd_test_blk();
     } else if (streq(buf, "test stack_abi")) {
@@ -468,6 +471,7 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_stack_and_abi();
         run_lazy_memory_acceptance_suite();
         cmd_test_virtio();
+        cmd_test_input(false);
         // Quiesce timer PPI and return to deterministic masked boot context before block IRQ test
         HAL::QemuVirt::GicV2::disable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
         HAL::get_cpu().disable_interrupts();

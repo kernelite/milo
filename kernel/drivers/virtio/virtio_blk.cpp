@@ -3,6 +3,7 @@
 
 #include "drivers/virtio/virtio_blk.hpp"
 
+#include "hal/cpu.hpp"
 #include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
@@ -236,6 +237,8 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
         std::memcpy(data_kva, buf, byte_len);
     }
 
+    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
+
     VirtqBuffer buffers[3]{};
     size_t desc_count = 0U;
 
@@ -298,10 +301,14 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
             req.wait_queue.sleep();
         } else {
 #if defined(__aarch64__) && !defined(HOST_TEST)
-            // Early boot before scheduler starts: briefly unmask IRQs and wait for SPI.
+            // Early boot / shell context without a scheduled process: briefly unmask IRQs
+            // so GICv2 delivers the VirtIO SPI through the exception vector without hanging
+            // in WFI if the edge/level interrupt already fired during notify_queue().
             asm volatile("msr daifclr, #2\n\t"
-                         "wfi\n\t"
-                         "msr daifset, #2"
+                         "isb\n\t"
+                         "nop\n\t"
+                         "msr daifset, #2\n\t"
+                         "isb"
                          :
                          :
                          : "memory");
@@ -312,6 +319,8 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
             }
         }
     }
+
+    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
 
     const uint8_t final_status = *status_ptr;
     if (type == VIRTIO_BLK_T_IN && final_status == VIRTIO_BLK_S_OK && byte_len > 0U) {

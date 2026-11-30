@@ -58,7 +58,7 @@ void VirtioMmioSlot::reset_slot() noexcept {
     m_base_paddr = 0U;
     m_region_size = DEFAULT_VIRTIO_MMIO_STRIDE;
     m_spi_irq = 0U;
-    m_irq_trigger = IRQ::IrqTriggerMode::EdgeRising;
+    m_irq_trigger = IRQ::IrqTriggerMode::LevelHigh;
     m_present = false;
 }
 
@@ -179,14 +179,12 @@ size_t VirtioMmioBus::discover(uintptr_t dtb_paddr) noexcept {
     if (mmio_list.count > 0U) {
         for (size_t idx = 0U; idx < mmio_list.count; ++idx) {
             const Boot::VirtioMmioDevice& dev = mmio_list.devices[idx];
-            const auto trigger = ((dev.irq_trigger & 0x3U) != 0U) ? IRQ::IrqTriggerMode::EdgeRising
-                                                                  : IRQ::IrqTriggerMode::LevelHigh;
             const VirtioMmioSlotConfig cfg{
                 .slot_index = m_slot_count,
                 .base_paddr = dev.base_paddr,
                 .region_size = (dev.size > 0U) ? dev.size : DEFAULT_VIRTIO_MMIO_STRIDE,
                 .spi_irq = dev.has_irq ? dev.irq_intid : 0U,
-                .irq_trigger = trigger,
+                .irq_trigger = IRQ::IrqTriggerMode::LevelHigh,
             };
             (void)register_slot(cfg);
         }
@@ -201,7 +199,7 @@ size_t VirtioMmioBus::discover(uintptr_t dtb_paddr) noexcept {
                 .base_paddr = mmio_base,
                 .region_size = HAL::QemuVirt::VIRTIO_MMIO_STRIDE,
                 .spi_irq = spi_irq,
-                .irq_trigger = IRQ::IrqTriggerMode::EdgeRising,
+                .irq_trigger = IRQ::IrqTriggerMode::LevelHigh,
             };
             (void)register_slot(cfg);
         }
