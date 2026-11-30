@@ -49,6 +49,12 @@ struct VirtioMmioList {
     size_t count{0U};
 };
 
+struct FwCfgDevice {
+    uintptr_t base_paddr{0U};
+    size_t size{0U};
+    bool valid{false};
+};
+
 bool validate_header(uintptr_t dtb_paddr, size_t* out_totalsize = nullptr) noexcept;
 bool find_memory_regions(uintptr_t dtb_paddr, MemoryMap& out_map) noexcept;
 MemoryMap find_memory_regions(uintptr_t dtb_paddr) noexcept;
@@ -56,5 +62,7 @@ ReserveMap find_memory_reservations(uintptr_t dtb_paddr) noexcept;
 InitrdLocation find_initrd(uintptr_t dtb_paddr) noexcept;
 bool find_virtio_mmio_devices(uintptr_t dtb_paddr, VirtioMmioList& out_list) noexcept;
 VirtioMmioList find_virtio_mmio_devices(uintptr_t dtb_paddr) noexcept;
+bool find_fw_cfg_device(uintptr_t dtb_paddr, FwCfgDevice& out_dev) noexcept;
+FwCfgDevice find_fw_cfg_device(uintptr_t dtb_paddr) noexcept;
 
 } // namespace Kernel::Boot

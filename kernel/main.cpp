@@ -13,6 +13,7 @@
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "hal/platform.hpp"
+#include "hal/targets/qemu_virt/fw_cfg.hpp"
 #include "hal/targets/qemu_virt/gicv2.hpp"
 #include "hal/targets/qemu_virt/timer.hpp"
 #include "mm/heap.hpp"
@@ -52,6 +53,34 @@ void print_hex64(uint64_t val) noexcept {
         val >>= 4U;
     }
     print_str(buf);
+}
+
+Kernel::Drivers::Firmware::FwCfgDevice g_fw_cfg{};
+
+void init_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
+    const Kernel::Boot::FwCfgDevice fdt_cfg = Kernel::Boot::find_fw_cfg_device(dtb_paddr);
+    const uintptr_t base_paddr =
+        fdt_cfg.valid ? fdt_cfg.base_paddr : HAL::QemuVirt::FW_CFG_MMIO_BASE;
+    const size_t region_size = fdt_cfg.valid ? fdt_cfg.size : HAL::QemuVirt::FW_CFG_MMIO_SIZE;
+
+    if (!g_fw_cfg.init(base_paddr, region_size)) {
+        print_str("[FW_CFG] Not detected.\r\n");
+        return;
+    }
+
+    print_str("[FW_CFG] MMIO ");
+    print_hex64(g_fw_cfg.base_paddr());
+    print_str(" ID=");
+    print_hex64(g_fw_cfg.id_features());
+    if (g_fw_cfg.has_dma()) {
+        print_str(" DMA=enabled");
+    }
+
+    Kernel::Drivers::Firmware::FwCfgFileEntry ramfb_entry{};
+    if (g_fw_cfg.find_file("etc/ramfb", ramfb_entry) == Kernel::Drivers::Firmware::FwCfgError::Ok) {
+        print_str(" etc/ramfb=found");
+    }
+    print_str("\r\n");
 }
 
 Kernel::Drivers::Virtio::VirtioMmioTransport
@@ -214,6 +243,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     print_str("[KERNEL] GICv2 & 100Hz Preemptive Scheduler initialized.\r\n");
     init_virtio_mmio_devices(dtb_paddr);
     print_str("[KERNEL] Virtio-MMIO driver attached.");
+    init_fw_cfg_device(dtb_paddr);
     HAL::Platform::init_block_devices(dtb_paddr);
     if (auto* const blk = HAL::Platform::primary_block_device(); blk != nullptr) {
         if (Kernel::FS::ext2_mount(blk, "/mnt/disk", nullptr) == Kernel::FS::kOk) {

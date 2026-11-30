@@ -171,13 +171,6 @@ void GicV2::init(uintptr_t gicd_phys_base, uintptr_t gicc_phys_base) noexcept {
         *itargetsr = 0x01010101U;
     }
 
-    // Default all SPI trigger configurations to Level-High (0b00)
-    for (uint32_t irq = MIN_SPI_IRQ; irq < max_lines; irq += 16U) {
-        const uintptr_t reg_off = static_cast<uintptr_t>(irq / 16U) * 4U;
-        auto* const icfgr = reinterpret_cast<volatile uint32_t*>(gicd + GICD_ICFGR_OFF + reg_off);
-        *icfgr = 0U;
-    }
-
     for (auto& slot : g_irq_handlers) {
         slot = IrqSlot{};
     }

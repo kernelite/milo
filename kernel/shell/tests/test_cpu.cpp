@@ -42,12 +42,14 @@ void cmd_test_cpu() noexcept {
                 "GICv2 initialized with Timer PPI 30 enabled");
 
     // Verify synthetic SPI registration, software dispatch, and clean unregistration on an unused
-    // SPI
-    constexpr uint32_t PROBE_SPI_IRQ = HAL::QemuVirt::VIRTIO_FIRST_SPI_IRQ + 31U;
+    // SPI outside QEMU virt's Virtio-MMIO range (INTIDs 48..79)
+    constexpr uint32_t PROBE_SPI_IRQ = 96U;
     uint32_t dispatched_irq = 0U;
-    const bool reg_ok = HAL::QemuVirt::GicV2::register_spi_handler(
-        PROBE_SPI_IRQ, &dummy_spi_probe_handler, &dispatched_irq,
-        Kernel::Drivers::IRQ::IrqTriggerMode::LevelHigh);
+    const bool initially_free = !HAL::QemuVirt::GicV2::has_handler(PROBE_SPI_IRQ);
+    const bool reg_ok =
+        initially_free && HAL::QemuVirt::GicV2::register_spi_handler(
+                              PROBE_SPI_IRQ, &dummy_spi_probe_handler, &dispatched_irq,
+                              Kernel::Drivers::IRQ::IrqTriggerMode::LevelHigh);
     const bool disp_ok = reg_ok && HAL::QemuVirt::GicV2::dispatch_irq(PROBE_SPI_IRQ) &&
                          (dispatched_irq == PROBE_SPI_IRQ);
     const bool unreg_ok = HAL::QemuVirt::GicV2::unregister_spi_handler(PROBE_SPI_IRQ) &&

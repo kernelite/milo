@@ -805,4 +805,144 @@ VirtioMmioList find_virtio_mmio_devices(uintptr_t dtb_paddr) noexcept {
     return list;
 }
 
+bool find_fw_cfg_device(uintptr_t dtb_paddr, FwCfgDevice& out_dev) noexcept {
+    out_dev = FwCfgDevice{};
+
+    FdtHeader hdr{};
+    if (!parse_header(dtb_paddr, hdr, false)) {
+        return false;
+    }
+
+    const auto* const base = reinterpret_cast<const uint8_t*>(dtb_paddr);
+    const auto* const struct_base = base + hdr.off_dt_struct;
+    const auto* const strings_base = base + hdr.off_dt_strings;
+    const uint32_t struct_size = hdr.size_dt_struct;
+    const uint32_t strings_size = hdr.size_dt_strings;
+
+    constexpr size_t MAX_DTB_DEPTH = 16U;
+    struct NodeFrame {
+        const uint8_t* reg_data{nullptr};
+        uint32_t addr_cells{2U};
+        uint32_t size_cells{2U};
+        uint32_t reg_len{0U};
+        bool is_fw_cfg{false};
+        bool is_disabled{false};
+    };
+
+    NodeFrame stack[MAX_DTB_DEPTH]{};
+    uint32_t depth = 0U;
+
+    uint32_t offset = 0U;
+    while (offset + 4U <= struct_size) {
+        const uint32_t token = read_be32(struct_base + offset);
+        offset += 4U;
+
+        if (token == FDT_NOP) {
+            continue;
+        }
+        if (token == FDT_END) {
+            break;
+        }
+        if (token == FDT_BEGIN_NODE) {
+            uint32_t name_end = offset;
+            while (name_end < struct_size && struct_base[name_end] != 0U) {
+                ++name_end;
+            }
+            if (name_end >= struct_size) {
+                break;
+            }
+            const size_t padded_len = align_up_4(static_cast<size_t>(name_end - offset) + 1U);
+            if (padded_len > struct_size - offset) {
+                break;
+            }
+            offset += static_cast<uint32_t>(padded_len);
+
+            if (depth < MAX_DTB_DEPTH) {
+                const uint32_t parent_ac = (depth > 0U) ? stack[depth - 1U].addr_cells : 2U;
+                const uint32_t parent_sc = (depth > 0U) ? stack[depth - 1U].size_cells : 2U;
+                stack[depth] = NodeFrame{
+                    .addr_cells = parent_ac,
+                    .size_cells = parent_sc,
+                };
+            }
+            ++depth;
+            continue;
+        }
+        if (token == FDT_END_NODE) {
+            if (depth > 0U) {
+                --depth;
+                if (depth < MAX_DTB_DEPTH) {
+                    const NodeFrame& frame = stack[depth];
+                    if (frame.is_fw_cfg && !frame.is_disabled && frame.reg_data != nullptr) {
+                        const uint32_t parent_ac = (depth > 0U) ? stack[depth - 1U].addr_cells : 2U;
+                        const uint32_t parent_sc = (depth > 0U) ? stack[depth - 1U].size_cells : 2U;
+
+                        uintptr_t dev_base = 0U;
+                        size_t dev_size = 0U;
+                        if (decode_first_reg_tuple(frame.reg_data, frame.reg_len, parent_ac,
+                                                   parent_sc, dev_base, dev_size)) {
+                            out_dev.base_paddr = dev_base;
+                            out_dev.size = dev_size;
+                            out_dev.valid = true;
+                            return true;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if (token == FDT_PROP) {
+            if (offset + 8U > struct_size) {
+                break;
+            }
+            const uint32_t prop_len = read_be32(struct_base + offset);
+            const uint32_t nameoff = read_be32(struct_base + offset + 4U);
+            offset += 8U;
+
+            const size_t padded_len = align_up_4(prop_len);
+            if (padded_len > struct_size - offset) {
+                break;
+            }
+            const auto* const prop_data = struct_base + offset;
+            offset += static_cast<uint32_t>(padded_len);
+
+            if (depth == 0U || depth > MAX_DTB_DEPTH) {
+                continue;
+            }
+
+            const char* const prop_name = lookup_string(strings_base, strings_size, nameoff);
+            if (prop_name == nullptr) {
+                continue;
+            }
+
+            NodeFrame& frame = stack[depth - 1U];
+            if (str_eq(prop_name, "#address-cells") && prop_len == 4U) {
+                frame.addr_cells = read_be32(prop_data);
+            } else if (str_eq(prop_name, "#size-cells") && prop_len == 4U) {
+                frame.size_cells = read_be32(prop_data);
+            } else if (str_eq(prop_name, "compatible")) {
+                if (prop_strlist_contains(prop_data, prop_len, "qemu,fw-cfg-mmio")) {
+                    frame.is_fw_cfg = true;
+                }
+            } else if (str_eq(prop_name, "status")) {
+                frame.is_disabled = prop_str_eq(prop_data, prop_len, "disabled") ||
+                                    prop_str_eq(prop_data, prop_len, "fail");
+            } else if (str_eq(prop_name, "reg")) {
+                frame.reg_data = prop_data;
+                frame.reg_len = prop_len;
+            }
+            continue;
+        }
+        break;
+    }
+
+    return false;
+}
+
+FwCfgDevice find_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
+    FwCfgDevice dev{};
+    (void)find_fw_cfg_device(dtb_paddr, dev);
+    return dev;
+}
+
 } // namespace Kernel::Boot
