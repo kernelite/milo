@@ -60,7 +60,7 @@ bool map_mmio_region(uintptr_t base_paddr, size_t region_size) noexcept {
 } // namespace
 
 uint32_t VirtioMmioTransport::read_reg(size_t offset) const noexcept {
-    auto* const reg = reinterpret_cast<volatile uint32_t*>(m_virt_base + offset);
+    const auto* const reg = reinterpret_cast<const volatile uint32_t*>(m_virt_base + offset);
     return *reg;
 }
 
@@ -102,6 +102,16 @@ bool VirtioMmioTransport::probe(uintptr_t base_paddr, size_t region_size) noexce
 
     m_device_id = dev_id;
     m_vendor_id = read_reg(REG_VENDOR_ID);
+
+    write_reg(REG_DEVICE_FEATURES_SEL, 0U);
+    virtio_mb();
+    const uint32_t features_low = read_reg(REG_DEVICE_FEATURES);
+
+    write_reg(REG_DEVICE_FEATURES_SEL, 1U);
+    virtio_mb();
+    const uint32_t features_high = read_reg(REG_DEVICE_FEATURES);
+    m_device_features = (static_cast<uint64_t>(features_high) << 32U) | features_low;
+
     m_valid = true;
     return true;
 }
@@ -282,7 +292,8 @@ uint8_t VirtioMmioTransport::read_config8(size_t offset) const noexcept {
     if (!m_valid || REG_CONFIG_SPACE + offset >= m_region_size) {
         return 0U;
     }
-    auto* const reg = reinterpret_cast<volatile uint8_t*>(m_virt_base + REG_CONFIG_SPACE + offset);
+    const auto* const reg =
+        reinterpret_cast<const volatile uint8_t*>(m_virt_base + REG_CONFIG_SPACE + offset);
     return *reg;
 }
 

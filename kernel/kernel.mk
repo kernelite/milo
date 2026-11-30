@@ -14,6 +14,7 @@ SRCS_CXX += kernel/main.cpp \
             arch/$(ARCH)/cpu.cpp \
             kernel/shell/shell.cpp \
             kernel/shell/tests/test_common.cpp \
+            kernel/shell/tests/test_virtio.cpp \
             kernel/shell/tests/test_blk.cpp \
             kernel/shell/tests/test_vmm.cpp \
             kernel/shell/tests/test_vma_mmap.cpp \
@@ -75,7 +76,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/drivers/uart/pl011.cpp \
             kernel/drivers/virtio/SplitVirtqueue.cpp \
             kernel/drivers/virtio/VirtioMmioTransport.cpp \
-            kernel/drivers/virtio/virtio_blk.cpp \
+            kernel/drivers/virtio/VirtioMmioBus.cpp \
             kernel/drivers/virtio/virtio_blk.cpp \
             kernel/drivers/firmware/fw_cfg.cpp \
             kernel/drivers/video/framebuffer.cpp \

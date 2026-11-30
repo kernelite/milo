@@ -73,9 +73,10 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/tmpfs_test.cpp \
     tests/host/stack_builder_test.cpp \
     tests/host/fdt_test.cpp \
-	tests/host/fw_cfg_test.cpp \
-	tests/host/ramfb_test.cpp \
-    tests/host/virtio_ring_test.cpp
+    tests/host/fw_cfg_test.cpp \
+    tests/host/ramfb_test.cpp \
+    tests/host/virtio_ring_test.cpp \
+    tests/host/virtio_bus_test.cpp
 
 HOST_KERNEL_SRCS := \
     kernel/core/log.cpp \
@@ -84,10 +85,11 @@ HOST_KERNEL_SRCS := \
     kernel/drivers/uart/pl011.cpp \
     kernel/drivers/virtio/SplitVirtqueue.cpp \
     kernel/drivers/virtio/VirtioMmioTransport.cpp \
+    kernel/drivers/virtio/VirtioMmioBus.cpp \
     kernel/drivers/virtio/virtio_blk.cpp \
-	kernel/drivers/firmware/fw_cfg.cpp \
-	kernel/drivers/video/framebuffer.cpp \
-	kernel/drivers/video/ramfb.cpp \
+    kernel/drivers/firmware/fw_cfg.cpp \
+    kernel/drivers/video/framebuffer.cpp \
+    kernel/drivers/video/ramfb.cpp \
     kernel/fs/cpio.cpp \
     kernel/fs/PageCache.cpp \
     kernel/fs/ext2/ext2.cpp \

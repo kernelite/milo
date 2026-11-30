@@ -18,6 +18,8 @@ constexpr uint32_t VIRTIO_DEV_ID_NET = 1U;
 constexpr uint32_t VIRTIO_DEV_ID_BLK = 2U;
 constexpr uint32_t VIRTIO_DEV_ID_CONSOLE = 3U;
 constexpr uint32_t VIRTIO_DEV_ID_RNG = 4U;
+constexpr uint32_t VIRTIO_DEV_ID_GPU = 16U;
+constexpr uint32_t VIRTIO_DEV_ID_INPUT = 18U;
 
 constexpr uint32_t VIRTIO_STATUS_RESET = 0x00U;
 constexpr uint32_t VIRTIO_STATUS_ACKNOWLEDGE = 0x01U;
@@ -64,6 +66,7 @@ class VirtioMmioTransport final {
     [[nodiscard]] bool is_valid() const noexcept { return m_valid; }
     [[nodiscard]] uintptr_t base_paddr() const noexcept { return m_base_paddr; }
     [[nodiscard]] uintptr_t virt_base() const noexcept { return m_virt_base; }
+    [[nodiscard]] size_t region_size() const noexcept { return m_region_size; }
     [[nodiscard]] uint32_t device_id() const noexcept { return m_device_id; }
     [[nodiscard]] uint32_t vendor_id() const noexcept { return m_vendor_id; }
     [[nodiscard]] uint64_t device_features() const noexcept { return m_device_features; }

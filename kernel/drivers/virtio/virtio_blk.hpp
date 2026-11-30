@@ -6,6 +6,7 @@
 #include "drivers/block/block_device.hpp"
 #include "drivers/irq/gicv2.hpp"
 #include "drivers/virtio/SplitVirtqueue.hpp"
+#include "drivers/virtio/VirtioMmioBus.hpp"
 #include "drivers/virtio/VirtioMmioTransport.hpp"
 #include "process/wait_queue.hpp"
 
@@ -57,6 +58,13 @@ class VirtioBlkDevice final : public Block::BlockDevice {
     VirtioBlkDevice(VirtioBlkDevice&&) = delete;
     VirtioBlkDevice& operator=(VirtioBlkDevice&&) = delete;
 
+    // Binds this driver instance to a discovered bus slot (`VIRTIO_DEV_ID_BLK`).
+    [[nodiscard]] bool bind(VirtioMmioSlot& slot, uint16_t preferred_queue_size = 128U) noexcept;
+
+    // Convenience helper for binding via `VirtioMmioBus::bind_device`.
+    [[nodiscard]] static bool bind_from_bus(VirtioMmioSlot& slot, void* context) noexcept;
+
+    // Standalone initialization from raw MMIO physical address (used by direct unit tests).
     [[nodiscard]] bool init(uintptr_t base_paddr, uint32_t spi_irq = 0U,
                             size_t region_size = 0x200U, uint16_t preferred_queue_size = 128U,
                             IRQ::IrqTriggerMode trigger = IRQ::IrqTriggerMode::EdgeRising) noexcept;
@@ -76,8 +84,11 @@ class VirtioBlkDevice final : public Block::BlockDevice {
     static void irq_trampoline(uint32_t irq, void* context) noexcept;
 
     [[nodiscard]] bool is_initialized() const noexcept { return m_initialized; }
-    [[nodiscard]] uint32_t spi_irq() const noexcept { return m_spi_irq; }
-    [[nodiscard]] VirtioMmioTransport& transport() noexcept { return m_transport; }
+    [[nodiscard]] uint32_t spi_irq() const noexcept {
+        return (m_slot != nullptr) ? m_slot->spi_irq() : 0U;
+    }
+    [[nodiscard]] VirtioMmioSlot* bound_slot() noexcept { return m_slot; }
+    [[nodiscard]] VirtioMmioTransport& transport() noexcept { return m_slot->transport(); }
     [[nodiscard]] SplitVirtqueue& queue() noexcept { return m_queue; }
     [[nodiscard]] uint64_t irq_completions() const noexcept override {
         return m_irq_completions.load(std::memory_order_relaxed);
@@ -111,12 +122,11 @@ class VirtioBlkDevice final : public Block::BlockDevice {
                                    size_t sector_count) noexcept;
     [[nodiscard]] static int translate_status(uint8_t status) noexcept;
 
-    VirtioMmioTransport m_transport;
+    VirtioMmioSlot m_owned_slot;
+    VirtioMmioSlot* m_slot{&m_owned_slot};
     SplitVirtqueue m_queue;
     uintptr_t m_dma_paddr{0U};
     uint64_t m_capacity_sectors{0ULL};
-    uint32_t m_spi_irq{0U};
-    bool m_irq_registered{false};
     bool m_initialized{false};
     bool m_dma_busy{false};
     Process::WaitQueue m_dma_waiters;

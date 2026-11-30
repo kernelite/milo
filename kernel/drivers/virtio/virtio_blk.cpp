@@ -3,7 +3,6 @@
 
 #include "drivers/virtio/virtio_blk.hpp"
 
-#include "drivers/irq/gicv2.hpp"
 #include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
@@ -28,30 +27,76 @@
 
 namespace Kernel::Drivers::Virtio {
 
-namespace {
-
-uint16_t select_queue_size(uint32_t device_max, uint16_t preferred) noexcept {
-    if (device_max == 0U || preferred == 0U) {
-        return 0U;
-    }
-    uint32_t capped = device_max;
-    if (capped > VIRTQ_MAX_SIZE) {
-        capped = VIRTQ_MAX_SIZE;
-    }
-    if (capped > preferred) {
-        capped = preferred;
-    }
-    uint16_t size = 1U;
-    while ((static_cast<uint32_t>(size) << 1U) <= capped) {
-        size = static_cast<uint16_t>(size << 1U);
-    }
-    return size;
-}
-
-} // namespace
-
 VirtioBlkDevice::~VirtioBlkDevice() noexcept {
     shutdown();
+}
+
+bool VirtioBlkDevice::bind_from_bus(VirtioMmioSlot& slot, void* context) noexcept {
+    auto* const self = static_cast<VirtioBlkDevice*>(context);
+    if (self == nullptr) {
+        return false;
+    }
+    return self->bind(slot);
+}
+
+bool VirtioBlkDevice::bind(VirtioMmioSlot& slot, uint16_t preferred_queue_size) noexcept {
+    if (m_initialized) {
+        shutdown();
+    }
+
+    if (!slot.is_present() || slot.device_id() != VIRTIO_DEV_ID_BLK) {
+        return false;
+    }
+
+    if (!slot.begin_binding(VIRTIO_F_VERSION_1)) {
+        return false;
+    }
+
+    if (!slot.configure_queue(0U, m_queue, preferred_queue_size)) {
+        slot.fail_binding();
+        return false;
+    }
+
+    m_dma_paddr = Kernel::MM::alloc_frame();
+    if (m_dma_paddr == 0U) {
+        m_queue.destroy();
+        slot.fail_binding();
+        return false;
+    }
+    std::memset(reinterpret_cast<void*>(Kernel::MM::phys_to_virt(m_dma_paddr)), 0,
+                Arch::AArch64::PAGE_SIZE);
+
+    // Read 64-bit sector capacity from Virtio-MMIO device config space (0x100)
+    const uint32_t cap_lo = slot.transport().read_config32(0U);
+    const uint32_t cap_hi = slot.transport().read_config32(4U);
+    m_capacity_sectors = (static_cast<uint64_t>(cap_hi) << 32U) | static_cast<uint64_t>(cap_lo);
+    if (m_capacity_sectors == 0ULL) {
+        Kernel::MM::free_frame(m_dma_paddr);
+        m_dma_paddr = 0U;
+        m_queue.destroy();
+        slot.fail_binding();
+        return false;
+    }
+
+    for (size_t i = 0U; i < VIRTQ_MAX_SIZE; ++i) {
+        m_in_flight[i] = nullptr;
+    }
+
+    if (slot.spi_irq() >= IRQ::MIN_SPI_IRQ) {
+        if (!slot.register_irq(&VirtioBlkDevice::irq_trampoline, this)) {
+            Kernel::MM::free_frame(m_dma_paddr);
+            m_dma_paddr = 0U;
+            m_queue.destroy();
+            slot.fail_binding();
+            return false;
+        }
+    }
+
+    m_slot = &slot;
+    m_dma_busy = false;
+    slot.complete_binding();
+    m_initialized = true;
+    return true;
 }
 
 bool VirtioBlkDevice::init(uintptr_t base_paddr, uint32_t spi_irq, size_t region_size,
@@ -60,82 +105,26 @@ bool VirtioBlkDevice::init(uintptr_t base_paddr, uint32_t spi_irq, size_t region
         shutdown();
     }
 
-    if (!m_transport.init(base_paddr, region_size, VIRTIO_F_VERSION_1)) {
+    const VirtioMmioSlotConfig cfg{
+        .slot_index = 0U,
+        .base_paddr = base_paddr,
+        .region_size = region_size,
+        .spi_irq = spi_irq,
+        .irq_trigger = trigger,
+    };
+    if (!m_owned_slot.probe_slot(cfg)) {
         return false;
     }
-
-    if (m_transport.device_id() != VIRTIO_DEV_ID_BLK) {
-        m_transport.set_failed();
+    if (!bind(m_owned_slot, preferred_queue_size)) {
+        m_owned_slot.reset_slot();
         return false;
     }
-
-    const uint32_t dev_max_q = m_transport.max_queue_size(0U);
-    const uint16_t q_size = select_queue_size(dev_max_q, preferred_queue_size);
-    if (q_size == 0U || !m_queue.init(q_size)) {
-        m_transport.set_failed();
-        return false;
-    }
-
-    if (!m_transport.setup_queue(0U, m_queue)) {
-        m_queue.destroy();
-        m_transport.set_failed();
-        return false;
-    }
-
-    m_dma_paddr = Kernel::MM::alloc_frame();
-    if (m_dma_paddr == 0U) {
-        m_queue.destroy();
-        m_transport.set_failed();
-        return false;
-    }
-    std::memset(reinterpret_cast<void*>(Kernel::MM::phys_to_virt(m_dma_paddr)), 0,
-                Arch::AArch64::PAGE_SIZE);
-
-    // Read 64-bit sector capacity from Virtio-MMIO device config space (0x100)
-    const uint32_t cap_lo = m_transport.read_config32(0U);
-    const uint32_t cap_hi = m_transport.read_config32(4U);
-    m_capacity_sectors = (static_cast<uint64_t>(cap_hi) << 32U) | static_cast<uint64_t>(cap_lo);
-    if (m_capacity_sectors == 0ULL) {
-        Kernel::MM::free_frame(m_dma_paddr);
-        m_dma_paddr = 0U;
-        m_queue.destroy();
-        m_transport.set_failed();
-        return false;
-    }
-
-    for (size_t i = 0U; i < VIRTQ_MAX_SIZE; ++i) {
-        m_in_flight[i] = nullptr;
-    }
-
-    m_spi_irq = spi_irq;
-    if (m_spi_irq >= IRQ::MIN_SPI_IRQ) {
-        if (!IRQ::GicV2::register_spi_handler(m_spi_irq, &VirtioBlkDevice::irq_trampoline, this,
-                                              trigger)) {
-            Kernel::MM::free_frame(m_dma_paddr);
-            m_dma_paddr = 0U;
-            m_queue.destroy();
-            m_transport.set_failed();
-            return false;
-        }
-        IRQ::GicV2::enable_irq(m_spi_irq);
-        m_irq_registered = true;
-    }
-
-    m_dma_busy = false;
-    m_transport.set_driver_ok();
-    m_initialized = true;
     return true;
 }
 
 void VirtioBlkDevice::shutdown() noexcept {
-    if (m_irq_registered && m_spi_irq >= IRQ::MIN_SPI_IRQ) {
-        IRQ::GicV2::disable_irq(m_spi_irq);
-        IRQ::GicV2::unregister_spi_handler(m_spi_irq);
-        m_irq_registered = false;
-    }
-
-    if (m_transport.is_valid()) {
-        m_transport.reset();
+    if (m_slot != nullptr) {
+        m_slot->unbind();
     }
 
     if (m_queue.is_initialized()) {
@@ -151,8 +140,11 @@ void VirtioBlkDevice::shutdown() noexcept {
         m_in_flight[i] = nullptr;
     }
 
+    if (m_slot == &m_owned_slot) {
+        m_owned_slot.reset_slot();
+    }
+    m_slot = &m_owned_slot;
     m_capacity_sectors = 0ULL;
-    m_spi_irq = 0U;
     m_dma_busy = false;
     m_initialized = false;
 }
@@ -292,7 +284,7 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
     m_in_flight[head_idx] = &req;
 
     virtio_wmb();
-    m_transport.notify_queue(0U);
+    m_slot->transport().notify_queue(0U);
 
 #if defined(HOST_TEST)
     if (m_host_notify_cb != nullptr) {
@@ -315,7 +307,7 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
                          : "memory");
 #endif
             if (!req.completed.load(std::memory_order_acquire) &&
-                m_transport.read_interrupt_status() != 0U) {
+                m_slot->transport().read_interrupt_status() != 0U) {
                 handle_irq();
             }
         }
@@ -333,12 +325,15 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
 }
 
 void VirtioBlkDevice::handle_irq() noexcept {
-    const uint32_t isr = m_transport.read_interrupt_status();
+    if (m_slot == nullptr) {
+        return;
+    }
+    const uint32_t isr = m_slot->transport().read_interrupt_status();
     if (isr == 0U) {
         return;
     }
 
-    m_transport.ack_interrupt(isr);
+    m_slot->transport().ack_interrupt(isr);
 
     if ((isr & VIRTIO_MMIO_INT_VRING) == 0U) {
         return;
