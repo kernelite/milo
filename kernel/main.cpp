@@ -5,7 +5,9 @@
 #include "drivers/block/block_device.hpp"
 #include "drivers/video/ramfb.hpp"
 #include "drivers/virtio/VirtioMmioBus.hpp"
-#include "drivers/virtio/virtio_input.hpp"
+#include "drivers/virtio/VirtioMmioTransport.hpp"
+#include "drivers/virtio/virtio_blk.hpp"
+#include "drivers/virtio/virtio_net.hpp"
 #include "fs/devfs/devfs.hpp"
 #include "fs/ext2/ext2.hpp"
 #include "fs/rootfs/rootfs.hpp"
@@ -123,18 +125,30 @@ void init_virtio_mmio_bus(uintptr_t dtb_paddr) noexcept {
     }
 }
 
-void init_platform_input_devices(uintptr_t dtb_paddr) noexcept {
-    const size_t count = HAL::Platform::init_input_devices(dtb_paddr);
-    for (size_t idx = 0U; idx < count; ++idx) {
-        const auto* const dev = HAL::Platform::input_device(idx);
-        if (dev == nullptr || !dev->is_initialized()) {
+void init_network_subsystem(uintptr_t dtb_paddr) noexcept {
+    HAL::Platform::init_network_devices(dtb_paddr);
+    const size_t nic_count = HAL::Platform::network_device_count();
+    if (nic_count == 0U) {
+        print_str("[NET] No VirtIO network device attached.\r\n");
+        return;
+    }
+
+    for (size_t idx = 0U; idx < nic_count; ++idx) {
+        const auto* const nic = HAL::Platform::network_device(idx);
+        if (nic == nullptr) {
             continue;
         }
-        print_str("[INPUT] Bound ");
-        print_str(dev->device_name());
-        print_str(" IRQ=");
-        print_hex64(dev->spi_irq());
-        print_str("\r\n");
+        const auto mac = nic->mac_address();
+        print_str("[NET] virtio-net");
+        print_hex64(idx);
+        print_str(" MAC=");
+        for (size_t b = 0U; b < Kernel::Net::ETH_ALEN; ++b) {
+            if (b > 0U) {
+                print_str(":");
+            }
+            print_hex64(mac.bytes[b]);
+        }
+        print_str(nic->link_up() ? " link=UP\r\n" : " link=DOWN\r\n");
     }
 }
 
@@ -260,7 +274,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     print_str("[KERNEL] GICv2 & 100Hz Preemptive Scheduler initialized.\r\n");
     init_virtio_mmio_bus(dtb_paddr);
     print_str("[KERNEL] Virtio-MMIO bus enumerated.\r\n");
-    init_platform_input_devices(dtb_paddr);
+    init_network_subsystem(dtb_paddr);
     init_fw_cfg_device(dtb_paddr);
     HAL::Platform::init_block_devices(dtb_paddr);
     if (auto* const blk = HAL::Platform::primary_block_device(); blk != nullptr) {

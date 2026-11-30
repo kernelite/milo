@@ -77,7 +77,7 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/ramfb_test.cpp \
     tests/host/virtio_ring_test.cpp \
     tests/host/virtio_bus_test.cpp \
-    tests/host/virtio_input_test.cpp
+    tests/host/virtio_net_test.cpp
 
 HOST_KERNEL_SRCS := \
     kernel/core/log.cpp \
@@ -88,7 +88,7 @@ HOST_KERNEL_SRCS := \
     kernel/drivers/virtio/VirtioMmioTransport.cpp \
     kernel/drivers/virtio/VirtioMmioBus.cpp \
     kernel/drivers/virtio/virtio_blk.cpp \
-    kernel/drivers/virtio/virtio_input.cpp \
+    kernel/drivers/virtio/virtio_net.cpp \
     kernel/drivers/firmware/fw_cfg.cpp \
     kernel/drivers/video/framebuffer.cpp \
     kernel/drivers/video/ramfb.cpp \
@@ -99,7 +99,6 @@ HOST_KERNEL_SRCS := \
     kernel/fs/rootfs/rootfs.cpp \
     kernel/fs/devfs/devfs.cpp \
     kernel/fs/tmpfs/tmpfs.cpp \
-    kernel/input/InputQueue.cpp \
     kernel/ipc/Pipe.cpp \
     kernel/loader/elf64.cpp \
     kernel/loader/elf_loader.cpp \
@@ -335,8 +334,8 @@ QEMUFLAGS := -M virt \
 			 -global virtio-mmio.force-legacy=false \
 			 -drive file=disk.img,format=raw,if=none,id=hd0 \
 			 -device virtio-blk-device,drive=hd0 \
-			 -device virtio-keyboard-device \
-			 -device virtio-tablet-device
+			 -netdev user,id=net0 \
+			 -device virtio-net-device,netdev=net0
 GDB       ?= gdb-multiarch
 
 DISK_IMG ?= disk.img
