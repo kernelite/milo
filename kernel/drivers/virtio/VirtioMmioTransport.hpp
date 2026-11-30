@@ -62,6 +62,7 @@ class VirtioMmioTransport final {
     [[nodiscard]] uint8_t read_config8(size_t offset) const noexcept;
     [[nodiscard]] uint32_t read_config32(size_t offset) const noexcept;
     [[nodiscard]] uint64_t read_config64(size_t offset) const noexcept;
+    void write_config8(size_t offset, uint8_t value) const noexcept;
 
     [[nodiscard]] bool is_valid() const noexcept { return m_valid; }
     [[nodiscard]] uintptr_t base_paddr() const noexcept { return m_base_paddr; }

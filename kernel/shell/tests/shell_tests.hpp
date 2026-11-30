@@ -6,6 +6,7 @@
 namespace Kernel::Shell::Tests {
 
 void cmd_test_virtio() noexcept;
+void cmd_test_input(bool interactive = true) noexcept;
 void cmd_test_blk() noexcept;
 void cmd_test_vmm() noexcept;
 void cmd_test_vma_mmap() noexcept;

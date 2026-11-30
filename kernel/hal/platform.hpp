@@ -5,7 +5,9 @@
 #include "drivers/block/block_device.hpp"
 #include "drivers/uart/pl011.hpp"
 #include "drivers/video/framebuffer.hpp"
+#include "drivers/virtio/virtio_input.hpp"
 
+#include <cstddef>
 #include <cstdint>
 
 namespace HAL {
@@ -23,6 +25,11 @@ void init_block_devices(uintptr_t dtb_paddr = 0U) noexcept;
 
 // Returns the primary system BlockDevice, or nullptr if no block device is present.
 [[nodiscard]] Kernel::Drivers::Block::BlockDevice* primary_block_device() noexcept;
+
+// Discovers and binds VirtIO HID input devices (keyboard, mouse, tablet).
+size_t init_input_devices(uintptr_t dtb_paddr = 0U) noexcept;
+[[nodiscard]] size_t input_device_count() noexcept;
+[[nodiscard]] Kernel::Drivers::Virtio::VirtioInputDevice* input_device(size_t index) noexcept;
 
 // Returns the primary system Framebuffer (e.g. QEMU ramfb), or nullptr if unavailable.
 [[nodiscard]] Kernel::Drivers::Video::Framebuffer* primary_framebuffer() noexcept;

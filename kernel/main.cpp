@@ -4,8 +4,8 @@
 #include "boot/fdt.hpp"
 #include "drivers/block/block_device.hpp"
 #include "drivers/video/ramfb.hpp"
-#include "drivers/virtio/VirtioMmioTransport.hpp"
-#include "drivers/virtio/virtio_blk.hpp"
+#include "drivers/virtio/VirtioMmioBus.hpp"
+#include "drivers/virtio/virtio_input.hpp"
 #include "fs/devfs/devfs.hpp"
 #include "fs/ext2/ext2.hpp"
 #include "fs/rootfs/rootfs.hpp"
@@ -95,53 +95,46 @@ void init_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
     print_str("\r\n");
 }
 
-Kernel::Drivers::Virtio::VirtioMmioTransport
-    g_virtio_transports[Kernel::Boot::VirtioMmioList::MAX_DEVICES]{};
+void init_virtio_mmio_bus(uintptr_t dtb_paddr) noexcept {
+    auto& bus = Kernel::Drivers::Virtio::VirtioMmioBus::instance();
+    const size_t active_count = bus.discover(dtb_paddr);
 
-void default_virtio_spi_handler(uint32_t /*irq*/, void* context) noexcept {
-    auto* const transport = static_cast<Kernel::Drivers::Virtio::VirtioMmioTransport*>(context);
-    if (transport != nullptr && transport->is_valid()) {
-        const uint32_t isr = transport->read_interrupt_status();
-        if (isr != 0U) {
-            transport->ack_interrupt(isr);
-        }
-    }
-}
-
-void init_virtio_mmio_devices(uintptr_t dtb_paddr) noexcept {
-    const Kernel::Boot::VirtioMmioList mmio_list =
-        Kernel::Boot::find_virtio_mmio_devices(dtb_paddr);
-    size_t active_count = 0U;
-
-    for (size_t idx = 0U; idx < mmio_list.count; ++idx) {
-        const Kernel::Boot::VirtioMmioDevice& dev = mmio_list.devices[idx];
-        auto& transport = g_virtio_transports[idx];
-        if (!transport.init(dev.base_paddr, dev.size)) {
+    for (size_t idx = 0U; idx < bus.slot_count(); ++idx) {
+        const auto* const slot = bus.slot_at(idx);
+        if (slot == nullptr || !slot->is_present()) {
             continue;
         }
-
-        ++active_count;
         print_str("[VIRTIO] MMIO slot ");
-        print_hex64(dev.base_paddr);
+        print_hex64(slot->base_paddr());
         print_str(" DeviceID=");
-        print_hex64(transport.device_id());
-        print_str(" Status=DRIVER_OK");
-
-        if (dev.has_irq) {
-            const auto trigger = ((dev.irq_trigger & 0x3U) != 0U)
-                                     ? Kernel::Drivers::IRQ::IrqTriggerMode::EdgeRising
-                                     : Kernel::Drivers::IRQ::IrqTriggerMode::LevelHigh;
-            if (HAL::QemuVirt::GicV2::register_spi_handler(
-                    dev.irq_intid, default_virtio_spi_handler, &transport, trigger)) {
-                print_str(" IRQ=");
-                print_hex64(dev.irq_intid);
-            }
+        print_hex64(slot->device_id());
+        print_str(" (");
+        print_str(Kernel::Drivers::Virtio::virtio_device_id_name(slot->device_id()));
+        print_str(")");
+        if (slot->spi_irq() >= Kernel::Drivers::IRQ::MIN_SPI_IRQ) {
+            print_str(" IRQ=");
+            print_hex64(slot->spi_irq());
         }
         print_str("\r\n");
     }
 
     if (active_count == 0U) {
         print_str("[VIRTIO] No active Virtio-MMIO v1.0+ devices attached.\r\n");
+    }
+}
+
+void init_platform_input_devices(uintptr_t dtb_paddr) noexcept {
+    const size_t count = HAL::Platform::init_input_devices(dtb_paddr);
+    for (size_t idx = 0U; idx < count; ++idx) {
+        const auto* const dev = HAL::Platform::input_device(idx);
+        if (dev == nullptr || !dev->is_initialized()) {
+            continue;
+        }
+        print_str("[INPUT] Bound ");
+        print_str(dev->device_name());
+        print_str(" IRQ=");
+        print_hex64(dev->spi_irq());
+        print_str("\r\n");
     }
 }
 
@@ -265,8 +258,9 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     HAL::QemuVirt::GicV2::enable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
     Kernel::Scheduler::init();
     print_str("[KERNEL] GICv2 & 100Hz Preemptive Scheduler initialized.\r\n");
-    init_virtio_mmio_devices(dtb_paddr);
-    print_str("[KERNEL] Virtio-MMIO driver attached.\r\n");
+    init_virtio_mmio_bus(dtb_paddr);
+    print_str("[KERNEL] Virtio-MMIO bus enumerated.\r\n");
+    init_platform_input_devices(dtb_paddr);
     init_fw_cfg_device(dtb_paddr);
     HAL::Platform::init_block_devices(dtb_paddr);
     if (auto* const blk = HAL::Platform::primary_block_device(); blk != nullptr) {
