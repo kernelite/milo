@@ -1,0 +1,76 @@
+name: "[BUG] Defect / Regression Report"
+description: Report a reproducible bug, kernel panic, memory leak, or test regression
+title: "[BUG] "
+labels: ["bug", "triage"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Affected Subsystem / Scope
+      options:
+        - arch
+        - boot
+        - core
+        - ddk
+        - drivers
+        - fs
+        - hal
+        - ipc
+        - loader
+        - mm
+        - process
+        - runtime
+        - shell
+        - syscalls
+        - time
+        - uapi
+        - user
+        - tests
+        - build
+    validations:
+      required: true
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      options:
+        - Critical (Kernel Panic / Data Corruption / Privilege Escalation)
+        - High (Subsystem broken or PFA/Heap leak, no workaround)
+        - Medium (Partial failure or workaround exists)
+        - Low (Minor edge case or diagnostic/tooling issue)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: Clear summary of the defect and how it manifests.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Checkout commit / branch '...'
+        2. Run `make test-host` or `make run` (and shell command `test ...`)
+        3. Observe panic / assertion failure / ASan trace
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, Fault Registers (ESR_EL1 / FAR_EL1) & Environment
+      description: Paste QEMU console logs, exception dumps, ASan/UBSan traces, or compiler version.
+      render: shell

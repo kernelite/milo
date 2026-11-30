@@ -1,0 +1,84 @@
+name: "[EPIC] Multi-Stage Initiative"
+description: Track a multi-stage subsystem bring-up, architectural refactor, or roadmap
+title: "[EPIC] "
+labels: ["epic"]
+body:
+  - type: dropdown
+    id: commitizen_type
+    attributes:
+      label: Primary Commitizen Type
+      options:
+        - feat
+        - refactor
+        - build
+        - perf
+        - docs
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Primary Subsystem / Scope
+      options:
+        - drivers
+        - ddk
+        - hal
+        - arch
+        - boot
+        - mm
+        - process
+        - fs
+        - syscalls
+        - ipc
+        - loader
+        - shell
+        - uapi
+        - user
+        - tests
+        - build
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary & Objective
+      description: High-level goal, architectural motivation, and end-state deliverable.
+    validations:
+      required: true
+
+  - type: textarea
+    id: guidelines
+    attributes:
+      label: Architectural Guidelines & Invariants
+      description: Encapsulation rules, freestanding C++20 constraints, ABI checks, and DDK/HAL boundaries.
+      value: |
+        - Follow freestanding C++20 rules (`-std=c++20 -ffreestanding -fno-exceptions -fno-rtti`)
+        - Use `final` classes, `private` `m_*` members, and RAII guards (`IrqGuard`, `RefPtr`, move-only handles)
+        - Keep Linux UAPI structs in `kernel/uapi/` as standard-layout `extern "C"` types with `static_assert` checks
+    validations:
+      required: true
+
+  - type: textarea
+    id: subissues
+    attributes:
+      label: Phased Sub-Issues & Roadmap
+      description: Ordered stages and dependency chain.
+      value: |
+        - [ ] **Stage 1:** #
+        - [ ] **Stage 2:** # (depends on Stage 1)
+        - [ ] **Stage 3:** # (depends on Stage 2)
+    validations:
+      required: true
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: Epic Verification & Quality Gates
+      value: |
+        - [ ] `make all` builds cleanly under `aarch64-linux-gnu-g++` (`-std=c++20 -Werror`)
+        - [ ] `make quality` passes `format-check`, `lint-report` (`clang-tidy`), and `test-host`
+        - [ ] `make test-host` passes Snitch suite under ASan/UBSan with zero memory leaks
+    validations:
+      required: true
