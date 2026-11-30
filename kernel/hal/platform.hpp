@@ -5,10 +5,14 @@
 #include "drivers/block/block_device.hpp"
 #include "drivers/uart/pl011.hpp"
 #include "drivers/video/framebuffer.hpp"
-#include "drivers/virtio/virtio_input.hpp"
+#include "net/NetworkDevice.hpp"
 
 #include <cstddef>
 #include <cstdint>
+
+namespace Kernel::Drivers::Virtio {
+class VirtioNetDevice;
+} // namespace Kernel::Drivers::Virtio
 
 namespace HAL {
 void init_platform();
@@ -26,10 +30,17 @@ void init_block_devices(uintptr_t dtb_paddr = 0U) noexcept;
 // Returns the primary system BlockDevice, or nullptr if no block device is present.
 [[nodiscard]] Kernel::Drivers::Block::BlockDevice* primary_block_device() noexcept;
 
-// Discovers and binds VirtIO HID input devices (keyboard, mouse, tablet).
-size_t init_input_devices(uintptr_t dtb_paddr = 0U) noexcept;
-[[nodiscard]] size_t input_device_count() noexcept;
-[[nodiscard]] Kernel::Drivers::Virtio::VirtioInputDevice* input_device(size_t index) noexcept;
+// Discovers and initializes VirtIO Ethernet network devices (`VIRTIO_DEV_ID_NET`).
+void init_network_devices(uintptr_t dtb_paddr = 0U) noexcept;
+
+// Returns the primary system NetworkDevice, or nullptr if no NIC is bound.
+[[nodiscard]] Kernel::Net::NetworkDevice* primary_network_device() noexcept;
+
+// Returns the total number of bound VirtIO Ethernet network devices.
+[[nodiscard]] size_t network_device_count() noexcept;
+
+// Returns the `index`-th bound VirtIO network device, or nullptr if out of range.
+[[nodiscard]] Kernel::Drivers::Virtio::VirtioNetDevice* network_device(size_t index) noexcept;
 
 // Returns the primary system Framebuffer (e.g. QEMU ramfb), or nullptr if unavailable.
 [[nodiscard]] Kernel::Drivers::Video::Framebuffer* primary_framebuffer() noexcept;

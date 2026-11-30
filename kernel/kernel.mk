@@ -15,7 +15,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/shell/shell.cpp \
             kernel/shell/tests/test_common.cpp \
             kernel/shell/tests/test_virtio.cpp \
-            kernel/shell/tests/test_input.cpp \
+            kernel/shell/tests/test_net.cpp \
             kernel/shell/tests/test_blk.cpp \
             kernel/shell/tests/test_vmm.cpp \
             kernel/shell/tests/test_vma_mmap.cpp \
@@ -63,7 +63,6 @@ SRCS_CXX += kernel/main.cpp \
             kernel/fs/rootfs/rootfs.cpp \
             kernel/fs/devfs/devfs.cpp \
             kernel/fs/tmpfs/tmpfs.cpp \
-            kernel/input/InputQueue.cpp \
             kernel/ipc/Pipe.cpp \
             kernel/loader/elf64.cpp \
             kernel/loader/elf_loader.cpp \
@@ -80,10 +79,10 @@ SRCS_CXX += kernel/main.cpp \
             kernel/drivers/virtio/VirtioMmioTransport.cpp \
             kernel/drivers/virtio/VirtioMmioBus.cpp \
             kernel/drivers/virtio/virtio_blk.cpp \
-            kernel/drivers/virtio/virtio_input.cpp \
+            kernel/drivers/virtio/virtio_net.cpp \
             kernel/drivers/firmware/fw_cfg.cpp \
             kernel/drivers/video/framebuffer.cpp \
             kernel/drivers/video/ramfb.cpp \
             kernel/hal/targets/qemu_virt/platform_block.cpp \
-            kernel/hal/targets/qemu_virt/platform_input.cpp \
+            kernel/hal/targets/qemu_virt/platform_net.cpp \
             kernel/mm/heap.cpp
