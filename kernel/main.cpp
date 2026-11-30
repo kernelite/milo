@@ -244,7 +244,6 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     init_virtio_mmio_devices(dtb_paddr);
     print_str("[KERNEL] Virtio-MMIO driver attached.");
     init_fw_cfg_device(dtb_paddr);
-    print_str("[KERNEL] Virtio-MMIO driver attached.");
     HAL::Platform::init_block_devices(dtb_paddr);
     if (auto* const blk = HAL::Platform::primary_block_device(); blk != nullptr) {
         if (Kernel::FS::ext2_mount(blk, "/mnt/disk", nullptr) == Kernel::FS::kOk) {

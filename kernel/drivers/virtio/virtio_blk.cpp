@@ -55,7 +55,7 @@ VirtioBlkDevice::~VirtioBlkDevice() noexcept {
 }
 
 bool VirtioBlkDevice::init(uintptr_t base_paddr, uint32_t spi_irq, size_t region_size,
-                           uint16_t preferred_queue_size) noexcept {
+                           uint16_t preferred_queue_size, IRQ::IrqTriggerMode trigger) noexcept {
     if (m_initialized) {
         shutdown();
     }
@@ -110,7 +110,7 @@ bool VirtioBlkDevice::init(uintptr_t base_paddr, uint32_t spi_irq, size_t region
     m_spi_irq = spi_irq;
     if (m_spi_irq >= IRQ::MIN_SPI_IRQ) {
         if (!IRQ::GicV2::register_spi_handler(m_spi_irq, &VirtioBlkDevice::irq_trampoline, this,
-                                              IRQ::IrqTriggerMode::LevelHigh)) {
+                                              trigger)) {
             Kernel::MM::free_frame(m_dma_paddr);
             m_dma_paddr = 0U;
             m_queue.destroy();
@@ -314,6 +314,10 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
                          :
                          : "memory");
 #endif
+            if (!req.completed.load(std::memory_order_acquire) &&
+                m_transport.read_interrupt_status() != 0U) {
+                handle_irq();
+            }
         }
     }
 

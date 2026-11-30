@@ -466,9 +466,13 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_sched();
         cmd_test_heap();
         cmd_test_dynamic_io();
-        cmd_test_blk();
         cmd_test_stack_and_abi();
         run_lazy_memory_acceptance_suite();
+        // Quiesce timer PPI and return to deterministic masked boot context before block IRQ test
+        HAL::QemuVirt::GicV2::disable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
+        HAL::get_cpu().disable_interrupts();
+        Kernel::Process::Process::set_current(nullptr);
+        cmd_test_blk();
     } else if (buf[0] != '\0') {
         Kernel::Log::warn(kShellTag, "Unknown command: '{}'. Type 'help' for available commands.",
                           buf);

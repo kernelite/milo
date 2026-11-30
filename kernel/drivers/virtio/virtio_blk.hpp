@@ -4,6 +4,7 @@
 #pragma once
 
 #include "drivers/block/block_device.hpp"
+#include "drivers/irq/gicv2.hpp"
 #include "drivers/virtio/SplitVirtqueue.hpp"
 #include "drivers/virtio/VirtioMmioTransport.hpp"
 #include "process/wait_queue.hpp"
@@ -57,8 +58,9 @@ class VirtioBlkDevice final : public Block::BlockDevice {
     VirtioBlkDevice& operator=(VirtioBlkDevice&&) = delete;
 
     [[nodiscard]] bool init(uintptr_t base_paddr, uint32_t spi_irq = 0U,
-                            size_t region_size = 0x200U,
-                            uint16_t preferred_queue_size = 128U) noexcept;
+                            size_t region_size = 0x200U, uint16_t preferred_queue_size = 128U,
+                            IRQ::IrqTriggerMode trigger = IRQ::IrqTriggerMode::EdgeRising) noexcept;
+
     void shutdown() noexcept;
 
     [[nodiscard]] size_t sector_size() const noexcept override {
