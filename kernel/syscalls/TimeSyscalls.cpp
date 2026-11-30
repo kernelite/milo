@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
 #include "hal/cpu.hpp"
 #include "hal/targets/qemu_virt/timer.hpp"
 #include "mm/pfa.hpp"

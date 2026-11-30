@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
 ARCH ?= aarch64-linux-gnu
 TARGET := kernel.bin
 NPROC ?= $(shell nproc 2>/dev/null || echo 4)
@@ -110,7 +113,7 @@ HOST_COV_OBJS := $(patsubst %.cpp, $(HOST_COV_DIR)/%.o, $(HOST_TEST_SRCS))
 HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
-.PHONY: all clean distclean clean-tests run debug gdb lint format format-check lint-report quality \
+.PHONY: all clean distclean clean-tests run debug gdb lint format format-check lint-report license-check quality \
         test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-hooks
 
 all: $(BUILD_DIR)/$(TARGET) $(INITRD)
@@ -377,8 +380,12 @@ format-check:
 lint-report: compile_commands.json
 	@python3 scripts/generate_quality_report.py -j $(NPROC)
 
+license-check:
+	@echo "[LICENSE-CHECK] Verifying SPDX and copyright headers..."
+	@python3 scripts/check_license_headers.py --check
+
 quality:
-	@$(MAKE) $(if $(findstring -j,$(MAKEFLAGS)),,-j$(NPROC)) format-check lint-report test-host
+	@$(MAKE) $(if $(findstring -j,$(MAKEFLAGS)),,-j$(NPROC)) format-check license-check lint-report test-host
 
 setup-hooks:
 	git config core.hooksPath .githooks

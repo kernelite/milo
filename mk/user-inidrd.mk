@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
 MUSL_CC       ?= $(shell command -v aarch64-linux-musl-gcc 2>/dev/null || echo /opt/aarch64-musl/bin/musl-gcc)
 HAS_MUSL_CC   := $(wildcard $(MUSL_CC))
 MUSL_SYSROOT  := /opt/aarch64-musl
