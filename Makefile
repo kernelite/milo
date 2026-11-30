@@ -73,6 +73,7 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/tmpfs_test.cpp \
     tests/host/stack_builder_test.cpp \
     tests/host/fdt_test.cpp \
+	tests/host/fw_cfg_test.cpp \
     tests/host/virtio_ring_test.cpp
 
 HOST_KERNEL_SRCS := \
@@ -83,6 +84,7 @@ HOST_KERNEL_SRCS := \
     kernel/drivers/virtio/SplitVirtqueue.cpp \
     kernel/drivers/virtio/VirtioMmioTransport.cpp \
     kernel/drivers/virtio/virtio_blk.cpp \
+	kernel/drivers/firmware/fw_cfg.cpp \
     kernel/fs/cpio.cpp \
     kernel/fs/PageCache.cpp \
     kernel/fs/ext2/ext2.cpp \
