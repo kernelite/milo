@@ -76,6 +76,9 @@ SRCS_CXX += kernel/main.cpp \
             kernel/drivers/virtio/SplitVirtqueue.cpp \
             kernel/drivers/virtio/VirtioMmioTransport.cpp \
             kernel/drivers/virtio/virtio_blk.cpp \
+            kernel/drivers/virtio/virtio_blk.cpp \
             kernel/drivers/firmware/fw_cfg.cpp \
+            kernel/drivers/video/framebuffer.cpp \
+            kernel/drivers/video/ramfb.cpp \
             kernel/hal/targets/qemu_virt/platform_block.cpp \
             kernel/mm/heap.cpp
