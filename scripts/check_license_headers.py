@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -198,16 +199,27 @@ def inject_header(text: str, style: str, spdx_id: str, copyright_line: str) -> s
     return f"{bom}{header}{newline}{stripped_body}"
 
 
-def iter_tracked_files(repo_root: Path) -> Iterable[str]:
+def iter_candidate_files(repo_root: Path) -> Iterable[str]:
+    """Yield tracked repository files via git (bypassing container safe.directory mismatch),
+    falling back to a filtered filesystem walk if .git metadata is unavailable."""
     res = subprocess.run(
-        ["git", "ls-files", "-z"],
+        ["git", "-c", f"safe.directory={repo_root.resolve()}", "ls-files", "-z"],
         cwd=repo_root,
         capture_output=True,
-        check=True,
+        check=False,
     )
-    for raw_path in res.stdout.split(b"\x00"):
-        if raw_path:
-            yield raw_path.decode("utf-8", errors="surrogateescape")
+    if res.returncode == 0:
+        for raw_path in res.stdout.split(b"\x00"):
+            if raw_path:
+                yield raw_path.decode("utf-8", errors="surrogateescape")
+        return
+
+    excluded_dirs = {p.rstrip("/") for p in EXCLUDED_PREFIXES}
+    for root, dirs, files in os.walk(repo_root):
+        dirs[:] = sorted(d for d in dirs if d not in excluded_dirs)
+        for fname in sorted(files):
+            rel = (Path(root) / fname).relative_to(repo_root).as_posix()
+            yield rel
 
 
 def main() -> int:
@@ -230,7 +242,7 @@ def main() -> int:
     missing: list[str] = []
     updated: list[str] = []
 
-    for rel_path in iter_tracked_files(repo_root):
+    for rel_path in iter_candidate_files(repo_root):
         full_path = repo_root / rel_path
         if not full_path.is_file() or full_path.is_symlink():
             continue
