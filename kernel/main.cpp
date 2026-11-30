@@ -3,7 +3,6 @@
 
 #include "boot/fdt.hpp"
 #include "drivers/block/block_device.hpp"
-#include "drivers/irq/gicv2.hpp"
 #include "drivers/virtio/VirtioMmioTransport.hpp"
 #include "drivers/virtio/virtio_blk.hpp"
 #include "fs/devfs/devfs.hpp"
@@ -14,6 +13,7 @@
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "hal/platform.hpp"
+#include "hal/targets/qemu_virt/gicv2.hpp"
 #include "hal/targets/qemu_virt/timer.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
@@ -90,7 +90,7 @@ void init_virtio_mmio_devices(uintptr_t dtb_paddr) noexcept {
             const auto trigger = ((dev.irq_trigger & 0x3U) != 0U)
                                      ? Kernel::Drivers::IRQ::IrqTriggerMode::EdgeRising
                                      : Kernel::Drivers::IRQ::IrqTriggerMode::LevelHigh;
-            if (Kernel::Drivers::IRQ::GicV2::register_spi_handler(
+            if (HAL::QemuVirt::GicV2::register_spi_handler(
                     dev.irq_intid, default_virtio_spi_handler, &transport, trigger)) {
                 print_str(" IRQ=");
                 print_hex64(dev.irq_intid);
@@ -207,9 +207,9 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     }
 
     // Stage 7: Initialize GICv2, 100Hz Timer, and Preemptive Scheduler
-    Kernel::Drivers::IRQ::GicV2::init();
+    HAL::QemuVirt::init_gicv2();
     HAL::QemuVirt::GenericTimer::init(100U);
-    Kernel::Drivers::IRQ::GicV2::enable_irq(Kernel::Drivers::IRQ::TIMER_PPI_IRQ);
+    HAL::QemuVirt::GicV2::enable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
     Kernel::Scheduler::init();
     print_str("[KERNEL] GICv2 & 100Hz Preemptive Scheduler initialized.\r\n");
     init_virtio_mmio_devices(dtb_paddr);

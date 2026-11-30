@@ -100,8 +100,8 @@ extern "C" {
 
 void aarch64_handle_irq_exception(HAL::CpuContext* ctx) noexcept {
     const uint32_t irq = HAL::QemuVirt::GicV2::acknowledge_irq();
-    if (irq >= 1020U) {
-        return; // Spurious interrupt
+    if (irq >= Kernel::Drivers::IRQ::SPURIOUS_IRQ_THRESHOLD) {
+        return; // Spurious interrupt (1020..1023) — must not write EOIR
     }
 
     auto* const arch_ctx = reinterpret_cast<AArch64CpuContext*>(ctx);
