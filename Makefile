@@ -122,7 +122,7 @@ HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
 .PHONY: all clean distclean clean-tests run debug gdb lint format format-check lint-report license-check quality \
-        test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-hooks
+        test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-hooks loc
 
 all: $(BUILD_DIR)/$(TARGET) $(INITRD)
 
@@ -402,3 +402,6 @@ setup-hooks:
 
 commit: quality
 	MILO_MAKE_COMMIT=1 git commit
+
+loc:
+	@python3 scripts/count_loc.py
