@@ -7,6 +7,9 @@
 ![Architecture](https://img.shields.io/badge/Arch-AArch64%20%2F%20Arm64-0091BD?style=flat-square&logo=arm&logoColor=white)
 ![Target Platform](https://img.shields.io/badge/Target-QEMU%20virt%20(Cortex--A53)-FF6600?style=flat-square&logo=qemu&logoColor=white)![Runtime Environment](https://img.shields.io/badge/Runtime-Freestanding-444444?style=flat-square)
 ![License](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)
+![Gemini](https://img.shields.io/badge/Built%20with-Gemini-4285F4?style=flat&logo=googlegemini&logoColor=white)
+![Antigravity](https://img.shields.io/badge/Powered%20by-Antigravity-0F172A?style=flat&logo=rocket&logoColor=38BDF8)
+![Vibe Coding](https://img.shields.io/badge/Vibe-Coding-8B5CF6?style=flat&logo=sparkles&logoColor=white)
 
 **Milo** is a modular, freestanding C++20 microkernel with a portable Hardware Abstraction Layer (HAL) and a Linux AArch64 syscall ABI compatibility layer. **AArch64 (Arm64)** on QEMU `virt` (Cortex-A53) serves as the primary reference target.
 
