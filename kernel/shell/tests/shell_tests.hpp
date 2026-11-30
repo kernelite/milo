@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
-// ==========================================================================
-// File: kernel/shell/tests/shell_tests.hpp
-// ==========================================================================
-
 #pragma once
 
 namespace Kernel::Shell::Tests {
 
+void cmd_test_virtio() noexcept;
 void cmd_test_blk() noexcept;
 void cmd_test_vmm() noexcept;
 void cmd_test_vma_mmap() noexcept;

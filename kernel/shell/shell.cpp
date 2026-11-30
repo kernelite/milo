@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
-// ==========================================================================
-// File: kernel/shell/shell.cpp
-// ==========================================================================
-
 #include "boot/fdt.hpp"
 #include "core/log.hpp"
 #include "fs/cpio.hpp"
@@ -323,6 +319,7 @@ void print_help() noexcept {
         "  test cow           - Run EL0 Copy-on-Write isolation verification suite\r\n"
         "  test demand_paging - Run EL0 1 GiB demand-zero capacity verification suite\r\n"
         "  test lazy_mm       - Run full lazy memory acceptance & zero-leak suite\r\n"
+        "  test virtio        - Test VirtIO-MMIO bus slot discovery & device binding\r\n"
         "  test blk           - Test Virtio-MMIO block device async I/O & IRQ wakeup\r\n"
         "  test all           - Run entire verification test suite\r\n"
         "  bash               - Run interactive GNU bash shell\r\n"
@@ -429,6 +426,8 @@ void dispatch_command(const char* buf) noexcept {
         cmd_sh();
     } else if (streq(buf, "clear")) {
         print_raw("\033[2J\033[H");
+    } else if (streq(buf, "test virtio")) {
+        cmd_test_virtio();
     } else if (streq(buf, "test blk")) {
         cmd_test_blk();
     } else if (streq(buf, "test stack_abi")) {
@@ -468,6 +467,7 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_dynamic_io();
         cmd_test_stack_and_abi();
         run_lazy_memory_acceptance_suite();
+        cmd_test_virtio();
         // Quiesce timer PPI and return to deterministic masked boot context before block IRQ test
         HAL::QemuVirt::GicV2::disable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
         HAL::get_cpu().disable_interrupts();
