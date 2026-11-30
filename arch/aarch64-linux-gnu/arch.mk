@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
 # Populate assembly sources specific to this target architecture
 SRCS_ASM += arch/$(ARCH)/boot.s \
             arch/$(ARCH)/user_test.s

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
 #include "drivers/irq/gicv2.hpp"
 #include "drivers/virtio/virtio_blk.hpp"
 #include "hal/platform.hpp"

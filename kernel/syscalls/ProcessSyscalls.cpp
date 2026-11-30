@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
 #include "core/log.hpp"
 #include "hal/cpu.hpp"
 #include "loader/elf_loader.hpp"

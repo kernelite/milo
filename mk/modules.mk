@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
 # Per-module source and object lists (single non-recursive Make graph)
 MOD_MM_SRCS := \
     kernel/mm/pfa.cpp \

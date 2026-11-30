@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
 .PHONY: test-host clean-tests
 
 test-host: $(HOST_TEST_BIN) $(HOST_COV_BIN)
