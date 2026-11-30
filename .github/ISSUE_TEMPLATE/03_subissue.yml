@@ -1,0 +1,81 @@
+name: "[SUBISSUE] Scoped Implementation Step"
+description: Break down a parent [ISSUE] or [EPIC] into an atomic, single-PR deliverable
+title: "[SUBISSUE] "
+labels: ["subissue"]
+body:
+  - type: input
+    id: parent_issue
+    attributes:
+      label: Parent Issue / Epic
+      description: Parent [ISSUE] or [EPIC] this sub-issue belongs to (required).
+      placeholder: "#162"
+    validations:
+      required: true
+
+  - type: input
+    id: prerequisite
+    attributes:
+      label: Prerequisite Sub-Issue
+      description: Previous sub-issue in sequence, if any.
+      placeholder: "None (or #163)"
+
+  - type: dropdown
+    id: commitizen_type
+    attributes:
+      label: Commitizen Type
+      options:
+        - feat
+        - refactor
+        - test
+        - build
+        - fix
+        - docs
+        - chore
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Commitizen Scope
+      options:
+        - arch
+        - boot
+        - core
+        - ddk
+        - drivers
+        - fs
+        - hal
+        - ipc
+        - loader
+        - mm
+        - process
+        - runtime
+        - shell
+        - syscalls
+        - time
+        - uapi
+        - user
+        - tests
+        - build
+    validations:
+      required: true
+
+  - type: textarea
+    id: deliverable
+    attributes:
+      label: Atomic Deliverable & Implementation Details
+      description: Exact slice of work to ship in a single PR, referencing exact file paths and interfaces.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria & Edge Cases
+      value: |
+        - [ ] Delivers the scoped component cleanly without breaking existing interfaces
+        - [ ] Boundary and error paths tested in `tests/host/` (zero PFA frame leaks)
+        - [ ] `make all && make quality` passes with zero warnings
+    validations:
+      required: true

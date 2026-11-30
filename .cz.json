@@ -1,0 +1,106 @@
+{
+    "commitizen": {
+        "name": "cz_customize",
+        "version": "0.1.0",
+        "tag_format": "v$version",
+        "customize": {
+            "message_template": "{{change_type}}({{scope}}): {{subject}}\n\n{{body}}\n\n{{footer}}",
+            "schema": "<type>(<scope>): <subject>\n\n<body>\n\n<footer>",
+            "schema_pattern": "^(feat|fix|refactor|perf|test|build|ci|docs|style|chore|revert)\\((arch|boot|core|ddk|drivers|fs|hal|ipc|loader|mm|process|runtime|shell|syscalls|time|uapi|user|tests|build)\\): .{1,72}$",
+            "questions": [
+                {
+                    "type": "list",
+                    "name": "change_type",
+                    "message": "Select the type of change you are committing:",
+                    "choices": [
+                        {
+                            "value": "feat",
+                            "name": "feat:     A new feature or driver/kernel capability"
+                        },
+                        {
+                            "value": "fix",
+                            "name": "fix:      A bug fix or fault/leak resolution"
+                        },
+                        {
+                            "value": "refactor",
+                            "name": "refactor: Code restructuring without behavior change"
+                        },
+                        {
+                            "value": "perf",
+                            "name": "perf:     Performance or memory footprint improvement"
+                        },
+                        {
+                            "value": "test",
+                            "name": "test:     Adding or updating Snitch host tests or shell suites"
+                        },
+                        {
+                            "value": "build",
+                            "name": "build:    Changes to Makefile, linker scripts, or toolchain"
+                        },
+                        {
+                            "value": "ci",
+                            "name": "ci:       CI workflows, hooks, or GitHub templates"
+                        },
+                        {
+                            "value": "docs",
+                            "name": "docs:     Documentation or architectural specs"
+                        },
+                        {
+                            "value": "style",
+                            "name": "style:    clang-format / whitespace formatting"
+                        },
+                        {
+                            "value": "chore",
+                            "name": "chore:    Maintenance tasks"
+                        },
+                        {
+                            "value": "revert",
+                            "name": "revert:   Revert a previous commit"
+                        }
+                    ]
+                },
+                {
+                    "type": "list",
+                    "name": "scope",
+                    "message": "Select the subsystem scope:",
+                    "choices": [
+                        "arch",
+                        "boot",
+                        "core",
+                        "ddk",
+                        "drivers",
+                        "fs",
+                        "hal",
+                        "ipc",
+                        "loader",
+                        "mm",
+                        "process",
+                        "runtime",
+                        "shell",
+                        "syscalls",
+                        "time",
+                        "uapi",
+                        "user",
+                        "tests",
+                        "build"
+                    ]
+                },
+                {
+                    "type": "input",
+                    "name": "subject",
+                    "message": "Write a short, imperative summary (max 72 chars):"
+                },
+                {
+                    "type": "input",
+                    "name": "body",
+                    "message": "Provide a longer description (optional):"
+                },
+                {
+                    "type": "input",
+                    "name": "footer",
+                    "message": "Issue references or BREAKING CHANGE (e.g., Closes #162):"
+                }
+            ]
+        }
+    }
+}

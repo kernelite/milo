@@ -1,0 +1,96 @@
+name: "[ISSUE] Feature / Engineering Task"
+description: Propose a standalone kernel/driver feature, refactor, or engineering deliverable
+title: "[ISSUE] "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: parent_epic
+    attributes:
+      label: Parent Epic
+      description: Link parent [EPIC] issue number if applicable (e.g., #157).
+      placeholder: "#157"
+
+  - type: input
+    id: dependencies
+    attributes:
+      label: Blocked By / Dependencies
+      description: Issues or PRs that must land first.
+      placeholder: "None (or #161)"
+
+  - type: dropdown
+    id: commitizen_type
+    attributes:
+      label: Commitizen Type
+      options:
+        - feat
+        - refactor
+        - perf
+        - test
+        - build
+        - ci
+        - docs
+        - chore
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Commitizen Scope
+      options:
+        - arch
+        - boot
+        - core
+        - ddk
+        - drivers
+        - fs
+        - hal
+        - ipc
+        - loader
+        - mm
+        - process
+        - runtime
+        - shell
+        - syscalls
+        - time
+        - uapi
+        - user
+        - tests
+        - build
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement & Context
+      description: Current limitation in the codebase and motivation for the change.
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope_details
+    attributes:
+      label: Scope & Technical Touchpoints
+      value: |
+        ### In Scope
+        - 
+
+        ### Technical Touchpoints
+        - `kernel/...` or `drivers/...`
+
+        ### Out of Scope
+        -
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      value: |
+        - [ ] Implementation complete and grounded in existing HAL/DDK/VFS contracts
+        - [ ] Host unit tests added in `tests/host/` (Snitch) and/or kernel shell tests
+        - [ ] `make format && make all && make quality` passes with zero warnings
+    validations:
+      required: true
