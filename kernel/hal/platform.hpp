@@ -4,6 +4,7 @@
 #pragma once
 #include "drivers/block/block_device.hpp"
 #include "drivers/uart/pl011.hpp"
+#include "drivers/video/framebuffer.hpp"
 
 #include <cstdint>
 
@@ -22,6 +23,10 @@ void init_block_devices(uintptr_t dtb_paddr = 0U) noexcept;
 
 // Returns the primary system BlockDevice, or nullptr if no block device is present.
 [[nodiscard]] Kernel::Drivers::Block::BlockDevice* primary_block_device() noexcept;
+
+// Returns the primary system Framebuffer (e.g. QEMU ramfb), or nullptr if unavailable.
+[[nodiscard]] Kernel::Drivers::Video::Framebuffer* primary_framebuffer() noexcept;
+void set_primary_framebuffer(Kernel::Drivers::Video::Framebuffer* fb) noexcept;
 
 // Returns the primary PL011 UART controller backing HAL::get_console().
 [[nodiscard]] Kernel::Drivers::UART::Pl011Uart& primary_uart() noexcept;

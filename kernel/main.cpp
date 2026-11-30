@@ -3,6 +3,7 @@
 
 #include "boot/fdt.hpp"
 #include "drivers/block/block_device.hpp"
+#include "drivers/video/ramfb.hpp"
 #include "drivers/virtio/VirtioMmioTransport.hpp"
 #include "drivers/virtio/virtio_blk.hpp"
 #include "fs/devfs/devfs.hpp"
@@ -56,6 +57,8 @@ void print_hex64(uint64_t val) noexcept {
 }
 
 Kernel::Drivers::Firmware::FwCfgDevice g_fw_cfg{};
+Kernel::Drivers::Video::RamfbDevice g_ramfb{};
+Kernel::Drivers::Video::Framebuffer* g_primary_fb = nullptr;
 
 void init_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
     const Kernel::Boot::FwCfgDevice fdt_cfg = Kernel::Boot::find_fw_cfg_device(dtb_paddr);
@@ -79,6 +82,15 @@ void init_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
     Kernel::Drivers::Firmware::FwCfgFileEntry ramfb_entry{};
     if (g_fw_cfg.find_file("etc/ramfb", ramfb_entry) == Kernel::Drivers::Firmware::FwCfgError::Ok) {
         print_str(" etc/ramfb=found");
+        if (g_ramfb.init(g_fw_cfg) == Kernel::Drivers::Video::RamfbError::Ok) {
+            auto& fb = g_ramfb.framebuffer();
+            fb.clear(0x001E1E2EU);
+            fb.fill_rect(32U, 32U, 256U, 8U, 0x0089B4FAU);
+            fb.flush();
+            HAL::Platform::set_primary_framebuffer(&fb);
+            print_str(" ramfb=");
+            print_hex64(fb.phys_base());
+        }
     }
     print_str("\r\n");
 }
@@ -173,6 +185,18 @@ void verify_primary_block_device() noexcept {
 }
 } // namespace
 
+namespace HAL::Platform {
+
+Kernel::Drivers::Video::Framebuffer* primary_framebuffer() noexcept {
+    return g_primary_fb;
+}
+
+void set_primary_framebuffer(Kernel::Drivers::Video::Framebuffer* fb) noexcept {
+    g_primary_fb = fb;
+}
+
+} // namespace HAL::Platform
+
 extern "C" void kmain(uintptr_t dtb_paddr) {
     g_dtb_paddr = dtb_paddr;
 
@@ -242,7 +266,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     Kernel::Scheduler::init();
     print_str("[KERNEL] GICv2 & 100Hz Preemptive Scheduler initialized.\r\n");
     init_virtio_mmio_devices(dtb_paddr);
-    print_str("[KERNEL] Virtio-MMIO driver attached.");
+    print_str("[KERNEL] Virtio-MMIO driver attached.\r\n");
     init_fw_cfg_device(dtb_paddr);
     HAL::Platform::init_block_devices(dtb_paddr);
     if (auto* const blk = HAL::Platform::primary_block_device(); blk != nullptr) {
@@ -255,7 +279,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
         print_str("[KERNEL] No primary block device detected.\r\n");
     }
     verify_primary_block_device();
-    print_str("[KERNEL] Block device driver attached.");
+    print_str("[KERNEL] Block device driver attached.\r\n");
 
     // Stage 8: Drop into interactive kernel shell
     HAL::get_cpu().disable_interrupts();
