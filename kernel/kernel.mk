@@ -1,9 +1,5 @@
-# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
-
-# ==========================================================================
-# File: kernel/kernel.mk
-# ==========================================================================
 
 SRCS_CXX += kernel/main.cpp \
             kernel/core/log.cpp \
@@ -76,6 +72,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/process/scheduler.cpp \
             kernel/process/wait_queue.cpp \
             kernel/drivers/irq/gicv2.cpp \
+            kernel/drivers/uart/pl011.cpp \
             kernel/drivers/virtio/SplitVirtqueue.cpp \
             kernel/drivers/virtio/VirtioMmioTransport.cpp \
             kernel/drivers/virtio/virtio_blk.cpp \

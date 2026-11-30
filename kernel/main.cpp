@@ -186,9 +186,10 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
                          g_initrd_loc.valid ? g_initrd_loc.start_paddr : 0U,
                          g_initrd_loc.valid ? g_initrd_loc.end_paddr : 0U, &reserve_map);
 
-    // Stage 5: Full-RAM MMU Activation & PFA Higher-Half Pointer Rebasing
+    // Stage 5: Full-RAM MMU Activation & PFA/Console Higher-Half Pointer Rebasing
     print_str("[KERNEL] Activating MMU and Translation Tables...\r\n");
     HAL::get_mmu().activate();
+    HAL::console_on_mmu_enabled();
     Kernel::MM::pfa_on_mmu_enabled();
     print_str("[KERNEL] MMU Activated successfully.\r\n");
 
