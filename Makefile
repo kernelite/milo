@@ -61,10 +61,11 @@ HOST_COV_LDFLAGS  := --coverage -L/usr/local/lib -lsnitch
 
 HOST_ONLY_TEST_SRCS := \
     tests/host/mocks/host_hal.cpp \
-	tests/host/page_cache_test.cpp \
+    tests/host/pl011_uart_test.cpp \
+    tests/host/page_cache_test.cpp \
     tests/host/vma_test.cpp \
-	tests/host/elf_interp_test.cpp \
-	tests/host/ext2_test.cpp \
+    tests/host/elf_interp_test.cpp \
+    tests/host/ext2_test.cpp \
     tests/host/pfa_test.cpp \
     tests/host/vfs_test.cpp \
     tests/host/rootfs_test.cpp \
@@ -77,6 +78,7 @@ HOST_KERNEL_SRCS := \
     kernel/core/log.cpp \
     kernel/boot/fdt.cpp \
     kernel/drivers/irq/gicv2.cpp \
+    kernel/drivers/uart/pl011.cpp \
     kernel/drivers/virtio/SplitVirtqueue.cpp \
     kernel/drivers/virtio/VirtioMmioTransport.cpp \
     kernel/drivers/virtio/virtio_blk.cpp \
@@ -88,8 +90,8 @@ HOST_KERNEL_SRCS := \
     kernel/fs/devfs/devfs.cpp \
     kernel/fs/tmpfs/tmpfs.cpp \
     kernel/ipc/Pipe.cpp \
-	kernel/loader/elf64.cpp \
-	kernel/loader/elf_loader.cpp \
+    kernel/loader/elf64.cpp \
+    kernel/loader/elf_loader.cpp \
     kernel/mm/pfa.cpp \
     kernel/mm/heap.cpp \
     kernel/mm/AddressSpace.cpp \

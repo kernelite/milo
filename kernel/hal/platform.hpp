@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #pragma once
 #include "drivers/block/block_device.hpp"
+#include "drivers/uart/pl011.hpp"
 
 #include <cstdint>
 
@@ -10,6 +11,7 @@ namespace HAL {
 void init_platform();
 void send_uart_char(char chr);
 void ack_interrupt(uint32_t irq_id);
+void console_on_mmu_enabled() noexcept;
 } // namespace HAL
 
 namespace HAL::Platform {
@@ -20,5 +22,8 @@ void init_block_devices(uintptr_t dtb_paddr = 0U) noexcept;
 
 // Returns the primary system BlockDevice, or nullptr if no block device is present.
 [[nodiscard]] Kernel::Drivers::Block::BlockDevice* primary_block_device() noexcept;
+
+// Returns the primary PL011 UART controller backing HAL::get_console().
+[[nodiscard]] Kernel::Drivers::UART::Pl011Uart& primary_uart() noexcept;
 
 } // namespace HAL::Platform
