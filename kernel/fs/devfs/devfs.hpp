@@ -8,16 +8,34 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace Kernel::Drivers::Virtio {
+class VirtioInputDevice;
+} // namespace Kernel::Drivers::Virtio
+
 namespace Kernel::FS {
+
+inline constexpr uint64_t kEvdevMajor = 13ULL;
+inline constexpr uint64_t kEvdevMinorBase = 64ULL;
 
 void devfs_reset() noexcept;
 
 // Initializes devfs, mounts it at `/dev`, and registers `/dev/console`, `/dev/tty`, `/dev/null`.
 [[nodiscard]] int32_t devfs_init_and_mount() noexcept;
 
-// Registers a character device node inside `/dev`.
+// Ensures a subdirectory exists under `/dev` (for example `/dev/input`) and returns its Dentry.
+[[nodiscard]] Dentry* devfs_ensure_subdir(StringView name, uint32_t mode = 0755U) noexcept;
+
+// Registers a character device node inside `/dev` or an explicit `devfs` directory.
 [[nodiscard]] int32_t devfs_register_chrdev(StringView name, uint32_t mode, uint64_t rdev,
                                             const FileOperations* f_ops) noexcept;
+[[nodiscard]] int32_t devfs_register_chrdev_at(Dentry* parent_dir, StringView name, uint32_t mode,
+                                               uint64_t rdev, const FileOperations* f_ops,
+                                               void* private_data = nullptr) noexcept;
+
+// Registers `/dev/input/event<event_idx>` backed by `dev` (`rdev = (13 << 8) | (64 + event_idx)`).
+[[nodiscard]] int32_t
+devfs_register_input_event(uint32_t event_idx,
+                           Kernel::Drivers::Virtio::VirtioInputDevice* dev) noexcept;
 
 // Registers `/dev/fb0` backed by HAL::Platform::primary_framebuffer() when available.
 void devfs_register_fb0() noexcept;

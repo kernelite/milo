@@ -1105,13 +1105,16 @@ int64_t sys_pipe2(uintptr_t user_pipefd, uint64_t flags) noexcept {
 // ==========================================================================
 
 int64_t sys_ioctl(uint64_t raw_fd, uint64_t request, uintptr_t arg) noexcept {
+    // Linux AArch64 ioctl(2) takes a 32-bit cmd; musl passes `int req`, which sign-extends
+    // into x1 when bit 31 (_IOC_READ) is set.
+    const uint64_t cmd = static_cast<uint64_t>(static_cast<uint32_t>(request));
     auto* const proc = Kernel::Process::Process::current();
     if (proc != nullptr) {
         Kernel::FS::File* file = get_proc_file(proc, raw_fd);
         if (file == nullptr) {
             return ERR_EBADF;
         }
-        return Kernel::FS::vfs_ioctl(file, request, static_cast<uint64_t>(arg));
+        return Kernel::FS::vfs_ioctl(file, cmd, static_cast<uint64_t>(arg));
     }
 
     if (raw_fd > 2U) {
@@ -1122,7 +1125,7 @@ int64_t sys_ioctl(uint64_t raw_fd, uint64_t request, uintptr_t arg) noexcept {
     if (orc != Kernel::FS::kOk) {
         return orc;
     }
-    const int32_t res = Kernel::FS::vfs_ioctl(console_file, request, static_cast<uint64_t>(arg));
+    const int32_t res = Kernel::FS::vfs_ioctl(console_file, cmd, static_cast<uint64_t>(arg));
     (void)Kernel::FS::vfs_close(console_file);
     return res;
 }

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 ARCH ?= aarch64-linux-gnu
@@ -31,7 +31,7 @@ LDFLAGS  := -nostdlib -T arch/$(ARCH)/linker.ld
 # Source lists appended by arch.mk and kernel.mk
 SRCS_CXX :=
 SRCS_ASM :=
-SRCS_C   := user/hello_musl.c user/hello_dyn.c user/fb_test.c
+SRCS_C   := user/hello_musl.c user/hello_dyn.c user/fb_test.c user/evdev_smoke.c
 
 # Include architecture and core modules
 include arch/$(ARCH)/arch.mk
@@ -66,6 +66,7 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/page_cache_test.cpp \
     tests/host/vma_test.cpp \
     tests/host/elf_interp_test.cpp \
+    tests/host/evdev_test.cpp \
     tests/host/ext2_test.cpp \
     tests/host/fb0_devfs_test.cpp \
     tests/host/pfa_test.cpp \
@@ -79,6 +80,7 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/virtio_ring_test.cpp \
     tests/host/virtio_bus_test.cpp \
     tests/host/virtio_gpu_test.cpp \
+    tests/host/virtio_input_test.cpp \
     tests/host/virtio_net_test.cpp
 
 HOST_KERNEL_SRCS := \
@@ -91,6 +93,7 @@ HOST_KERNEL_SRCS := \
     kernel/drivers/virtio/VirtioMmioBus.cpp \
     kernel/drivers/virtio/virtio_blk.cpp \
     kernel/drivers/virtio/virtio_gpu.cpp \
+    kernel/drivers/virtio/virtio_input.cpp \
     kernel/drivers/virtio/virtio_net.cpp \
     kernel/drivers/firmware/fw_cfg.cpp \
     kernel/drivers/video/framebuffer.cpp \
@@ -102,6 +105,7 @@ HOST_KERNEL_SRCS := \
     kernel/fs/rootfs/rootfs.cpp \
     kernel/fs/devfs/devfs.cpp \
     kernel/fs/tmpfs/tmpfs.cpp \
+    kernel/input/InputQueue.cpp \
     kernel/ipc/Pipe.cpp \
     kernel/loader/elf64.cpp \
     kernel/loader/elf_loader.cpp \
@@ -198,6 +202,7 @@ MUSL_SYSROOT  := /opt/aarch64-musl
 MUSL_USER_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/hello_musl)
 DYN_USER_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/hello_dyn)
 FB_USER_BIN   := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/fb_test)
+EVDEV_USER_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/evdev_smoke)
 MUSL_LDSO_LIB := $(wildcard $(MUSL_SYSROOT)/lib/libc.so)
 LINUX_VER := 6.6.63
 
@@ -230,6 +235,10 @@ $(BUILD_DIR)/user/fb_test: user/fb_test.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -O2 -Wall -Wextra $< -o $@
 
+$(BUILD_DIR)/user/evdev_smoke: user/evdev_smoke.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -O2 -Wall -Wextra $< -o $@
+
 # --- BusyBox Initrd (initrds/busybox.cpio) ---
 BUSYBOX_VER := 1.36.1
 BUSYBOX_BIN := $(BUILD_DIR)/busybox-$(BUSYBOX_VER)/busybox
@@ -245,7 +254,7 @@ $(BUSYBOX_BIN):
 		sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config && \
 		$(MAKE) -j$$(nproc) CROSS_COMPILE=aarch64-linux-musl- CC="$(MUSL_CC)"
 
-$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(wildcard $(BUSYBOX_BIN))
+$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(wildcard $(BUSYBOX_BIN))
 	@rm -rf $(BUSYBOX_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(BUSYBOX_ROOTFS_DIR)/bin $(BUSYBOX_ROOTFS_DIR)/lib $(BUSYBOX_ROOTFS_DIR)/dev $(BUSYBOX_ROOTFS_DIR)/proc $(BUSYBOX_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BUSYBOX_ROOTFS_DIR)/init.txt
@@ -258,6 +267,9 @@ $(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_U
 	fi
 	@if [ -f "$(BUILD_DIR)/user/fb_test" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/fb_test $(BUSYBOX_ROOTFS_DIR)/bin/fb_test; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/evdev_smoke" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/evdev_smoke $(BUSYBOX_ROOTFS_DIR)/bin/evdev_smoke; \
 	fi
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
 		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BUSYBOX_ROOTFS_DIR)/lib/libc.so && \
@@ -301,7 +313,7 @@ $(BASH_BIN):
 		$(MAKE) -j$$(nproc) && \
 		aarch64-linux-musl-strip bash
 
-$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(BASH_BIN)
+$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(BASH_BIN)
 	@rm -rf $(BASH_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(BASH_ROOTFS_DIR)/bin $(BASH_ROOTFS_DIR)/lib $(BASH_ROOTFS_DIR)/dev $(BASH_ROOTFS_DIR)/proc $(BASH_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BASH_ROOTFS_DIR)/init.txt
@@ -314,6 +326,9 @@ $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER
 	fi
 	@if [ -f "$(BUILD_DIR)/user/fb_test" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/fb_test $(BASH_ROOTFS_DIR)/bin/fb_test; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/evdev_smoke" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/evdev_smoke $(BASH_ROOTFS_DIR)/bin/evdev_smoke; \
 	fi
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
 		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BASH_ROOTFS_DIR)/lib/libc.so && \
@@ -352,7 +367,9 @@ QEMUFLAGS := -M virt \
 			 -device virtio-blk-device,drive=hd0 \
 			 -netdev user,id=net0 \
 			 -device virtio-net-device,netdev=net0 \
-			 -device virtio-gpu-device
+			 -device virtio-gpu-device \
+			 -device virtio-keyboard-device \
+			 -device virtio-tablet-device
 GDB       ?= gdb-multiarch
 
 DISK_IMG ?= disk.img

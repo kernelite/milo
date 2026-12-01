@@ -12,6 +12,7 @@
 
 namespace Kernel::Drivers::Virtio {
 class VirtioGpuDevice;
+class VirtioInputDevice;
 class VirtioNetDevice;
 } // namespace Kernel::Drivers::Virtio
 
@@ -42,6 +43,15 @@ void init_network_devices(uintptr_t dtb_paddr = 0U) noexcept;
 
 // Returns the `index`-th bound VirtIO network device, or nullptr if out of range.
 [[nodiscard]] Kernel::Drivers::Virtio::VirtioNetDevice* network_device(size_t index) noexcept;
+
+// Discovers and initializes VirtIO HID input devices (`VIRTIO_DEV_ID_INPUT`).
+size_t init_input_devices(uintptr_t dtb_paddr = 0U) noexcept;
+
+// Returns the number of bound VirtIO HID input devices.
+[[nodiscard]] size_t input_device_count() noexcept;
+
+// Returns the `index`-th bound VirtIO input device, or nullptr if out of range.
+[[nodiscard]] Kernel::Drivers::Virtio::VirtioInputDevice* input_device(size_t index) noexcept;
 
 // Discovers and initializes VirtIO 2D GPU devices (`VIRTIO_DEV_ID_GPU`) and registers
 // its scanout framebuffer as the preferred primary framebuffer when present.

@@ -4,17 +4,21 @@
 #include "fs/devfs/devfs.hpp"
 
 #include "drivers/video/framebuffer.hpp"
+#include "drivers/virtio/virtio_input.hpp"
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "hal/platform.hpp"
 #include "hal/targets/qemu_virt/timer.hpp"
+#include "input/InputEvent.hpp"
+#include "input/InputQueue.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
 #include "uapi/fb.hpp"
+#include "uapi/input.hpp"
 #include "uapi/sys.hpp"
 #include "uapi/termios.hpp"
 
@@ -664,6 +668,198 @@ int32_t fb0_mmap(File* /*file*/, Kernel::MM::AddressSpace& as, uintptr_t vaddr, 
     return kOk;
 }
 
+[[nodiscard]] Kernel::Drivers::Virtio::VirtioInputDevice*
+evdev_device_from_file(const File* file) noexcept {
+    if (file == nullptr) {
+        return nullptr;
+    }
+    if (file->get_private_data() != nullptr) {
+        return static_cast<Kernel::Drivers::Virtio::VirtioInputDevice*>(file->get_private_data());
+    }
+    if (file->get_inode() != nullptr && file->get_inode()->get_fs_private() != nullptr) {
+        return static_cast<Kernel::Drivers::Virtio::VirtioInputDevice*>(
+            file->get_inode()->get_fs_private());
+    }
+    return nullptr;
+}
+
+int32_t evdev_open(Inode* inode, File* file) noexcept {
+    if (inode == nullptr || file == nullptr || inode->get_fs_private() == nullptr) {
+        return kEnodev;
+    }
+    file->set_private_data(inode->get_fs_private());
+    return kOk;
+}
+
+int64_t evdev_read(File* file, void* buf, size_t count, uint64_t* /*offset*/) noexcept {
+    auto* const dev = evdev_device_from_file(file);
+    if (dev == nullptr) {
+        return kEnodev;
+    }
+    if (count < sizeof(linux_input_event)) {
+        return kEinval;
+    }
+    if (buf == nullptr) {
+        return kEfault;
+    }
+
+    auto* const proc = Kernel::Process::Process::current();
+    const bool nonblock = (file->get_flags() & kOpenNonBlock) != 0U;
+    const size_t max_events = count / sizeof(linux_input_event);
+    auto* const out_events = static_cast<linux_input_event*>(buf);
+
+    Kernel::Input::InputQueue& queue = dev->event_stream_queue();
+    size_t copied = 0U;
+
+    while (copied < max_events) {
+        Kernel::Input::InputEvent ev{};
+        if (!queue.pop(ev)) {
+            if (copied > 0U) {
+                break;
+            }
+            if (nonblock || proc == nullptr) {
+                return kEagain;
+            }
+            if (Kernel::Process::has_unblocked_pending_signal(*proc)) {
+                return kEintr;
+            }
+            if (!queue.pop_blocking(ev, false)) {
+                if (Kernel::Process::has_unblocked_pending_signal(*proc)) {
+                    return kEintr;
+                }
+                return kEagain;
+            }
+        }
+        out_events[copied++] = ev.to_linux_input_event();
+    }
+
+    return static_cast<int64_t>(copied * sizeof(linux_input_event));
+}
+
+int64_t evdev_lseek(File* /*file*/, int64_t /*offset*/, SeekWhence /*whence*/) noexcept {
+    return kEspipe;
+}
+
+int16_t evdev_poll(File* file, int16_t events) noexcept {
+    const auto* const dev = evdev_device_from_file(file);
+    if (dev == nullptr) {
+        return static_cast<int16_t>(Kernel::UAPI::POLLNVAL);
+    }
+    const auto event_mask = static_cast<uint16_t>(events);
+    constexpr auto kInMask = static_cast<uint16_t>(static_cast<uint16_t>(Kernel::UAPI::POLLIN) |
+                                                   static_cast<uint16_t>(Kernel::UAPI::POLLRDNORM));
+    uint16_t revents = 0U;
+    if (!dev->event_stream_queue().empty()) {
+        revents |= static_cast<uint16_t>(event_mask & kInMask);
+    }
+    return static_cast<int16_t>(revents);
+}
+
+int32_t evdev_ioctl(File* file, uint64_t request, uint64_t arg) noexcept {
+    const auto* const dev = evdev_device_from_file(file);
+    if (dev == nullptr) {
+        return kEnodev;
+    }
+
+    auto* const proc = Kernel::Process::Process::current();
+    const uintptr_t root_paddr = (proc != nullptr) ? proc->address_space().root_paddr()
+                                                   : Kernel::MM::AddressSpace::current_root_paddr();
+    const auto user_arg = static_cast<uintptr_t>(arg);
+    const uint64_t cmd = static_cast<uint64_t>(static_cast<uint32_t>(request));
+
+    if (cmd == Kernel::UAPI::EVIOCGVERSION) {
+        constexpr int32_t version = Kernel::UAPI::EV_VERSION;
+        const int64_t res =
+            Kernel::MM::copy_to_user(root_paddr, user_arg, &version, sizeof(version));
+        return (res < 0) ? kEfault : kOk;
+    }
+
+    if (cmd == Kernel::UAPI::EVIOCGID) {
+        const auto& ids = dev->device_ids();
+        const linux_input_id id_out{
+            .bustype = ids.bustype,
+            .vendor = ids.vendor,
+            .product = ids.product,
+            .version = ids.version,
+        };
+        const int64_t res = Kernel::MM::copy_to_user(root_paddr, user_arg, &id_out, sizeof(id_out));
+        return (res < 0) ? kEfault : kOk;
+    }
+
+    size_t max_len = 0U;
+    if (Kernel::UAPI::evdev_is_gname(cmd, max_len)) {
+        if (max_len == 0U) {
+            return kEinval;
+        }
+        const char* const name_ptr = dev->device_name();
+        size_t name_len = 0U;
+        while (name_ptr[name_len] != '\0') {
+            ++name_len;
+        }
+        const size_t with_nul = name_len + 1U;
+        const size_t copy_len = (with_nul < max_len) ? with_nul : max_len;
+        const int64_t res = Kernel::MM::copy_to_user(root_paddr, user_arg, name_ptr, copy_len);
+        return (res < 0) ? kEfault : static_cast<int32_t>(copy_len);
+    }
+
+    uint32_t ev_type = 0U;
+    size_t bit_buf_len = 0U;
+    if (Kernel::UAPI::evdev_is_gbit(cmd, ev_type, bit_buf_len)) {
+        if (bit_buf_len == 0U || ev_type > Kernel::UAPI::EV_MAX) {
+            return kEinval;
+        }
+        uint8_t bits[64]{};
+        if (ev_type == 0U) {
+            for (uint32_t t = 0U; t <= Kernel::UAPI::EV_MAX; ++t) {
+                if (dev->supports_ev_type(static_cast<uint16_t>(t))) {
+                    const size_t byte_idx = t / 8U;
+                    if (byte_idx < sizeof(bits)) {
+                        bits[byte_idx] |= static_cast<uint8_t>(1U << (t % 8U));
+                    }
+                }
+            }
+        } else if (dev->supports_ev_type(static_cast<uint16_t>(ev_type))) {
+            bits[0] = 0xFFU;
+        }
+        const size_t copy_len = (bit_buf_len < sizeof(bits)) ? bit_buf_len : sizeof(bits);
+        const int64_t res = Kernel::MM::copy_to_user(root_paddr, user_arg, bits, copy_len);
+        return (res < 0) ? kEfault : static_cast<int32_t>(copy_len);
+    }
+
+    uint32_t abs_axis = 0U;
+    if (Kernel::UAPI::evdev_is_gabs(cmd, abs_axis)) {
+        Kernel::Drivers::Virtio::VirtioInputAbsInfo raw_abs{};
+        if (abs_axis == Kernel::UAPI::ABS_X) {
+            raw_abs = dev->abs_x_info();
+        } else if (abs_axis == Kernel::UAPI::ABS_Y) {
+            raw_abs = dev->abs_y_info();
+        } else {
+            return kEinval;
+        }
+        const linux_input_absinfo abs_out{
+            .value = 0,
+            .minimum = static_cast<int32_t>(raw_abs.min),
+            .maximum = static_cast<int32_t>(raw_abs.max),
+            .fuzz = static_cast<int32_t>(raw_abs.fuzz),
+            .flat = static_cast<int32_t>(raw_abs.flat),
+            .resolution = static_cast<int32_t>(raw_abs.res),
+        };
+        const int64_t res =
+            Kernel::MM::copy_to_user(root_paddr, user_arg, &abs_out, sizeof(abs_out));
+        return (res < 0) ? kEfault : kOk;
+    }
+
+    char dbg[64] = "[EVDEV_IOCTL] unknown req=0x0000000000000000\r\n";
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    for (int i = 0; i < 16; ++i) {
+        const auto shift = static_cast<unsigned>((15 - i) * 4);
+        dbg[28 + i] = kHex[(request >> shift) & 0xFULL];
+    }
+    HAL::get_console().write(dbg, sizeof(dbg) - 1U);
+
+    return kEinval;
+}
+
 int64_t console_read(File* file, void* buf, size_t count, uint64_t* /*offset*/) noexcept {
     return g_console_tty.read(file, buf, count);
 }
@@ -789,6 +985,19 @@ const FileOperations kFb0FileOps{
     .mmap = fb0_mmap,
 };
 
+const FileOperations kEvdevFileOps{
+    .read = evdev_read,
+    .write = nullptr,
+    .open = evdev_open,
+    .release = nullptr,
+    .lseek = evdev_lseek,
+    .ioctl = evdev_ioctl,
+    .fsync = nullptr,
+    .readdir = nullptr,
+    .poll = evdev_poll,
+    .mmap = nullptr,
+};
+
 } // namespace
 
 void devfs_reset() noexcept {
@@ -803,16 +1012,56 @@ void console_reset_tty() noexcept {
     g_console_tty.reset();
 }
 
-int32_t devfs_register_chrdev(StringView name, uint32_t mode, uint64_t rdev,
-                              const FileOperations* f_ops) noexcept {
+Dentry* devfs_ensure_subdir(StringView name, uint32_t mode) noexcept {
+    if (g_devfs_sb == nullptr || g_devfs_sb->get_root() == nullptr || name.empty() ||
+        name.size() > kMaxNameLen) {
+        return nullptr;
+    }
+
+    Dentry* const root = g_devfs_sb->get_root();
+    if (Dentry* const existing = root->find_child(name); existing != nullptr) {
+        if (existing->get_inode() != nullptr && existing->get_inode()->is_dir()) {
+            return existing;
+        }
+        return nullptr;
+    }
+
+    auto dir_inode = RefPtr<Inode>::adopt(vfs_alloc_inode(g_devfs_sb));
+    if (!dir_inode) {
+        return nullptr;
+    }
+    dir_inode->set_ino(g_next_devfs_ino++);
+    dir_inode->set_mode(kModeDir | (mode & 07777U));
+    dir_inode->set_nlink(2U);
+    dir_inode->set_f_ops(&kDevfsDirFileOps);
+
+    auto dir_dentry = RefPtr<Dentry>::adopt(vfs_alloc_dentry(g_devfs_sb, root, name));
+    if (!dir_dentry) {
+        return nullptr;
+    }
+    dir_dentry->bind_inode(dir_inode.detach());
+    Dentry* const attached = dir_dentry.detach();
+    root->attach_child(attached);
+    if (Inode* const root_inode = root->get_inode(); root_inode != nullptr) {
+        root_inode->set_nlink(root_inode->get_nlink() + 1U);
+    }
+    return attached;
+}
+
+int32_t devfs_register_chrdev_at(Dentry* parent_dir, StringView name, uint32_t mode, uint64_t rdev,
+                                 const FileOperations* f_ops, void* private_data) noexcept {
     if (g_devfs_sb == nullptr || g_devfs_sb->get_root() == nullptr || f_ops == nullptr) {
         return kEinval;
     }
     if (name.empty() || name.size() > kMaxNameLen) {
         return kEinval;
     }
-    Dentry* const root = g_devfs_sb->get_root();
-    if (root->find_child(name) != nullptr) {
+
+    Dentry* const dir = (parent_dir != nullptr) ? parent_dir : g_devfs_sb->get_root();
+    if (dir->get_inode() == nullptr || !dir->get_inode()->is_dir()) {
+        return kEnotdir;
+    }
+    if (dir->find_child(name) != nullptr) {
         return kEexist;
     }
 
@@ -824,19 +1073,60 @@ int32_t devfs_register_chrdev(StringView name, uint32_t mode, uint64_t rdev,
     inode->set_mode(kModeChr | (mode & 07777U));
     inode->set_rdev(rdev);
     inode->set_f_ops(f_ops);
+    inode->set_fs_private(private_data);
 
-    auto dentry = RefPtr<Dentry>::adopt(vfs_alloc_dentry(g_devfs_sb, root, name));
+    auto dentry = RefPtr<Dentry>::adopt(vfs_alloc_dentry(g_devfs_sb, dir, name));
     if (!dentry) {
         return kEnomem;
     }
     Inode* const raw_inode = inode.detach();
     dentry->bind_inode(raw_inode);
-    root->attach_child(dentry.detach());
+    dir->attach_child(dentry.detach());
 
-    if (name == "console") {
+    if (dir == g_devfs_sb->get_root() && name == "console") {
         g_console_inode = raw_inode;
     }
     return kOk;
+}
+
+int32_t devfs_register_chrdev(StringView name, uint32_t mode, uint64_t rdev,
+                              const FileOperations* f_ops) noexcept {
+    return devfs_register_chrdev_at(nullptr, name, mode, rdev, f_ops, nullptr);
+}
+
+int32_t devfs_register_input_event(uint32_t event_idx,
+                                   Kernel::Drivers::Virtio::VirtioInputDevice* dev) noexcept {
+    if (dev == nullptr || event_idx >= 64U) {
+        return kEinval;
+    }
+    Dentry* const input_dir = devfs_ensure_subdir("input", 0755U);
+    if (input_dir == nullptr) {
+        return kEnomem;
+    }
+
+    char node_name[24]{};
+    std::memcpy(node_name, "event", 5U);
+    size_t pos = 5U;
+    if (event_idx == 0U) {
+        node_name[pos++] = '0';
+    } else {
+        char rev[12]{};
+        size_t rlen = 0U;
+        uint32_t val = event_idx;
+        while (val > 0U && rlen < sizeof(rev)) {
+            rev[rlen++] = static_cast<char>('0' + (val % 10U));
+            val /= 10U;
+        }
+        while (rlen > 0U) {
+            node_name[pos++] = rev[--rlen];
+        }
+    }
+    node_name[pos] = '\0';
+
+    const uint64_t rdev =
+        (kEvdevMajor << 8U) | (kEvdevMinorBase + static_cast<uint64_t>(event_idx));
+    return devfs_register_chrdev_at(input_dir, StringView(node_name, pos), 0660U, rdev,
+                                    &kEvdevFileOps, dev);
 }
 
 void devfs_register_fb0() noexcept {
@@ -900,6 +1190,7 @@ int32_t devfs_init_and_mount() noexcept {
     if (reg_res != kOk) {
         return reg_res;
     }
+    (void)devfs_ensure_subdir("input", 0755U);
     devfs_register_fb0();
     return kOk;
 }

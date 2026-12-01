@@ -8,6 +8,7 @@
 #include "drivers/virtio/VirtioMmioTransport.hpp"
 #include "drivers/virtio/virtio_blk.hpp"
 #include "drivers/virtio/virtio_gpu.hpp"
+#include "drivers/virtio/virtio_input.hpp"
 #include "drivers/virtio/virtio_net.hpp"
 #include "fs/devfs/devfs.hpp"
 #include "fs/ext2/ext2.hpp"
@@ -168,6 +169,21 @@ void init_network_subsystem(uintptr_t dtb_paddr) noexcept {
     }
 }
 
+void init_input_subsystem(uintptr_t dtb_paddr) noexcept {
+    const size_t dev_count = HAL::Platform::init_input_devices(dtb_paddr);
+    for (size_t idx = 0U; idx < dev_count; ++idx) {
+        const auto* const dev = HAL::Platform::input_device(idx);
+        if (dev == nullptr) {
+            continue;
+        }
+        print_str("[INPUT] /dev/input/event");
+        print_hex64(idx);
+        print_str(" name='");
+        print_str(dev->device_name());
+        print_str("'\r\n");
+    }
+}
+
 void verify_primary_block_device() noexcept {
     Kernel::Drivers::Block::BlockDevice* const blk = HAL::Platform::primary_block_device();
     if (blk == nullptr) {
@@ -292,6 +308,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     init_virtio_mmio_bus(dtb_paddr);
     print_str("[KERNEL] Virtio-MMIO bus enumerated.\r\n");
     init_network_subsystem(dtb_paddr);
+    init_input_subsystem(dtb_paddr);
     HAL::Platform::init_gpu_devices(dtb_paddr);
     if (auto* const gpu = HAL::Platform::primary_gpu_device(); gpu != nullptr) {
         auto& fb = gpu->framebuffer();

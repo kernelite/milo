@@ -310,7 +310,7 @@ TEST_CASE("VirtioInputDevice queries config, pre-populates eventq, and translate
         CHECK(tab_dev.abs_y_info().max == 32767U);
         CHECK(GicV2::has_handler(54U));
 
-        // Inject keyboard press/release + SYN_REPORT
+        // Inject keyboard press/release + SYN_REPORT into isolated keyboard queue
         kbd_hw.inject_device_events(
             kbd_dev,
             {
@@ -330,8 +330,9 @@ TEST_CASE("VirtioInputDevice queries config, pre-populates eventq, and translate
         CHECK(kbd_dev.events_processed() == 4ULL);
         CHECK(kbd_dev.event_queue().avail_idx() == 12U);
         CHECK(kbd_dev.event_queue().num_free() == 0U);
+        CHECK(InputQueue::instance().empty());
 
-        // Inject tablet absolute pointer coordinates + left click + SYN_REPORT
+        // Inject tablet absolute pointer coordinates + left click + SYN_REPORT into tablet queue
         tab_hw.inject_device_events(
             tab_dev,
             {
@@ -348,13 +349,14 @@ TEST_CASE("VirtioInputDevice queries config, pre-populates eventq, and translate
 
         CHECK(tab_dev.events_processed() == 4ULL);
         CHECK(tab_dev.event_queue().avail_idx() == 12U);
+        CHECK(InputQueue::instance().empty());
 
-        // Drain translated events from global InputQueue and verify fields & Linux evdev ABI
-        auto& queue = InputQueue::instance();
-        REQUIRE(queue.size() == 8U);
+        // Drain and verify isolated keyboard stream
+        auto& kbd_queue = kbd_dev.event_stream_queue();
+        REQUIRE(kbd_queue.size() == 4U);
 
         InputEvent ev{};
-        REQUIRE(queue.pop(ev));
+        REQUIRE(kbd_queue.pop(ev));
         CHECK(ev.device_kind == InputDeviceKind::Keyboard);
         CHECK(ev.is_key_press());
         CHECK(ev.code == Kernel::UAPI::KEY_A);
@@ -364,35 +366,40 @@ TEST_CASE("VirtioInputDevice queries config, pre-populates eventq, and translate
         CHECK(linux_ev.code == Kernel::UAPI::KEY_A);
         CHECK(linux_ev.value == Kernel::UAPI::KEY_VALUE_PRESS);
 
-        REQUIRE(queue.pop(ev));
+        REQUIRE(kbd_queue.pop(ev));
         CHECK(ev.kind == InputEventKind::Sync);
 
-        REQUIRE(queue.pop(ev));
+        REQUIRE(kbd_queue.pop(ev));
         CHECK(ev.is_key_release());
         CHECK(ev.code == Kernel::UAPI::KEY_A);
 
-        REQUIRE(queue.pop(ev));
+        REQUIRE(kbd_queue.pop(ev));
         CHECK(ev.kind == InputEventKind::Sync);
+        CHECK(kbd_queue.empty());
 
-        REQUIRE(queue.pop(ev));
+        // Drain and verify isolated tablet stream
+        auto& tab_queue = tab_dev.event_stream_queue();
+        REQUIRE(tab_queue.size() == 4U);
+
+        REQUIRE(tab_queue.pop(ev));
         CHECK(ev.device_kind == InputDeviceKind::Tablet);
         CHECK(ev.kind == InputEventKind::AbsoluteAxis);
         CHECK(ev.code == Kernel::UAPI::ABS_X);
         CHECK(ev.value == 16384);
 
-        REQUIRE(queue.pop(ev));
+        REQUIRE(tab_queue.pop(ev));
         CHECK(ev.kind == InputEventKind::AbsoluteAxis);
         CHECK(ev.code == Kernel::UAPI::ABS_Y);
         CHECK(ev.value == 8192);
 
-        REQUIRE(queue.pop(ev));
+        REQUIRE(tab_queue.pop(ev));
         CHECK(ev.is_pointer_button());
         CHECK(ev.is_key_press());
         CHECK(ev.code == Kernel::UAPI::BTN_LEFT);
 
-        REQUIRE(queue.pop(ev));
+        REQUIRE(tab_queue.pop(ev));
         CHECK(ev.kind == InputEventKind::Sync);
-        CHECK(queue.empty());
+        CHECK(tab_queue.empty());
 
         kbd_dev.shutdown();
         tab_dev.shutdown();

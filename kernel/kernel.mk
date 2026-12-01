@@ -17,6 +17,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/shell/tests/test_virtio.cpp \
             kernel/shell/tests/test_gpu.cpp \
             kernel/shell/tests/test_fb.cpp \
+            kernel/shell/tests/test_input.cpp \
             kernel/shell/tests/test_net.cpp \
             kernel/shell/tests/test_blk.cpp \
             kernel/shell/tests/test_vmm.cpp \
@@ -82,11 +83,14 @@ SRCS_CXX += kernel/main.cpp \
             kernel/drivers/virtio/VirtioMmioBus.cpp \
             kernel/drivers/virtio/virtio_blk.cpp \
             kernel/drivers/virtio/virtio_gpu.cpp \
+            kernel/drivers/virtio/virtio_input.cpp \
             kernel/drivers/virtio/virtio_net.cpp \
             kernel/drivers/firmware/fw_cfg.cpp \
             kernel/drivers/video/framebuffer.cpp \
             kernel/drivers/video/ramfb.cpp \
             kernel/hal/targets/qemu_virt/platform_block.cpp \
             kernel/hal/targets/qemu_virt/platform_gpu.cpp \
+            kernel/hal/targets/qemu_virt/platform_input.cpp \
             kernel/hal/targets/qemu_virt/platform_net.cpp \
+            kernel/input/InputQueue.cpp \
             kernel/mm/heap.cpp

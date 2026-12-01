@@ -322,6 +322,7 @@ void print_help() noexcept {
         "  test virtio        - Test VirtIO-MMIO bus slot discovery & device binding\r\n"
         "  test gpu           - Test VirtIO-GPU scanout & dirty rectangle flush\r\n"
         "  test fb            - Test /dev/fb0 ioctls, MAP_SHARED mmap & EL0 /bin/fb_test\r\n"
+        "  test input         - Test VirtIO-Input devices & /dev/input/eventX queue\r\n"
         "  test net           - Test VirtIO-MMIO Ethernet NIC MAC, RX/TX rings & stats\r\n"
         "  test blk           - Test Virtio-MMIO block device async I/O & IRQ wakeup\r\n"
         "  test all           - Run entire verification test suite\r\n"
@@ -435,6 +436,8 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_gpu();
     } else if (streq(buf, "test fb")) {
         cmd_test_fb();
+    } else if (streq(buf, "test input")) {
+        cmd_test_input(false);
     } else if (streq(buf, "test net")) {
         cmd_test_net();
     } else if (streq(buf, "test blk")) {
@@ -479,6 +482,7 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_virtio();
         cmd_test_gpu();
         cmd_test_fb();
+        cmd_test_input(false);
         cmd_test_net();
         // Quiesce timer PPI and return to deterministic masked boot context before block IRQ test
         HAL::QemuVirt::GicV2::disable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
