@@ -7,6 +7,7 @@
 #include "drivers/virtio/VirtioMmioBus.hpp"
 #include "drivers/virtio/VirtioMmioTransport.hpp"
 #include "drivers/virtio/virtio_blk.hpp"
+#include "drivers/virtio/virtio_gpu.hpp"
 #include "drivers/virtio/virtio_net.hpp"
 #include "fs/devfs/devfs.hpp"
 #include "fs/ext2/ext2.hpp"
@@ -81,17 +82,20 @@ void init_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
         print_str(" DMA=enabled");
     }
 
-    Kernel::Drivers::Firmware::FwCfgFileEntry ramfb_entry{};
-    if (g_fw_cfg.find_file("etc/ramfb", ramfb_entry) == Kernel::Drivers::Firmware::FwCfgError::Ok) {
-        print_str(" etc/ramfb=found");
-        if (g_ramfb.init(g_fw_cfg) == Kernel::Drivers::Video::RamfbError::Ok) {
-            auto& fb = g_ramfb.framebuffer();
-            fb.clear(0x001E1E2EU);
-            fb.fill_rect(32U, 32U, 256U, 8U, 0x0089B4FAU);
-            fb.flush();
-            HAL::Platform::set_primary_framebuffer(&fb);
-            print_str(" ramfb=");
-            print_hex64(fb.phys_base());
+    if (HAL::Platform::primary_framebuffer() == nullptr) {
+        Kernel::Drivers::Firmware::FwCfgFileEntry ramfb_entry{};
+        if (g_fw_cfg.find_file("etc/ramfb", ramfb_entry) ==
+            Kernel::Drivers::Firmware::FwCfgError::Ok) {
+            print_str(" etc/ramfb=found");
+            if (g_ramfb.init(g_fw_cfg) == Kernel::Drivers::Video::RamfbError::Ok) {
+                auto& fb = g_ramfb.framebuffer();
+                fb.clear(0x001E1E2EU);
+                fb.fill_rect(32U, 32U, 256U, 8U, 0x0089B4FAU);
+                fb.flush();
+                HAL::Platform::set_primary_framebuffer(&fb);
+                print_str(" ramfb=");
+                print_hex64(fb.phys_base());
+            }
         }
     }
     print_str("\r\n");
@@ -275,6 +279,16 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     init_virtio_mmio_bus(dtb_paddr);
     print_str("[KERNEL] Virtio-MMIO bus enumerated.\r\n");
     init_network_subsystem(dtb_paddr);
+    HAL::Platform::init_gpu_devices(dtb_paddr);
+    if (auto* const gpu = HAL::Platform::primary_gpu_device(); gpu != nullptr) {
+        auto& fb = gpu->framebuffer();
+        fb.clear(0x001E1E2EU);
+        fb.fill_rect(32U, 32U, 256U, 8U, 0x0089B4FAU);
+        fb.flush();
+        print_str("[GPU] virtio-gpu primary scanout=");
+        print_hex64(fb.phys_base());
+        print_str("\r\n");
+    }
     init_fw_cfg_device(dtb_paddr);
     HAL::Platform::init_block_devices(dtb_paddr);
     if (auto* const blk = HAL::Platform::primary_block_device(); blk != nullptr) {

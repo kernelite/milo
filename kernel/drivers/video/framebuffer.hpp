@@ -60,6 +60,9 @@ class Framebuffer final {
   public:
     static constexpr uint32_t MAX_DIMENSION = 8192U;
 
+    using FlushCallback = void (*)(uint32_t x_pos, uint32_t y_pos, uint32_t rect_w, uint32_t rect_h,
+                                   void* ctx) noexcept;
+
     constexpr Framebuffer() noexcept = default;
     ~Framebuffer() noexcept;
 
@@ -76,6 +79,11 @@ class Framebuffer final {
     // Releases backing physical pages and resets geometry.
     void destroy() noexcept;
 
+    void set_flush_callback(FlushCallback cb, void* ctx = nullptr) noexcept {
+        m_flush_cb = cb;
+        m_flush_ctx = ctx;
+    }
+
     [[nodiscard]] bool is_initialized() const noexcept { return m_initialized; }
     [[nodiscard]] const FramebufferGeometry& geometry() const noexcept { return m_geometry; }
     [[nodiscard]] uint32_t width() const noexcept { return m_geometry.width; }
@@ -87,8 +95,10 @@ class Framebuffer final {
     [[nodiscard]] size_t size_bytes() const noexcept { return m_size_bytes; }
     [[nodiscard]] size_t allocated_pages() const noexcept { return m_num_pages; }
 
-    // Flushes CPU data cache lines covering the framebuffer so external DMA scanout sees updates.
+    // Flushes CPU data cache lines covering the framebuffer and notifies any scanout sink.
     void flush() const noexcept;
+    void flush_rect(uint32_t x_pos, uint32_t y_pos, uint32_t rect_w,
+                    uint32_t rect_h) const noexcept;
 
     // Drawing primitives (32-bit XRGB8888/ARGB8888 pixel values).
     void clear(uint32_t color) const noexcept;
@@ -102,6 +112,8 @@ class Framebuffer final {
     uintptr_t m_virt_base{0U};
     size_t m_size_bytes{0U};
     size_t m_num_pages{0U};
+    FlushCallback m_flush_cb{nullptr};
+    void* m_flush_ctx{nullptr};
     bool m_initialized{false};
 };
 

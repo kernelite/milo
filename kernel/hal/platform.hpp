@@ -11,6 +11,7 @@
 #include <cstdint>
 
 namespace Kernel::Drivers::Virtio {
+class VirtioGpuDevice;
 class VirtioNetDevice;
 } // namespace Kernel::Drivers::Virtio
 
@@ -42,7 +43,14 @@ void init_network_devices(uintptr_t dtb_paddr = 0U) noexcept;
 // Returns the `index`-th bound VirtIO network device, or nullptr if out of range.
 [[nodiscard]] Kernel::Drivers::Virtio::VirtioNetDevice* network_device(size_t index) noexcept;
 
-// Returns the primary system Framebuffer (e.g. QEMU ramfb), or nullptr if unavailable.
+// Discovers and initializes VirtIO 2D GPU devices (`VIRTIO_DEV_ID_GPU`) and registers
+// its scanout framebuffer as the preferred primary framebuffer when present.
+void init_gpu_devices(uintptr_t dtb_paddr = 0U) noexcept;
+
+// Returns the bound VirtIO GPU device, or nullptr if none is attached.
+[[nodiscard]] Kernel::Drivers::Virtio::VirtioGpuDevice* primary_gpu_device() noexcept;
+
+// Returns the primary system Framebuffer (VirtIO GPU or fallback ramfb), or nullptr if unavailable.
 [[nodiscard]] Kernel::Drivers::Video::Framebuffer* primary_framebuffer() noexcept;
 void set_primary_framebuffer(Kernel::Drivers::Video::Framebuffer* fb) noexcept;
 

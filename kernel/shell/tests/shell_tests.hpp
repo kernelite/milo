@@ -6,6 +6,7 @@
 namespace Kernel::Shell::Tests {
 
 void cmd_test_virtio() noexcept;
+void cmd_test_gpu() noexcept;
 void cmd_test_net() noexcept;
 void cmd_test_input(bool interactive = true) noexcept;
 void cmd_test_blk() noexcept;

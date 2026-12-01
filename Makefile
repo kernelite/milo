@@ -77,6 +77,7 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/ramfb_test.cpp \
     tests/host/virtio_ring_test.cpp \
     tests/host/virtio_bus_test.cpp \
+    tests/host/virtio_gpu_test.cpp \
     tests/host/virtio_net_test.cpp
 
 HOST_KERNEL_SRCS := \
@@ -88,6 +89,7 @@ HOST_KERNEL_SRCS := \
     kernel/drivers/virtio/VirtioMmioTransport.cpp \
     kernel/drivers/virtio/VirtioMmioBus.cpp \
     kernel/drivers/virtio/virtio_blk.cpp \
+    kernel/drivers/virtio/virtio_gpu.cpp \
     kernel/drivers/virtio/virtio_net.cpp \
     kernel/drivers/firmware/fw_cfg.cpp \
     kernel/drivers/video/framebuffer.cpp \
