@@ -1,3 +1,4 @@
+// File: kernel/uapi/input.hpp
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
@@ -54,6 +55,11 @@
 #undef KEY_RIGHT
 #undef KEY_DOWN
 #undef KEY_MAX
+#undef EVIOCGVERSION
+#undef EVIOCGID
+#undef EVIOCGNAME
+#undef EVIOCGBIT
+#undef EVIOCGABS
 #endif
 
 namespace Kernel::UAPI {
@@ -120,6 +126,75 @@ inline constexpr uint16_t KEY_MAX = 0x2FFU;
 inline constexpr int32_t KEY_VALUE_RELEASE = 0;
 inline constexpr int32_t KEY_VALUE_PRESS = 1;
 inline constexpr int32_t KEY_VALUE_REPEAT = 2;
+
+// Linux AArch64 (asm-generic/ioctl.h) evdev ioctl encoding:
+//   bits [7:0]   = nr (8 bits)
+//   bits [15:8]  = type ('E' = 0x45, 8 bits)
+//   bits [28:16] = size (13 bits on AArch64 Linux/musl)
+//   bits [31:30] = dir  (2 = _IOC_READ, 2 bits)
+inline constexpr int32_t EV_VERSION = 0x010001;
+inline constexpr uint64_t EVDEV_IOC_TYPE = 0x45ULL;
+inline constexpr uint64_t EVDEV_IOC_DIR_READ = 2ULL;
+inline constexpr uint64_t EVDEV_IOC_DIR_SHIFT = 30U;
+inline constexpr uint64_t EVDEV_IOC_SIZE_SHIFT = 16U;
+inline constexpr uint64_t EVDEV_IOC_SIZE_MASK = 0x1FFFULL;
+inline constexpr uint64_t EVDEV_IOC_NR_MASK = 0xFFULL;
+
+[[nodiscard]] constexpr uint64_t evdev_make_ioc_read(uint64_t nr, size_t payload_size) noexcept {
+    return (EVDEV_IOC_DIR_READ << EVDEV_IOC_DIR_SHIFT) |
+           ((static_cast<uint64_t>(payload_size) & EVDEV_IOC_SIZE_MASK) << EVDEV_IOC_SIZE_SHIFT) |
+           (EVDEV_IOC_TYPE << 8U) | (nr & EVDEV_IOC_NR_MASK);
+}
+
+inline constexpr uint64_t EVIOCGVERSION = evdev_make_ioc_read(0x01ULL, sizeof(int32_t));
+inline constexpr uint64_t EVIOCGID = evdev_make_ioc_read(0x02ULL, 8U);
+
+[[nodiscard]] constexpr uint64_t EVIOCGNAME(size_t max_len) noexcept {
+    return evdev_make_ioc_read(0x06ULL, max_len);
+}
+
+[[nodiscard]] constexpr uint64_t EVIOCGBIT(uint32_t ev_type, size_t max_len) noexcept {
+    return evdev_make_ioc_read(0x20ULL + static_cast<uint64_t>(ev_type), max_len);
+}
+
+[[nodiscard]] constexpr uint64_t EVIOCGABS(uint32_t abs_axis) noexcept {
+    return evdev_make_ioc_read(0x40ULL + static_cast<uint64_t>(abs_axis), 24U);
+}
+
+[[nodiscard]] constexpr bool evdev_is_gname(uint64_t request, size_t& out_len) noexcept {
+    const uint64_t nr = request & EVDEV_IOC_NR_MASK;
+    const uint64_t dir = (request >> EVDEV_IOC_DIR_SHIFT) & 0x3ULL;
+    const uint64_t type = (request >> 8U) & 0xFFULL;
+    if (nr != 0x06ULL || dir != EVDEV_IOC_DIR_READ || type != EVDEV_IOC_TYPE) {
+        return false;
+    }
+    out_len = static_cast<size_t>((request >> EVDEV_IOC_SIZE_SHIFT) & EVDEV_IOC_SIZE_MASK);
+    return true;
+}
+
+[[nodiscard]] constexpr bool evdev_is_gbit(uint64_t request, uint32_t& out_ev_type,
+                                           size_t& out_len) noexcept {
+    const uint64_t nr = request & EVDEV_IOC_NR_MASK;
+    const uint64_t dir = (request >> EVDEV_IOC_DIR_SHIFT) & 0x3ULL;
+    const uint64_t type = (request >> 8U) & 0xFFULL;
+    if (dir != EVDEV_IOC_DIR_READ || type != EVDEV_IOC_TYPE || nr < 0x20ULL || nr > 0x3FULL) {
+        return false;
+    }
+    out_ev_type = static_cast<uint32_t>(nr - 0x20ULL);
+    out_len = static_cast<size_t>((request >> EVDEV_IOC_SIZE_SHIFT) & EVDEV_IOC_SIZE_MASK);
+    return true;
+}
+
+[[nodiscard]] constexpr bool evdev_is_gabs(uint64_t request, uint32_t& out_abs_axis) noexcept {
+    const uint64_t nr = request & EVDEV_IOC_NR_MASK;
+    const uint64_t dir = (request >> EVDEV_IOC_DIR_SHIFT) & 0x3ULL;
+    const uint64_t type = (request >> 8U) & 0xFFULL;
+    if (dir != EVDEV_IOC_DIR_READ || type != EVDEV_IOC_TYPE || nr < 0x40ULL || nr > 0x7FULL) {
+        return false;
+    }
+    out_abs_axis = static_cast<uint32_t>(nr - 0x40ULL);
+    return true;
+}
 
 } // namespace Kernel::UAPI
 

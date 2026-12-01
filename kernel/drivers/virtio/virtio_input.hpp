@@ -111,6 +111,12 @@ class VirtioInputDevice final {
     [[nodiscard]] VirtioInputEvent* event_buffer_kva(size_t index) const noexcept;
     [[nodiscard]] SplitVirtqueue& event_queue() noexcept { return m_event_queue; }
     [[nodiscard]] SplitVirtqueue& status_queue() noexcept { return m_status_queue; }
+    [[nodiscard]] Input::InputQueue& event_stream_queue() noexcept {
+        return (m_target_queue != nullptr) ? *m_target_queue : m_device_queue;
+    }
+    [[nodiscard]] const Input::InputQueue& event_stream_queue() const noexcept {
+        return (m_target_queue != nullptr) ? *m_target_queue : m_device_queue;
+    }
     [[nodiscard]] uint64_t irq_count() const noexcept {
         return m_irq_count.load(std::memory_order_relaxed);
     }
@@ -138,6 +144,7 @@ class VirtioInputDevice final {
     [[nodiscard]] bool replenish_buffer(size_t buf_idx) noexcept;
 
     VirtioMmioSlot* m_slot{&m_owned_slot};
+    Input::InputQueue m_device_queue;
     Input::InputQueue* m_target_queue{nullptr};
     uintptr_t m_event_buf_paddr{0U};
     size_t m_num_buffers{0U};

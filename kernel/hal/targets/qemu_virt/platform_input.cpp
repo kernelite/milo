@@ -3,6 +3,7 @@
 
 #include "drivers/virtio/VirtioMmioBus.hpp"
 #include "drivers/virtio/virtio_input.hpp"
+#include "fs/devfs/devfs.hpp"
 #include "hal/platform.hpp"
 
 #include <cstddef>
@@ -20,7 +21,10 @@ bool bind_next_input_slot(Kernel::Drivers::Virtio::VirtioMmioSlot& slot,
     if (g_input_device_count >= MAX_PLATFORM_INPUT_DEVICES) {
         return false;
     }
-    if (g_input_devices[g_input_device_count].bind(slot)) {
+    const auto idx = static_cast<uint32_t>(g_input_device_count);
+    auto* const dev = &g_input_devices[g_input_device_count];
+    if (dev->bind(slot)) {
+        (void)Kernel::FS::devfs_register_input_event(idx, dev);
         ++g_input_device_count;
         return true;
     }

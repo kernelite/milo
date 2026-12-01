@@ -182,6 +182,7 @@ bool VirtioInputDevice::bind(VirtioMmioSlot& slot, uint16_t preferred_queue_size
         return false;
     }
 
+    m_device_queue.reset();
     m_slot = &slot;
     probe_device_capabilities();
 
@@ -254,7 +255,7 @@ bool VirtioInputDevice::bind(VirtioMmioSlot& slot, uint16_t preferred_queue_size
         }
     }
 
-    m_target_queue = (target_queue != nullptr) ? target_queue : &Input::InputQueue::instance();
+    m_target_queue = (target_queue != nullptr) ? target_queue : &m_device_queue;
     slot.complete_binding();
     m_initialized = true;
 
@@ -317,6 +318,7 @@ void VirtioInputDevice::shutdown() noexcept {
         m_owned_slot.reset_slot();
     }
     m_slot = &m_owned_slot;
+    m_device_queue.reset();
     m_target_queue = nullptr;
     m_num_buffers = 0U;
     m_device_kind = Input::InputDeviceKind::Unknown;
@@ -329,10 +331,11 @@ void VirtioInputDevice::shutdown() noexcept {
 }
 
 size_t VirtioInputDevice::poll_events() noexcept {
-    if (!m_initialized || m_slot == nullptr || m_target_queue == nullptr) {
+    if (!m_initialized || m_slot == nullptr) {
         return 0U;
     }
 
+    Input::InputQueue& out_queue = event_stream_queue();
     const Sync::IrqGuard irq_guard{};
     virtio_rmb();
 
@@ -360,7 +363,7 @@ size_t VirtioInputDevice::poll_events() noexcept {
                         .code = raw_ev->code,
                         .value = static_cast<int32_t>(raw_ev->value),
                     };
-                    m_target_queue->push(translated);
+                    out_queue.push(translated);
                     m_events_processed.fetch_add(1ULL, std::memory_order_relaxed);
                     ++drained;
                 }
