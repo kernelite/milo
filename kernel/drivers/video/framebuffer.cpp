@@ -79,6 +79,8 @@ void Framebuffer::destroy() noexcept {
     m_virt_base = 0U;
     m_size_bytes = 0U;
     m_num_pages = 0U;
+    m_flush_cb = nullptr;
+    m_flush_ctx = nullptr;
     m_initialized = false;
 }
 
@@ -87,6 +89,33 @@ void Framebuffer::flush() const noexcept {
         return;
     }
     HAL::get_cpu().flush_dcache_range(m_virt_base, m_size_bytes);
+    if (m_flush_cb != nullptr) {
+        m_flush_cb(0U, 0U, m_geometry.width, m_geometry.height, m_flush_ctx);
+    }
+}
+
+void Framebuffer::flush_rect(uint32_t x_pos, uint32_t y_pos, uint32_t rect_w,
+                             uint32_t rect_h) const noexcept {
+    if (!m_initialized || m_virt_base == 0U || m_size_bytes == 0U || x_pos >= m_geometry.width ||
+        y_pos >= m_geometry.height || rect_w == 0U || rect_h == 0U) {
+        return;
+    }
+
+    const uint32_t max_w = m_geometry.width - x_pos;
+    const uint32_t max_h = m_geometry.height - y_pos;
+    const uint32_t clamped_w = (rect_w < max_w) ? rect_w : max_w;
+    const uint32_t clamped_h = (rect_h < max_h) ? rect_h : max_h;
+
+    const size_t start_off = (static_cast<size_t>(y_pos) * static_cast<size_t>(m_geometry.stride)) +
+                             (static_cast<size_t>(x_pos) * sizeof(uint32_t));
+    const size_t span_bytes =
+        (static_cast<size_t>(clamped_h - 1U) * static_cast<size_t>(m_geometry.stride)) +
+        (static_cast<size_t>(clamped_w) * sizeof(uint32_t));
+    HAL::get_cpu().flush_dcache_range(m_virt_base + start_off, span_bytes);
+
+    if (m_flush_cb != nullptr) {
+        m_flush_cb(x_pos, y_pos, clamped_w, clamped_h, m_flush_ctx);
+    }
 }
 
 void Framebuffer::clear(uint32_t color) const noexcept {
