@@ -37,9 +37,21 @@ extern "C" {
 extern char _text_start[];
 // NOLINTNEXTLINE(bugprone-reserved-identifier)
 extern char __bss_end[];
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp)
+extern void (*__init_array_start[])() noexcept;
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp)
+extern void (*__init_array_end[])() noexcept;
 }
 
 namespace {
+
+void run_init_array() noexcept {
+    for (void (**ctor)() noexcept = __init_array_start; ctor < __init_array_end; ++ctor) {
+        if (*ctor != nullptr) {
+            (*ctor)();
+        }
+    }
+}
 
 void print_str(const char* str) noexcept {
     size_t len = 0;
@@ -213,6 +225,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
 
     // Stage 1: Early Console Init (PL011 UART @ 0x09000000 via physical MMIO)
     HAL::get_console().init();
+    run_init_array();
     print_str("[KERNEL] Core HAL initialised successfully.\r\n");
     print_str("[BOOT] DTB Pointer: ");
     print_hex64(dtb_paddr);

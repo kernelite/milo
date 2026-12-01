@@ -118,6 +118,9 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
         if (offset > (UINT64_MAX - length)) {
             return ERR_EINVAL;
         }
+        if (static_cast<int64_t>(raw_fd) < 0) {
+            return ERR_EINVAL;
+        }
         if (raw_fd > static_cast<uint64_t>(INT32_MAX)) {
             return ERR_EBADF;
         }
