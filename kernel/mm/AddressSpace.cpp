@@ -71,7 +71,22 @@ AddressSpace& AddressSpace::operator=(AddressSpace&& other) noexcept {
 
 void AddressSpace::clear_vmas() noexcept {
     if (m_vmas != nullptr) {
+        const size_t page_size = HAL::get_platform_info().page_size;
+        const uintptr_t page_mask = page_size - 1U;
+
         for (size_t idx = 0U; idx < m_vma_count; ++idx) {
+            if (m_vmas[idx].inode != nullptr && m_vmas[idx].inode->is_chr() &&
+                (m_vmas[idx].map_flags & Kernel::UAPI::MAP_SHARED) != 0ULL) {
+                for (uintptr_t page_vaddr = m_vmas[idx].start_vaddr;
+                     page_vaddr < m_vmas[idx].end_vaddr; page_vaddr += page_size) {
+                    uintptr_t out_paddr = 0U;
+                    HAL::PageFlags out_flags = HAL::PageFlags::None;
+                    if (query_user_page(page_vaddr, out_paddr, out_flags)) {
+                        (void)unmap_user_page(page_vaddr);
+                        Kernel::MM::page_put(out_paddr & ~page_mask);
+                    }
+                }
+            }
             release_vma_inode(m_vmas[idx]);
             m_vmas[idx] = Vma{};
         }

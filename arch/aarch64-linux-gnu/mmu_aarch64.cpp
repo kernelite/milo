@@ -42,6 +42,7 @@ constexpr uint64_t DESC_PXN = 1ULL << 53U;
 constexpr uint64_t DESC_UXN = 1ULL << 54U;
 constexpr uint64_t DESC_COW = 1ULL << 55U;
 constexpr uint64_t PTE_DEMAND_ZERO = 1ULL << 56U;
+constexpr uint64_t DESC_SHARED = 1ULL << 57U;
 constexpr uint64_t PTE_DZ_FLAGS_SHIFT = 8U;
 constexpr uint64_t PTE_DZ_FLAGS_MASK = 0xFFULL << PTE_DZ_FLAGS_SHIFT;
 
@@ -236,7 +237,9 @@ bool map_page_in_root_with_cow(uint64_t* root_l0, uintptr_t virt_addr, uintptr_t
     uint64_t desc = (phys_addr & TABLE_ADDR_MASK) | DESC_TYPE_TABLE; // Valid + Page Descriptor
     desc |= DESC_AF;
 
-    const bool is_write = mark_cow ? false : HAL::has_flag(flags, HAL::PageFlags::Write);
+    const bool is_shared = HAL::has_flag(flags, HAL::PageFlags::Shared);
+    const bool is_write =
+        (mark_cow && !is_shared) ? false : HAL::has_flag(flags, HAL::PageFlags::Write);
     const bool is_user = HAL::has_flag(flags, HAL::PageFlags::User);
     const bool is_exec = HAL::has_flag(flags, HAL::PageFlags::Execute);
     const bool is_device = HAL::has_flag(flags, HAL::PageFlags::Device);
@@ -264,8 +267,11 @@ bool map_page_in_root_with_cow(uint64_t* root_l0, uintptr_t virt_addr, uintptr_t
         desc |= DESC_UXN;
     }
 
-    if (mark_cow) {
+    if (mark_cow && !is_shared) {
         desc |= DESC_COW;
+    }
+    if (is_shared) {
+        desc |= DESC_SHARED;
     }
 
     l3_table[l3_idx] = desc;
@@ -538,6 +544,9 @@ bool AddressSpaceBackend::resolve_cow_page(uintptr_t root_paddr, uintptr_t vaddr
     } else {
         user_rw_flags |= HAL::PageFlags::Cacheable;
     }
+    if ((raw_pte & DESC_SHARED) != 0ULL) {
+        user_rw_flags |= HAL::PageFlags::Shared;
+    }
 
     const uintptr_t page_offset = vaddr & (Arch::AArch64::PAGE_SIZE - 1U);
     if (page->has_shared_refs()) {
@@ -748,6 +757,9 @@ bool AddressSpaceBackend::query_user_page(uintptr_t root_paddr, uintptr_t vaddr,
     }
     if ((l3_desc & UXN_BIT) == 0ULL) {
         flags |= HAL::PageFlags::Execute;
+    }
+    if ((l3_desc & DESC_SHARED) != 0ULL) {
+        flags |= HAL::PageFlags::Shared;
     }
 
     const uint64_t attr_idx = (l3_desc >> 2U) & ATTR_INDEX_MASK;
@@ -966,20 +978,19 @@ bool AddressSpaceBackend::clone_user_space(uintptr_t src_root, uintptr_t dst_roo
 
                 const uintptr_t src_page_paddr = src_desc & TABLE_ADDR_MASK;
 
-                // If the page is writable (AP[2] == 0), downgrade it to Read-Only and mark as CoW
-                if ((src_desc & AP_RO_BIT) == 0ULL) {
-                    src_desc |= AP_RO_BIT; // Make Read-Only
-                    src_desc |= DESC_COW;  // Mark as CoW
-
-                    // Update parent PTE
-                    src_l3[i3] = src_desc;
-                    flush_dcache_range(reinterpret_cast<uintptr_t>(&src_l3[i3]), sizeof(uint64_t));
+                if ((src_desc & DESC_SHARED) == 0ULL) {
+                    // Private writable page: downgrade to Read-Only and mark as CoW
+                    if ((src_desc & AP_RO_BIT) == 0ULL) {
+                        src_desc |= AP_RO_BIT;
+                        src_desc |= DESC_COW;
+                        src_l3[i3] = src_desc;
+                        flush_dcache_range(reinterpret_cast<uintptr_t>(&src_l3[i3]),
+                                           sizeof(uint64_t));
+                    }
                 }
 
-                // Map the exact same physical frame into the child's L3 table
+                // Map the physical frame into child's L3 table and retain a PFA ref
                 dst_l3[i3] = src_desc;
-
-                // Increment the physical frame's reference count
                 Kernel::MM::page_get(src_page_paddr);
             }
 
@@ -1062,6 +1073,10 @@ bool AddressSpaceBackend::protect_user_page(uintptr_t root_paddr, uintptr_t vadd
         l3_desc = (l3_desc & ~(1ULL << 54U)) | (1ULL << 53U);
     } else {
         l3_desc = (l3_desc & ~(1ULL << 53U)) | (1ULL << 54U);
+    }
+
+    if (HAL::has_flag(flags, HAL::PageFlags::Shared)) {
+        l3_desc |= DESC_SHARED;
     }
 
     l3_table[l3_idx] = l3_desc;

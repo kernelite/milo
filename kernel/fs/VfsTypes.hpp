@@ -189,6 +189,7 @@ inline constexpr int32_t kEfault = -14;
 inline constexpr int32_t kEbusy = -16;
 inline constexpr int32_t kEexist = -17;
 inline constexpr int32_t kExdev = -18;
+inline constexpr int32_t kEnodev = -19;
 inline constexpr int32_t kEnotdir = -20;
 inline constexpr int32_t kEisdir = -21;
 inline constexpr int32_t kEinval = -22;

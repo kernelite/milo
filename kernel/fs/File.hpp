@@ -5,6 +5,14 @@
 
 #include "fs/VfsTypes.hpp"
 
+namespace HAL {
+enum class PageFlags : uint8_t;
+} // namespace HAL
+
+namespace Kernel::MM {
+class AddressSpace;
+} // namespace Kernel::MM
+
 namespace Kernel::FS {
 
 struct FileOperations {
@@ -17,6 +25,8 @@ struct FileOperations {
     int32_t (*fsync)(File* file, int32_t datasync){nullptr};
     int32_t (*readdir)(File* file, DirEntryInfo* out_entry){nullptr};
     int16_t (*poll)(File* file, int16_t events){nullptr};
+    int32_t (*mmap)(File* file, Kernel::MM::AddressSpace& as, uintptr_t vaddr, size_t length,
+                    HAL::PageFlags page_flags, uint64_t file_offset){nullptr};
 };
 
 class File final {

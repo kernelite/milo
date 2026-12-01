@@ -31,7 +31,7 @@ LDFLAGS  := -nostdlib -T arch/$(ARCH)/linker.ld
 # Source lists appended by arch.mk and kernel.mk
 SRCS_CXX :=
 SRCS_ASM :=
-SRCS_C   := user/hello_musl.c user/hello_dyn.c
+SRCS_C   := user/hello_musl.c user/hello_dyn.c user/fb_test.c
 
 # Include architecture and core modules
 include arch/$(ARCH)/arch.mk
@@ -67,6 +67,7 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/vma_test.cpp \
     tests/host/elf_interp_test.cpp \
     tests/host/ext2_test.cpp \
+    tests/host/fb0_devfs_test.cpp \
     tests/host/pfa_test.cpp \
     tests/host/vfs_test.cpp \
     tests/host/rootfs_test.cpp \
@@ -114,6 +115,7 @@ HOST_KERNEL_SRCS := \
     kernel/process/scheduler.cpp \
     kernel/process/stack_builder.cpp \
     kernel/process/wait_queue.cpp \
+    kernel/syscalls/FileSyscalls.cpp \
     kernel/syscalls/MemorySyscalls.cpp \
     kernel/syscalls/SyscallHelpers.cpp
 
@@ -195,6 +197,7 @@ HAS_MUSL_CC   := $(wildcard $(MUSL_CC))
 MUSL_SYSROOT  := /opt/aarch64-musl
 MUSL_USER_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/hello_musl)
 DYN_USER_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/hello_dyn)
+FB_USER_BIN   := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/fb_test)
 MUSL_LDSO_LIB := $(wildcard $(MUSL_SYSROOT)/lib/libc.so)
 LINUX_VER := 6.6.63
 
@@ -223,6 +226,10 @@ $(BUILD_DIR)/user/hello_musl: user/hello_musl.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -O2 -Wall -Wextra $< -o $@
 
+$(BUILD_DIR)/user/fb_test: user/fb_test.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -O2 -Wall -Wextra $< -o $@
+
 # --- BusyBox Initrd (initrds/busybox.cpio) ---
 BUSYBOX_VER := 1.36.1
 BUSYBOX_BIN := $(BUILD_DIR)/busybox-$(BUSYBOX_VER)/busybox
@@ -238,7 +245,7 @@ $(BUSYBOX_BIN):
 		sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config && \
 		$(MAKE) -j$$(nproc) CROSS_COMPILE=aarch64-linux-musl- CC="$(MUSL_CC)"
 
-$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(wildcard $(BUSYBOX_BIN))
+$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(wildcard $(BUSYBOX_BIN))
 	@rm -rf $(BUSYBOX_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(BUSYBOX_ROOTFS_DIR)/bin $(BUSYBOX_ROOTFS_DIR)/lib $(BUSYBOX_ROOTFS_DIR)/dev $(BUSYBOX_ROOTFS_DIR)/proc $(BUSYBOX_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BUSYBOX_ROOTFS_DIR)/init.txt
@@ -248,6 +255,9 @@ $(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(wild
 	fi
 	@if [ -f "$(BUILD_DIR)/user/hello_dyn" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/hello_dyn $(BUSYBOX_ROOTFS_DIR)/bin/hello_dyn; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/fb_test" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/fb_test $(BUSYBOX_ROOTFS_DIR)/bin/fb_test; \
 	fi
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
 		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BUSYBOX_ROOTFS_DIR)/lib/libc.so && \
@@ -291,7 +301,7 @@ $(BASH_BIN):
 		$(MAKE) -j$$(nproc) && \
 		aarch64-linux-musl-strip bash
 
-$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(BASH_BIN)
+$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(BASH_BIN)
 	@rm -rf $(BASH_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(BASH_ROOTFS_DIR)/bin $(BASH_ROOTFS_DIR)/lib $(BASH_ROOTFS_DIR)/dev $(BASH_ROOTFS_DIR)/proc $(BASH_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BASH_ROOTFS_DIR)/init.txt
@@ -301,6 +311,9 @@ $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(BASH_BI
 	fi
 	@if [ -f "$(BUILD_DIR)/user/hello_dyn" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/hello_dyn $(BASH_ROOTFS_DIR)/bin/hello_dyn; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/fb_test" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/fb_test $(BASH_ROOTFS_DIR)/bin/fb_test; \
 	fi
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
 		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BASH_ROOTFS_DIR)/lib/libc.so && \

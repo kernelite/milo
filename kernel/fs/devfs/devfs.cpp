@@ -3,15 +3,22 @@
 
 #include "fs/devfs/devfs.hpp"
 
+#include "drivers/video/framebuffer.hpp"
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
+#include "hal/mmu.hpp"
+#include "hal/platform.hpp"
 #include "hal/targets/qemu_virt/timer.hpp"
 #include "mm/AddressSpace.hpp"
+#include "mm/pfa.hpp"
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
+#include "uapi/fb.hpp"
 #include "uapi/sys.hpp"
 #include "uapi/termios.hpp"
+
+#include <cstring>
 
 namespace Kernel::FS {
 
@@ -401,7 +408,261 @@ class ConsoleTty final {
 Superblock* g_devfs_sb = nullptr;
 Inode* g_console_inode = nullptr;
 uint64_t g_next_devfs_ino = 10ULL;
+bool g_fb0_registered = false;
 ConsoleTty g_console_tty{};
+
+[[nodiscard]] Kernel::Drivers::Video::Framebuffer* active_fb0() noexcept {
+    auto* const fb = HAL::Platform::primary_framebuffer();
+    if (fb == nullptr || !fb->is_initialized() || fb->virt_base() == 0U || fb->phys_base() == 0U ||
+        fb->size_bytes() == 0U) {
+        return nullptr;
+    }
+    return fb;
+}
+
+[[nodiscard]] linux_fb_var_screeninfo
+build_var_screeninfo(const Kernel::Drivers::Video::Framebuffer& fb) noexcept {
+    const bool has_alpha = (fb.format() == Kernel::Drivers::Video::PixelFormat::ARGB8888);
+    linux_fb_var_screeninfo var{};
+    var.xres = fb.width();
+    var.yres = fb.height();
+    var.xres_virtual = fb.width();
+    var.yres_virtual = fb.height();
+    var.xoffset = 0U;
+    var.yoffset = 0U;
+    var.bits_per_pixel = fb.geometry().bpp() * 8U;
+    var.grayscale = 0U;
+    var.red = linux_fb_bitfield{.offset = 16U, .length = 8U, .msb_right = 0U};
+    var.green = linux_fb_bitfield{.offset = 8U, .length = 8U, .msb_right = 0U};
+    var.blue = linux_fb_bitfield{.offset = 0U, .length = 8U, .msb_right = 0U};
+    var.transp = has_alpha ? linux_fb_bitfield{.offset = 24U, .length = 8U, .msb_right = 0U}
+                           : linux_fb_bitfield{.offset = 0U, .length = 0U, .msb_right = 0U};
+    return var;
+}
+
+[[nodiscard]] linux_fb_fix_screeninfo
+build_fix_screeninfo(const Kernel::Drivers::Video::Framebuffer& fb) noexcept {
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const uint32_t mapped_len = static_cast<uint32_t>(fb.allocated_pages() * page_size);
+    linux_fb_fix_screeninfo fix{};
+    static constexpr char kFb0Id[] = "milo-fb0";
+    std::memcpy(fix.id, kFb0Id, sizeof(kFb0Id));
+    fix.smem_start = 0ULL;
+    fix.smem_len = mapped_len;
+    fix.type = Kernel::UAPI::FB_TYPE_PACKED_PIXELS;
+    fix.type_aux = 0U;
+    fix.visual = Kernel::UAPI::FB_VISUAL_TRUECOLOR;
+    fix.xpanstep = 0U;
+    fix.ypanstep = 0U;
+    fix.ywrapstep = 0U;
+    fix.line_length = fb.stride();
+    fix.mmio_start = 0ULL;
+    fix.mmio_len = 0U;
+    fix.accel = Kernel::UAPI::FB_ACCEL_NONE;
+    return fix;
+}
+
+int64_t fb0_read(File* /*file*/, void* buf, size_t count, uint64_t* offset) noexcept {
+    if (offset == nullptr) {
+        return kEinval;
+    }
+    auto* const fb = active_fb0();
+    if (fb == nullptr) {
+        return kEnodev;
+    }
+    if (count == 0U) {
+        return 0;
+    }
+    if (buf == nullptr) {
+        return kEinval;
+    }
+    if (*offset >= fb->size_bytes()) {
+        return 0;
+    }
+
+    const size_t avail = fb->size_bytes() - static_cast<size_t>(*offset);
+    const size_t to_copy = (count < avail) ? count : avail;
+    std::memcpy(buf, reinterpret_cast<const void*>(fb->virt_base() + static_cast<size_t>(*offset)),
+                to_copy);
+    *offset += to_copy;
+    return static_cast<int64_t>(to_copy);
+}
+
+int64_t fb0_write(File* /*file*/, const void* buf, size_t count, uint64_t* offset) noexcept {
+    if (offset == nullptr) {
+        return kEinval;
+    }
+    auto* const fb = active_fb0();
+    if (fb == nullptr) {
+        return kEnodev;
+    }
+    if (count == 0U) {
+        return 0;
+    }
+    if (buf == nullptr) {
+        return kEinval;
+    }
+    if (*offset >= fb->size_bytes()) {
+        return kEnospc;
+    }
+
+    const size_t avail = fb->size_bytes() - static_cast<size_t>(*offset);
+    const size_t to_copy = (count < avail) ? count : avail;
+    std::memcpy(reinterpret_cast<void*>(fb->virt_base() + static_cast<size_t>(*offset)), buf,
+                to_copy);
+    *offset += to_copy;
+    fb->flush();
+    return static_cast<int64_t>(to_copy);
+}
+
+int64_t fb0_lseek(File* file, int64_t offset, SeekWhence whence) noexcept {
+    if (file == nullptr || !file->is_active()) {
+        return kEbadf;
+    }
+    auto* const fb = active_fb0();
+    if (fb == nullptr) {
+        return kEnodev;
+    }
+
+    int64_t base = 0;
+    switch (whence) {
+    case SeekWhence::kSet:
+        base = 0;
+        break;
+    case SeekWhence::kCur:
+        base = static_cast<int64_t>(file->get_offset());
+        break;
+    case SeekWhence::kEnd:
+        base = static_cast<int64_t>(fb->size_bytes());
+        break;
+    default:
+        return kEinval;
+    }
+
+    const int64_t target = base + offset;
+    if (target < 0) {
+        return kEinval;
+    }
+    file->set_offset(static_cast<uint64_t>(target));
+    return target;
+}
+
+int32_t fb0_ioctl(File* /*file*/, uint64_t request, uint64_t arg) noexcept {
+    auto* const fb = active_fb0();
+    if (fb == nullptr) {
+        return kEnodev;
+    }
+
+    auto* const proc = Kernel::Process::Process::current();
+    const uintptr_t root_paddr = (proc != nullptr) ? proc->address_space().root_paddr()
+                                                   : Kernel::MM::AddressSpace::current_root_paddr();
+    const auto user_arg = static_cast<uintptr_t>(arg);
+
+    switch (request) {
+    case Kernel::UAPI::FBIOGET_VSCREENINFO: {
+        const linux_fb_var_screeninfo var = build_var_screeninfo(*fb);
+        const int64_t res = Kernel::MM::copy_to_user(root_paddr, user_arg, &var, sizeof(var));
+        return (res < 0) ? kEfault : kOk;
+    }
+
+    case Kernel::UAPI::FBIOPUT_VSCREENINFO: {
+        linux_fb_var_screeninfo req_var{};
+        const int64_t copy_res =
+            Kernel::MM::copy_from_user(root_paddr, &req_var, user_arg, sizeof(req_var));
+        if (copy_res < 0) {
+            return kEfault;
+        }
+        if (req_var.xres != fb->width() || req_var.yres != fb->height() ||
+            req_var.bits_per_pixel != (fb->geometry().bpp() * 8U)) {
+            return kEinval;
+        }
+        const linux_fb_var_screeninfo out_var = build_var_screeninfo(*fb);
+        const int64_t out_res =
+            Kernel::MM::copy_to_user(root_paddr, user_arg, &out_var, sizeof(out_var));
+        if (out_res < 0) {
+            return kEfault;
+        }
+        fb->flush();
+        return kOk;
+    }
+
+    case Kernel::UAPI::FBIOGET_FSCREENINFO: {
+        const linux_fb_fix_screeninfo fix = build_fix_screeninfo(*fb);
+        const int64_t res = Kernel::MM::copy_to_user(root_paddr, user_arg, &fix, sizeof(fix));
+        return (res < 0) ? kEfault : kOk;
+    }
+
+    case Kernel::UAPI::FBIOPAN_DISPLAY:
+    case Kernel::UAPI::FBIO_FLUSH: {
+        fb->flush();
+        return kOk;
+    }
+
+    default:
+        return kEinval;
+    }
+}
+
+int32_t fb0_fsync(File* /*file*/, int32_t /*datasync*/) noexcept {
+    auto* const fb = active_fb0();
+    if (fb == nullptr) {
+        return kEnodev;
+    }
+    fb->flush();
+    return kOk;
+}
+
+int32_t fb0_mmap(File* /*file*/, Kernel::MM::AddressSpace& as, uintptr_t vaddr, size_t length,
+                 HAL::PageFlags page_flags, uint64_t file_offset) noexcept {
+    auto* const fb = active_fb0();
+    if (fb == nullptr) {
+        return kEnodev;
+    }
+
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const uintptr_t page_mask = page_size - 1U;
+    if (length == 0U || (length & page_mask) != 0U ||
+        (file_offset & static_cast<uint64_t>(page_mask)) != 0ULL) {
+        return kEinval;
+    }
+
+    const uint64_t len_u64 = static_cast<uint64_t>(length);
+    if (file_offset > (UINT64_MAX - len_u64)) {
+        return kEinval;
+    }
+
+    const uint64_t fb_span_bytes =
+        static_cast<uint64_t>(fb->allocated_pages()) * static_cast<uint64_t>(page_size);
+    if ((file_offset + len_u64) > fb_span_bytes) {
+        return kEinval;
+    }
+
+    const size_t num_pages = length / page_size;
+    const HAL::PageFlags normal_shared_flags = (page_flags & ~HAL::PageFlags::Device) |
+                                               HAL::PageFlags::User | HAL::PageFlags::Read |
+                                               HAL::PageFlags::Shared | HAL::PageFlags::Cacheable;
+
+    const uintptr_t base_paddr = fb->phys_base() + static_cast<uintptr_t>(file_offset);
+
+    for (size_t idx = 0U; idx < num_pages; ++idx) {
+        const uintptr_t page_paddr = base_paddr + (idx * page_size);
+        const uintptr_t page_vaddr = vaddr + (idx * page_size);
+
+        Kernel::MM::page_get(page_paddr);
+        if (!as.map_user_page(page_vaddr, page_paddr, normal_shared_flags)) {
+            Kernel::MM::page_put(page_paddr);
+            for (size_t back = 0U; back < idx; ++back) {
+                const uintptr_t prev_paddr = base_paddr + (back * page_size);
+                const uintptr_t prev_vaddr = vaddr + (back * page_size);
+                (void)as.unmap_user_page(prev_vaddr);
+                Kernel::MM::page_put(prev_paddr);
+            }
+            return kEnomem;
+        }
+    }
+
+    return kOk;
+}
 
 int64_t console_read(File* file, void* buf, size_t count, uint64_t* /*offset*/) noexcept {
     return g_console_tty.read(file, buf, count);
@@ -486,6 +747,7 @@ const FileOperations kDevfsDirFileOps{
     .fsync = nullptr,
     .readdir = devfs_readdir,
     .poll = nullptr,
+    .mmap = nullptr,
 };
 
 const FileOperations kConsoleFileOps{
@@ -498,6 +760,7 @@ const FileOperations kConsoleFileOps{
     .fsync = nullptr,
     .readdir = nullptr,
     .poll = console_poll,
+    .mmap = nullptr,
 };
 
 const FileOperations kDevNullFileOps{
@@ -510,6 +773,20 @@ const FileOperations kDevNullFileOps{
     .fsync = nullptr,
     .readdir = nullptr,
     .poll = nullptr,
+    .mmap = nullptr,
+};
+
+const FileOperations kFb0FileOps{
+    .read = fb0_read,
+    .write = fb0_write,
+    .open = nullptr,
+    .release = nullptr,
+    .lseek = fb0_lseek,
+    .ioctl = fb0_ioctl,
+    .fsync = fb0_fsync,
+    .readdir = nullptr,
+    .poll = nullptr,
+    .mmap = fb0_mmap,
 };
 
 } // namespace
@@ -518,6 +795,7 @@ void devfs_reset() noexcept {
     g_devfs_sb = nullptr;
     g_console_inode = nullptr;
     g_next_devfs_ino = 10ULL;
+    g_fb0_registered = false;
     console_reset_tty();
 }
 
@@ -559,6 +837,15 @@ int32_t devfs_register_chrdev(StringView name, uint32_t mode, uint64_t rdev,
         g_console_inode = raw_inode;
     }
     return kOk;
+}
+
+void devfs_register_fb0() noexcept {
+    if (g_fb0_registered || active_fb0() == nullptr) {
+        return;
+    }
+    if (devfs_register_chrdev("fb0", 0660U, Kernel::UAPI::FB0_RDEV, &kFb0FileOps) == kOk) {
+        g_fb0_registered = true;
+    }
 }
 
 int32_t devfs_init_and_mount() noexcept {
@@ -609,7 +896,12 @@ int32_t devfs_init_and_mount() noexcept {
     if (reg_res != kOk) {
         return reg_res;
     }
-    return devfs_register_chrdev("null", 0666U, 0x0103ULL, &kDevNullFileOps);
+    reg_res = devfs_register_chrdev("null", 0666U, 0x0103ULL, &kDevNullFileOps);
+    if (reg_res != kOk) {
+        return reg_res;
+    }
+    devfs_register_fb0();
+    return kOk;
 }
 
 int32_t devfs_open_console(uint32_t flags, File** out_file) noexcept {

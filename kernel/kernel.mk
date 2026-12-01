@@ -16,6 +16,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/shell/tests/test_common.cpp \
             kernel/shell/tests/test_virtio.cpp \
             kernel/shell/tests/test_gpu.cpp \
+            kernel/shell/tests/test_fb.cpp \
             kernel/shell/tests/test_net.cpp \
             kernel/shell/tests/test_blk.cpp \
             kernel/shell/tests/test_vmm.cpp \

@@ -19,6 +19,9 @@ void devfs_reset() noexcept;
 [[nodiscard]] int32_t devfs_register_chrdev(StringView name, uint32_t mode, uint64_t rdev,
                                             const FileOperations* f_ops) noexcept;
 
+// Registers `/dev/fb0` backed by HAL::Platform::primary_framebuffer() when available.
+void devfs_register_fb0() noexcept;
+
 // Opens a File backed by `/dev/console` (used for initial stdio FDs 0, 1, 2).
 [[nodiscard]] int32_t devfs_open_console(uint32_t flags, File** out_file) noexcept;
 

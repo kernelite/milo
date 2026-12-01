@@ -105,6 +105,7 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
     }
 
     const bool is_anon = (flags & MAP_ANONYMOUS) != 0U;
+    Kernel::FS::File* backing_file = nullptr;
     Kernel::FS::Inode* backing_inode = nullptr;
 
     if (is_anon) {
@@ -130,21 +131,34 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
             return ERR_EBADF;
         }
 
-        Kernel::FS::File* const file = desc->file();
-        backing_inode = file->get_inode();
+        backing_file = desc->file();
+        backing_inode = backing_file->get_inode();
         if (backing_inode == nullptr) {
             return ERR_EBADF;
         }
 
-        if ((prot & PROT_READ) != 0U && !desc->is_readable()) {
-            return ERR_EACCES;
-        }
-        if ((prot & PROT_WRITE) != 0U && has_shared && !desc->is_writable()) {
-            return ERR_EACCES;
-        }
-        if ((prot & PROT_WRITE) != 0U && has_shared && backing_inode->get_sb() != nullptr &&
-            backing_inode->get_sb()->is_read_only()) {
-            return ERR_EROFS;
+        if (backing_inode->is_chr()) {
+            if (backing_file->get_f_ops() == nullptr ||
+                backing_file->get_f_ops()->mmap == nullptr) {
+                return ERR_ENODEV;
+            }
+            if (!has_shared) {
+                return ERR_EINVAL;
+            }
+            if ((prot & PROT_WRITE) != 0U && !desc->is_writable()) {
+                return ERR_EACCES;
+            }
+        } else {
+            if ((prot & PROT_READ) != 0U && !desc->is_readable()) {
+                return ERR_EACCES;
+            }
+            if ((prot & PROT_WRITE) != 0U && has_shared && !desc->is_writable()) {
+                return ERR_EACCES;
+            }
+            if ((prot & PROT_WRITE) != 0U && has_shared && backing_inode->get_sb() != nullptr &&
+                backing_inode->get_sb()->is_read_only()) {
+                return ERR_EROFS;
+            }
         }
     }
 
@@ -239,13 +253,28 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
         return ERR_ENOMEM;
     }
 
-    const HAL::PageFlags page_flags = prot_to_page_flags(prot);
+    HAL::PageFlags page_flags = prot_to_page_flags(prot);
+    if (has_shared) {
+        page_flags |= HAL::PageFlags::Shared;
+    }
     const uint64_t recorded_map_flags =
         (flags & (MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS)) | (is_anon ? MAP_ANONYMOUS : 0ULL);
 
     if (!proc->address_space().add_vma(map_start, map_end, page_flags, prot, recorded_map_flags,
                                        backing_inode, is_anon ? 0ULL : offset)) {
         return ERR_ENOMEM;
+    }
+
+    if (!is_anon && backing_inode != nullptr && backing_inode->is_chr() &&
+        backing_file != nullptr && backing_file->get_f_ops() != nullptr &&
+        backing_file->get_f_ops()->mmap != nullptr) {
+        const int32_t mmap_rc =
+            backing_file->get_f_ops()->mmap(backing_file, proc->address_space(), map_start,
+                                            static_cast<size_t>(length), page_flags, offset);
+        if (mmap_rc != 0) {
+            (void)proc->address_space().unmap_vma_range(map_start, map_end);
+            return mmap_rc;
+        }
     }
 
     if (used_arena_bump) {
@@ -337,7 +366,11 @@ int64_t sys_mprotect(uintptr_t addr, uint64_t length, uint64_t prot) noexcept {
         uintptr_t mapped_paddr = 0U;
         HAL::PageFlags mapped_flags = HAL::PageFlags::None;
         if (proc->address_space().query_user_page(page_vaddr, mapped_paddr, mapped_flags)) {
-            (void)proc->address_space().protect_user_page(page_vaddr, page_flags);
+            const HAL::PageFlags final_flags =
+                page_flags |
+                (HAL::has_flag(mapped_flags, HAL::PageFlags::Shared) ? HAL::PageFlags::Shared
+                                                                     : HAL::PageFlags::None);
+            (void)proc->address_space().protect_user_page(page_vaddr, final_flags);
         }
     }
 
