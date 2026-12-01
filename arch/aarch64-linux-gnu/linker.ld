@@ -45,6 +45,11 @@ SECTIONS
     .data : ALIGN(16) {
         _data_start = .;
         *(.data .data.*)
+        . = ALIGN(8);
+        __init_array_start = .;
+        KEEP(*(.init_array))
+        KEEP(*(.init_array.*))
+        __init_array_end = .;
         _data_end = .;
     } :data
 

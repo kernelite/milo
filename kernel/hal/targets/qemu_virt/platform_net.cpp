@@ -7,20 +7,34 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 
 namespace {
 
-Kernel::Drivers::Virtio::VirtioNetDevice
-    g_net_devs[Kernel::Drivers::Virtio::MAX_VIRTIO_MMIO_SLOTS]{};
+alignas(Kernel::Drivers::Virtio::VirtioNetDevice) unsigned char g_net_devs_storage
+    [sizeof(Kernel::Drivers::Virtio::VirtioNetDevice) *
+     Kernel::Drivers::Virtio::MAX_VIRTIO_MMIO_SLOTS]{};
+Kernel::Drivers::Virtio::VirtioNetDevice* g_net_devs = nullptr;
 size_t g_net_dev_count = 0U;
+
+Kernel::Drivers::Virtio::VirtioNetDevice* net_dev_at(size_t idx) noexcept {
+    if (g_net_devs == nullptr) {
+        g_net_devs =
+            reinterpret_cast<Kernel::Drivers::Virtio::VirtioNetDevice*>(g_net_devs_storage);
+        for (size_t i = 0U; i < Kernel::Drivers::Virtio::MAX_VIRTIO_MMIO_SLOTS; ++i) {
+            new (&g_net_devs[i]) Kernel::Drivers::Virtio::VirtioNetDevice{};
+        }
+    }
+    return &g_net_devs[idx];
+}
 
 bool bind_net_slot(Kernel::Drivers::Virtio::VirtioMmioSlot& slot, void* context) noexcept {
     auto* const count_ptr = static_cast<size_t*>(context);
     if (count_ptr == nullptr || *count_ptr >= Kernel::Drivers::Virtio::MAX_VIRTIO_MMIO_SLOTS) {
         return false;
     }
-    auto& dev = g_net_devs[*count_ptr];
-    if (!dev.bind(slot)) {
+    auto* const dev = net_dev_at(*count_ptr);
+    if (!dev->bind(slot)) {
         return false;
     }
     ++(*count_ptr);
@@ -46,7 +60,7 @@ void init_network_devices(uintptr_t dtb_paddr) noexcept {
 }
 
 Kernel::Net::NetworkDevice* primary_network_device() noexcept {
-    return (g_net_dev_count > 0U) ? &g_net_devs[0] : nullptr;
+    return (g_net_dev_count > 0U) ? net_dev_at(0U) : nullptr;
 }
 
 size_t network_device_count() noexcept {
@@ -57,7 +71,7 @@ Kernel::Drivers::Virtio::VirtioNetDevice* network_device(size_t index) noexcept 
     if (index >= g_net_dev_count) {
         return nullptr;
     }
-    return &g_net_devs[index];
+    return net_dev_at(index);
 }
 
 } // namespace HAL::Platform

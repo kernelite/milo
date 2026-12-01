@@ -3,6 +3,7 @@
 
 #include "boot/fdt.hpp"
 #include "drivers/irq/gicv2.hpp"
+#include "drivers/virtio/VirtioMmioBus.hpp"
 #include "drivers/virtio/virtio_blk.hpp"
 #include "hal/platform.hpp"
 #include "hal/targets/qemu_virt/gicv2.hpp"
@@ -21,6 +22,19 @@ namespace HAL::Platform {
 
 void init_block_devices(uintptr_t dtb_paddr) noexcept {
     if (g_primary_block_dev != nullptr) {
+        return;
+    }
+
+    auto& bus = Kernel::Drivers::Virtio::VirtioMmioBus::instance();
+    if (!bus.is_discovered()) {
+        (void)bus.discover(dtb_paddr);
+    }
+
+    if (bus.bind_device(Kernel::Drivers::Virtio::VIRTIO_DEV_ID_BLK,
+                        &Kernel::Drivers::Virtio::VirtioBlkDevice::bind_from_bus,
+                        &g_primary_virtio_blk) &&
+        g_primary_virtio_blk.is_initialized()) {
+        g_primary_block_dev = &g_primary_virtio_blk;
         return;
     }
 
