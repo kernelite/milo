@@ -15,7 +15,8 @@ enum class PageFlags : uint8_t {
     Execute = 1U << 2U,
     User = 1U << 3U,
     Device = 1U << 4U,
-    Cacheable = 1U << 5U
+    Cacheable = 1U << 5U,
+    Shared = 1U << 6U
 };
 
 constexpr PageFlags operator|(PageFlags lhs, PageFlags rhs) noexcept {

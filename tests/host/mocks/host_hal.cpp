@@ -3,9 +3,11 @@
 
 #include "mocks/host_hal.hpp"
 
+#include "drivers/video/framebuffer.hpp"
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
+#include "hal/platform.hpp"
 #include "hal/targets/qemu_virt/timer.hpp"
 #include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
@@ -41,6 +43,7 @@ struct MockPageMapping {
     uintptr_t paddr{0U};
     HAL::PageFlags flags{HAL::PageFlags::None};
     bool cow{false};
+    bool shared{false};
     bool valid{false};
 };
 
@@ -51,6 +54,7 @@ bool g_fail_create_root = false;
 size_t g_map_calls_remaining = static_cast<size_t>(-1);
 HostTest::MockStats g_stats{};
 HAL::PlatformInfo g_platform_info{};
+Kernel::Drivers::Video::Framebuffer* g_primary_fb = nullptr;
 
 void init_default_platform_info() noexcept {
     const uintptr_t sim_host_base = reinterpret_cast<uintptr_t>(g_sim_ram);
@@ -280,6 +284,10 @@ bool insert_mock_mapping(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
         }
     }
 
+    const bool is_shared = HAL::has_flag(flags, HAL::PageFlags::Shared);
+    const bool effective_cow = mark_cow && !is_shared;
+    const HAL::PageFlags stored_flags = effective_cow ? (flags & ~HAL::PageFlags::Write) : flags;
+
     const uintptr_t aligned_vaddr = vaddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
     for (auto& entry : g_mappings) {
         if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
@@ -287,8 +295,9 @@ bool insert_mock_mapping(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
                 return false;
             }
             entry.paddr = paddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
-            entry.flags = mark_cow ? (flags & ~HAL::PageFlags::Write) : flags;
-            entry.cow = mark_cow;
+            entry.flags = stored_flags;
+            entry.cow = effective_cow;
+            entry.shared = is_shared;
             return true;
         }
     }
@@ -299,8 +308,9 @@ bool insert_mock_mapping(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
             entry.root_paddr = root_paddr;
             entry.vaddr = aligned_vaddr;
             entry.paddr = paddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
-            entry.flags = mark_cow ? (flags & ~HAL::PageFlags::Write) : flags;
-            entry.cow = mark_cow;
+            entry.flags = stored_flags;
+            entry.cow = effective_cow;
+            entry.shared = is_shared;
             ++g_stats.mapped_page_count;
             return true;
         }
@@ -339,6 +349,18 @@ void set_platform_memory(uintptr_t ram_base, size_t ram_size) noexcept {
     g_platform_info.ram_size = ram_size;
 }
 
+namespace Platform {
+
+Kernel::Drivers::Video::Framebuffer* primary_framebuffer() noexcept {
+    return g_primary_fb;
+}
+
+void set_primary_framebuffer(Kernel::Drivers::Video::Framebuffer* fb) noexcept {
+    g_primary_fb = fb;
+}
+
+} // namespace Platform
+
 uintptr_t AddressSpaceBackend::create_root() noexcept {
     if (g_fail_create_root) {
         return 0U;
@@ -361,9 +383,29 @@ bool AddressSpaceBackend::clone_user_space(uintptr_t src_root, uintptr_t dst_roo
     }
     for (size_t idx = 0U; idx < MAX_MOCK_MAPPINGS; ++idx) {
         if (g_mappings[idx].valid && g_mappings[idx].root_paddr == src_root) {
+            const bool is_shared = g_mappings[idx].shared;
             if (!insert_mock_mapping(dst_root, g_mappings[idx].vaddr, g_mappings[idx].paddr,
-                                     g_mappings[idx].flags, g_mappings[idx].cow, false)) {
+                                     g_mappings[idx].flags, !is_shared && g_mappings[idx].cow,
+                                     false)) {
                 return false;
+            }
+            if (!is_shared) {
+                for (auto& dst_entry : g_mappings) {
+                    if (dst_entry.valid && dst_entry.root_paddr == dst_root &&
+                        dst_entry.vaddr == g_mappings[idx].vaddr) {
+                        if (has_flag(g_mappings[idx].flags, PageFlags::Write) ||
+                            g_mappings[idx].cow) {
+                            g_mappings[idx].cow = true;
+                            g_mappings[idx].flags = g_mappings[idx].flags & ~PageFlags::Write;
+                            dst_entry.cow = true;
+                            dst_entry.flags = dst_entry.flags & ~PageFlags::Write;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (g_mappings[idx].paddr != 0U) {
+                Kernel::MM::page_get(g_mappings[idx].paddr);
             }
         }
     }
@@ -395,7 +437,7 @@ bool AddressSpaceBackend::resolve_cow_page(uintptr_t root_paddr, uintptr_t vaddr
 
     for (auto& entry : g_mappings) {
         if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
-            if (!entry.cow) {
+            if (!entry.cow || entry.shared) {
                 return false;
             }
             const uintptr_t old_paddr = entry.paddr;
@@ -445,6 +487,7 @@ bool AddressSpaceBackend::unmap_user_page(uintptr_t root_paddr, uintptr_t vaddr)
         if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
             entry.valid = false;
             entry.cow = false;
+            entry.shared = false;
             if (g_stats.mapped_page_count > 0U) {
                 --g_stats.mapped_page_count;
             }
@@ -462,7 +505,7 @@ bool AddressSpaceBackend::protect_user_page(uintptr_t root_paddr, uintptr_t vadd
     const uintptr_t aligned_vaddr = vaddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
     for (auto& entry : g_mappings) {
         if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
-            entry.flags = flags;
+            entry.flags = flags | (entry.shared ? PageFlags::Shared : PageFlags::None);
             if (!has_flag(flags, PageFlags::Write)) {
                 entry.cow = false;
             }
@@ -481,7 +524,7 @@ bool AddressSpaceBackend::query_user_page(uintptr_t root_paddr, uintptr_t vaddr,
     for (const auto& entry : g_mappings) {
         if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
             out_paddr = entry.paddr | (vaddr & (Arch::AArch64::PAGE_SIZE - 1U));
-            out_flags = entry.flags;
+            out_flags = entry.flags | (entry.shared ? PageFlags::Shared : PageFlags::None);
             return true;
         }
     }
@@ -521,6 +564,7 @@ void AddressSpaceBackend::destroy_root(uintptr_t root_paddr) noexcept {
         if (entry.valid && entry.root_paddr == root_paddr) {
             entry.valid = false;
             entry.cow = false;
+            entry.shared = false;
             if (g_stats.mapped_page_count > 0U) {
                 --g_stats.mapped_page_count;
             }
@@ -558,6 +602,7 @@ namespace HostTest {
 
 void reset_host_hal() noexcept {
     init_default_platform_info();
+    g_primary_fb = nullptr;
     for (size_t idx = 0U; idx < SIM_RAM_SIZE; ++idx) {
         g_sim_ram[idx] = 0U;
     }

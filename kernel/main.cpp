@@ -303,6 +303,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
         print_str("\r\n");
     }
     init_fw_cfg_device(dtb_paddr);
+    Kernel::FS::devfs_register_fb0();
     HAL::Platform::init_block_devices(dtb_paddr);
     if (auto* const blk = HAL::Platform::primary_block_device(); blk != nullptr) {
         if (Kernel::FS::ext2_mount(blk, "/mnt/disk", nullptr) == Kernel::FS::kOk) {
