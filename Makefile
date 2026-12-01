@@ -321,7 +321,8 @@ clean:
 	       $(BUSYBOX_ROOTFS_DIR) $(BASH_ROOTFS_DIR) arch/memory_config.hpp
 
 distclean:
-	rm -rf $(BUILD_DIR) arch/memory_config.hpp compile_commands.json $(DISK_IMG)
+	rm -rf $(BUILD_DIR) arch/memory_config.hpp compile_commands.json $(DISK_IMG) \
+	       dump-for-ai-*.txt dump-index.txt
 
 # QEMU Executable & Flags
 QEMU      ?= qemu-system-aarch64
@@ -409,6 +410,9 @@ setup-hooks:
 
 commit: quality
 	MILO_MAKE_COMMIT=1 git commit
+
+ai-dump:
+	@python3 scripts/ai_dump.py
 
 loc:
 	@python3 scripts/count_loc.py
