@@ -56,6 +56,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/shell/tests/test_cow_isolation.cpp \
             kernel/shell/tests/test_demand_paging.cpp \
             kernel/shell/tests/test_lazy_mm_suite.cpp \
+            kernel/shell/tests/test_af_unix.cpp \
             kernel/mm/pfa.cpp \
             kernel/mm/AddressSpace.cpp \
             kernel/boot/fdt.cpp \
@@ -67,6 +68,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/fs/devfs/devfs.cpp \
             kernel/fs/tmpfs/tmpfs.cpp \
             kernel/ipc/Pipe.cpp \
+            kernel/net/af_unix.cpp \
             kernel/loader/elf64.cpp \
             kernel/loader/elf_loader.cpp \
             kernel/process/stack_builder.cpp \

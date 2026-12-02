@@ -61,6 +61,7 @@ HOST_COV_LDFLAGS  := --coverage -L/usr/local/lib -lsnitch
 
 HOST_ONLY_TEST_SRCS := \
     tests/host/mocks/host_hal.cpp \
+	tests/host/af_unix_test.cpp \
     tests/host/gicv2_test.cpp \
     tests/host/pl011_uart_test.cpp \
     tests/host/page_cache_test.cpp \
@@ -107,6 +108,7 @@ HOST_KERNEL_SRCS := \
     kernel/fs/tmpfs/tmpfs.cpp \
     kernel/input/InputQueue.cpp \
     kernel/ipc/Pipe.cpp \
+	kernel/net/af_unix.cpp \
     kernel/loader/elf64.cpp \
     kernel/loader/elf_loader.cpp \
     kernel/mm/pfa.cpp \

@@ -115,6 +115,53 @@ uint64_t g_next_tmpfs_ino = 2ULL;
     return nullptr;
 }
 
+extern const InodeOperations kTmpfsInodeOps;
+extern const FileOperations kTmpfsFileOps;
+
+int32_t tmpfs_mknod(Inode* dir, Dentry* target, uint32_t mode, uint64_t rdev) noexcept {
+    if (dir == nullptr || target == nullptr || dir->get_sb() == nullptr) {
+        return kEinval;
+    }
+    if (dir->get_sb()->is_read_only()) {
+        return kErofs;
+    }
+
+    const uint32_t node_type = ((mode & kModeTypeMask) != 0U) ? (mode & kModeTypeMask) : kModeSock;
+    TmpfsNode* node = nullptr;
+    if (node_type == kModeReg) {
+        node = alloc_tmpfs_node();
+        if (node == nullptr) {
+            return kEnomem;
+        }
+    }
+
+    auto inode = RefPtr<Inode>::adopt(vfs_alloc_inode(dir->get_sb()));
+    if (!inode) {
+        if (node != nullptr) {
+            node->reset();
+        }
+        return kEnomem;
+    }
+
+    const uint64_t now_ns = current_time_ns();
+    inode->set_ino(g_next_tmpfs_ino++);
+    inode->set_mode(node_type | (mode & 07777U));
+    inode->set_rdev(rdev);
+    inode->set_nlink(1U);
+    inode->set_size(0U);
+    inode->set_atime_ns(now_ns);
+    inode->set_mtime_ns(now_ns);
+    inode->set_ctime_ns(now_ns);
+    inode->set_i_ops(&kTmpfsInodeOps);
+    inode->set_f_ops(&kTmpfsFileOps);
+    inode->set_fs_private(node);
+
+    target->bind_inode(inode.detach());
+    dir->set_mtime_ns(now_ns);
+    dir->set_ctime_ns(now_ns);
+    return kOk;
+}
+
 void tmpfs_destroy_inode(Inode* inode) noexcept {
     if (inode == nullptr) {
         return;
@@ -303,9 +350,6 @@ int32_t tmpfs_truncate(Inode* inode, uint64_t new_size) noexcept {
     return kOk;
 }
 
-extern const InodeOperations kTmpfsInodeOps;
-extern const FileOperations kTmpfsFileOps;
-
 int32_t tmpfs_create(Inode* dir, Dentry* target, uint32_t mode) noexcept {
     if (dir == nullptr || target == nullptr || dir->get_sb() == nullptr) {
         return kEinval;
@@ -453,6 +497,7 @@ const InodeOperations kTmpfsInodeOps{
     .rename = tmpfs_rename,
     .truncate = tmpfs_truncate,
     .readlink = nullptr,
+    .mknod = tmpfs_mknod,
 };
 
 const FileOperations kTmpfsFileOps{

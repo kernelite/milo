@@ -18,6 +18,7 @@ struct InodeOperations {
                       Dentry* new_dentry){nullptr};
     int32_t (*truncate)(Inode* inode, uint64_t new_size){nullptr};
     int32_t (*readlink)(Inode* inode, char* buf, size_t buf_size, size_t* out_len){nullptr};
+    int32_t (*mknod)(Inode* dir, Dentry* target, uint32_t mode, uint64_t rdev){nullptr};
 };
 
 class Inode final {
@@ -187,6 +188,17 @@ class Inode final {
             return kEopnotsupp;
         }
         return m_i_ops->readlink(this, buf, buf_size, out_len);
+    }
+
+    [[nodiscard]] constexpr bool is_sock() const noexcept {
+        return (m_mode & kModeTypeMask) == kModeSock;
+    }
+
+    [[nodiscard]] int32_t mknod(Dentry* target, uint32_t new_mode, uint64_t rdev) noexcept {
+        if (m_i_ops == nullptr || m_i_ops->mknod == nullptr) {
+            return kEopnotsupp;
+        }
+        return m_i_ops->mknod(this, target, new_mode, rdev);
     }
 
   private:
