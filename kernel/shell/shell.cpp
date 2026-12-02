@@ -325,7 +325,8 @@ void print_help() noexcept {
         "  test input         - Test VirtIO-Input devices & /dev/input/eventX queue\r\n"
         "  test net           - Test VirtIO-MMIO Ethernet NIC MAC, RX/TX rings & stats\r\n"
         "  test blk           - Test Virtio-MMIO block device async I/O & IRQ wakeup\r\n"
-        "  test af-unix       - Test AF_UNIX sockets, VFS S_IFSOCK mknod, stream/dgram & poll"
+        "  test af_unix       - Test AF_UNIX sockets, VFS S_IFSOCK mknod, stream/dgram & poll\r\n"
+        "  test unix_sock     - Test EL0 AF_UNIX socket syscalls & echo server/client\r\n"
         "  test all           - Run entire verification test suite\r\n"
         "  bash               - Run interactive GNU bash shell\r\n"
         "  sh                 - Run interactive POSIX shell (/bin/bash or BusyBox)\r\n"
@@ -443,6 +444,8 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_net();
     } else if (streq(buf, "test af_unix")) {
         cmd_test_af_unix();
+    } else if (streq(buf, "test unix_sock")) {
+        cmd_test_unix_socket();
     } else if (streq(buf, "test blk")) {
         cmd_test_blk();
     } else if (streq(buf, "test stack_abi")) {
@@ -488,6 +491,7 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_input(false);
         cmd_test_net();
         cmd_test_af_unix();
+        cmd_test_unix_socket();
         // Quiesce timer PPI and return to deterministic masked boot context before block IRQ test
         HAL::QemuVirt::GicV2::disable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
         HAL::get_cpu().disable_interrupts();
