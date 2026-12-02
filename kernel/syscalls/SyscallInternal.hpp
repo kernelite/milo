@@ -11,6 +11,7 @@
 #include "uapi/errno.hpp"
 #include "uapi/fs.hpp"
 #include "uapi/signal.hpp"
+#include "uapi/socket.hpp"
 #include "uapi/sys.hpp"
 #include "uapi/time.hpp"
 
@@ -70,6 +71,36 @@ void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr
 [[nodiscard]] int64_t resolve_dirfd_dentry(Kernel::Process::Process& proc, int32_t dirfd,
                                            Kernel::FS::Dentry*& out_base) noexcept;
 void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) noexcept;
+
+// Socket syscalls (SocketSyscalls.cpp)
+[[nodiscard]] int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept;
+[[nodiscard]] int64_t sys_socketpair(int32_t domain, int32_t raw_type, int32_t protocol,
+                                     uintptr_t user_sv) noexcept;
+[[nodiscard]] int64_t sys_bind(uint64_t raw_fd, uintptr_t user_addr, uint64_t raw_addrlen) noexcept;
+[[nodiscard]] int64_t sys_listen(uint64_t raw_fd, int32_t backlog) noexcept;
+[[nodiscard]] int64_t sys_accept4(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_addrlen,
+                                  int32_t flags) noexcept;
+[[nodiscard]] int64_t sys_accept(uint64_t raw_fd, uintptr_t user_addr,
+                                 uintptr_t user_addrlen) noexcept;
+[[nodiscard]] int64_t sys_connect(uint64_t raw_fd, uintptr_t user_addr,
+                                  uint64_t raw_addrlen) noexcept;
+[[nodiscard]] int64_t sys_getsockname(uint64_t raw_fd, uintptr_t user_addr,
+                                      uintptr_t user_addrlen) noexcept;
+[[nodiscard]] int64_t sys_getpeername(uint64_t raw_fd, uintptr_t user_addr,
+                                      uintptr_t user_addrlen) noexcept;
+[[nodiscard]] int64_t sys_sendto(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len,
+                                 int32_t flags, uintptr_t user_dest_addr,
+                                 uint64_t raw_addrlen) noexcept;
+[[nodiscard]] int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len,
+                                   int32_t flags, uintptr_t user_src_addr,
+                                   uintptr_t user_addrlen) noexcept;
+[[nodiscard]] int64_t sys_setsockopt(uint64_t raw_fd, int32_t level, int32_t optname,
+                                     uintptr_t user_optval, uint64_t raw_optlen) noexcept;
+[[nodiscard]] int64_t sys_getsockopt(uint64_t raw_fd, int32_t level, int32_t optname,
+                                     uintptr_t user_optval, uintptr_t user_optlen) noexcept;
+[[nodiscard]] int64_t sys_shutdown(uint64_t raw_fd, int32_t how) noexcept;
+[[nodiscard]] int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept;
+[[nodiscard]] int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept;
 
 // Memory management syscalls (MemorySyscalls.cpp)
 [[nodiscard]] int64_t sys_brk(uintptr_t addr) noexcept;

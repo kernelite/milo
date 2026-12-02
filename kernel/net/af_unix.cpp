@@ -124,7 +124,10 @@ const Kernel::FS::FileOperations& unix_socket_file_ops() noexcept {
 UnixSocket::UnixSocket(int32_t domain, int32_t type) noexcept
     : m_refs(1U), m_domain(domain),
       m_type(static_cast<int32_t>(static_cast<uint32_t>(type) &
-                                  static_cast<uint32_t>(Kernel::UAPI::SOCK_TYPE_MASK))) {}
+                                  static_cast<uint32_t>(Kernel::UAPI::SOCK_TYPE_MASK))) {
+    m_bound_addr.sun_family = static_cast<linux_sa_family_t>(Kernel::UAPI::AF_UNIX);
+    m_peer_addr.sun_family = static_cast<linux_sa_family_t>(Kernel::UAPI::AF_UNIX);
+}
 
 void UnixSocket::retain() noexcept {
     m_refs.fetch_add(1U, std::memory_order_acq_rel);
@@ -360,6 +363,7 @@ int32_t UnixSocket::connect(const linux_sockaddr_un& addr, bool nonblock,
                 return m_connect_error;
             }
             if (m_connect_accepted && m_state == UnixSocketState::Connected) {
+                m_peer_addr = listener->m_bound_addr;
                 return Kernel::FS::kOk;
             }
             if (listener->m_state != UnixSocketState::Listening) {
@@ -433,10 +437,14 @@ int32_t UnixSocket::accept(UnixSocket*& out_accepted, bool nonblock) noexcept {
                 server_ep->m_owns_rings = false;
 
                 server_ep->attach_connected_pair(client, ring_a, ring_b);
+                server_ep->m_bound_addr = m_bound_addr;
+                server_ep->m_peer_addr = client->m_bound_addr;
                 server_ep->retain();
+
                 client->m_peer = server_ep;
                 client->m_rx_ring = ring_b;
                 client->m_tx_ring = ring_a;
+                client->m_peer_addr = m_bound_addr;
                 client->m_state = UnixSocketState::Connected;
                 client->m_connect_pending = false;
                 client->m_connect_accepted = true;

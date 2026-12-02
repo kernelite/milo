@@ -6,6 +6,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/runtime/cxx_abi.cpp \
             kernel/syscalls/SyscallDispatcher.cpp \
             kernel/syscalls/FileSyscalls.cpp \
+            kernel/syscalls/SocketSyscalls.cpp \
             kernel/syscalls/SyscallHelpers.cpp \
             kernel/syscalls/MemorySyscalls.cpp \
             kernel/syscalls/TimeSyscalls.cpp \
@@ -57,6 +58,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/shell/tests/test_demand_paging.cpp \
             kernel/shell/tests/test_lazy_mm_suite.cpp \
             kernel/shell/tests/test_af_unix.cpp \
+            kernel/shell/tests/test_unix_socket.cpp \
             kernel/mm/pfa.cpp \
             kernel/mm/AddressSpace.cpp \
             kernel/boot/fdt.cpp \

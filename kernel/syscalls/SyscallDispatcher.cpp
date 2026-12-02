@@ -70,12 +70,28 @@ constexpr uint64_t SYS_GETEUID = 175U;
 constexpr uint64_t SYS_GETGID = 176U;
 constexpr uint64_t SYS_GETEGID = 177U;
 constexpr uint64_t SYS_SYSINFO = 179U;
+constexpr uint64_t SYS_SOCKET = 198U;
+constexpr uint64_t SYS_SOCKETPAIR = 199U;
+constexpr uint64_t SYS_BIND = 200U;
+constexpr uint64_t SYS_LISTEN = 201U;
+constexpr uint64_t SYS_ACCEPT = 202U;
+constexpr uint64_t SYS_CONNECT = 203U;
+constexpr uint64_t SYS_GETSOCKNAME = 204U;
+constexpr uint64_t SYS_GETPEERNAME = 205U;
+constexpr uint64_t SYS_SENDTO = 206U;
+constexpr uint64_t SYS_RECVFROM = 207U;
+constexpr uint64_t SYS_SETSOCKOPT = 208U;
+constexpr uint64_t SYS_GETSOCKOPT = 209U;
+constexpr uint64_t SYS_SHUTDOWN = 210U;
+constexpr uint64_t SYS_SENDMSG = 211U;
+constexpr uint64_t SYS_RECVMSG = 212U;
 constexpr uint64_t SYS_BRK = 214U;
 constexpr uint64_t SYS_MUNMAP = 215U;
 constexpr uint64_t SYS_CLONE = 220U;
 constexpr uint64_t SYS_EXECVE = 221U;
 constexpr uint64_t SYS_MMAP = 222U;
 constexpr uint64_t SYS_MPROTECT = 226U;
+constexpr uint64_t SYS_ACCEPT4 = 242U;
 constexpr uint64_t SYS_WAIT4 = 260U;
 constexpr uint64_t SYS_PRLIMIT64 = 261U;
 constexpr uint64_t SYS_RENAMEAT2 = 276U;
@@ -401,6 +417,116 @@ class SyscallDispatcher : public HAL::TrapHandler {
 
         case SYS_SYSINFO:
             ret_val = sys_sysinfo(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)));
+            break;
+
+        case SYS_SOCKET:
+            ret_val = sys_socket(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))));
+            break;
+
+        case SYS_SOCKETPAIR:
+            ret_val = sys_socketpair(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_BIND:
+            ret_val = sys_bind(cpu.get_syscall_arg(ctx, 0U),
+                               static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                               cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_LISTEN:
+            ret_val = sys_listen(
+                cpu.get_syscall_arg(ctx, 0U),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))));
+            break;
+
+        case SYS_ACCEPT:
+            ret_val = sys_accept(cpu.get_syscall_arg(ctx, 0U),
+                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_ACCEPT4:
+            ret_val = sys_accept4(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U))));
+            break;
+
+        case SYS_CONNECT:
+            ret_val = sys_connect(cpu.get_syscall_arg(ctx, 0U),
+                                  static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                  cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_GETSOCKNAME:
+            ret_val = sys_getsockname(cpu.get_syscall_arg(ctx, 0U),
+                                      static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                      static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_GETPEERNAME:
+            ret_val = sys_getpeername(cpu.get_syscall_arg(ctx, 0U),
+                                      static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                      static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_SENDTO:
+            ret_val = sys_sendto(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                cpu.get_syscall_arg(ctx, 2U),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)), cpu.get_syscall_arg(ctx, 5U));
+            break;
+
+        case SYS_RECVFROM:
+            ret_val = sys_recvfrom(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                cpu.get_syscall_arg(ctx, 2U),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 5U)));
+            break;
+
+        case SYS_SETSOCKOPT:
+            ret_val = sys_setsockopt(
+                cpu.get_syscall_arg(ctx, 0U),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)), cpu.get_syscall_arg(ctx, 4U));
+            break;
+
+        case SYS_GETSOCKOPT:
+            ret_val = sys_getsockopt(
+                cpu.get_syscall_arg(ctx, 0U),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)));
+            break;
+
+        case SYS_SHUTDOWN:
+            ret_val = sys_shutdown(
+                cpu.get_syscall_arg(ctx, 0U),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))));
+            break;
+
+        case SYS_SENDMSG:
+            ret_val = sys_sendmsg(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))));
+            break;
+
+        case SYS_RECVMSG:
+            ret_val = sys_recvmsg(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))));
             break;
 
         case SYS_BRK:

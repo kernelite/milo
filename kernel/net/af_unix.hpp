@@ -55,6 +55,10 @@ class UnixSocket final {
     [[nodiscard]] int32_t sock_type() const noexcept { return m_type; }
     [[nodiscard]] UnixSocketState state() const noexcept { return m_state; }
 
+    [[nodiscard]] const linux_sockaddr_un& bound_addr() const noexcept { return m_bound_addr; }
+    [[nodiscard]] const linux_sockaddr_un& peer_addr() const noexcept { return m_peer_addr; }
+    [[nodiscard]] UnixSocket* peer_socket() const noexcept { return m_peer; }
+
     [[nodiscard]] int32_t bind(const linux_sockaddr_un& addr,
                                Kernel::FS::Dentry* cwd = nullptr) noexcept;
     [[nodiscard]] int32_t listen(int32_t backlog) noexcept;
@@ -125,6 +129,7 @@ class UnixSocket final {
 
     Kernel::FS::Inode* m_bound_inode{nullptr};
     linux_sockaddr_un m_bound_addr{};
+    linux_sockaddr_un m_peer_addr{};
 
     // SOCK_STREAM peer & ring state
     UnixSocket* m_peer{nullptr};

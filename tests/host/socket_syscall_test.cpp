@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
+#include "fs/Vfs.hpp"
+#include "fs/devfs/devfs.hpp"
+#include "fs/rootfs/rootfs.hpp"
+#include "fs/tmpfs/tmpfs.hpp"
+#include "memory_config.hpp"
+#include "mm/AddressSpace.hpp"
+#include "mm/heap.hpp"
+#include "mm/pfa.hpp"
+#include "mocks/host_hal.hpp"
+#include "net/af_unix.hpp"
+#include "process/Process.hpp"
+#include "process/Signal.hpp"
+#include "syscalls/SyscallInternal.hpp"
+#include "uapi/errno.hpp"
+#include "uapi/fs.hpp"
+#include "uapi/socket.hpp"
+#include "uapi/sys.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <snitch/snitch.hpp>
+#include <string_view>
+
+namespace {
+
+using namespace Kernel::FS;
+using namespace Kernel::Net;
+using namespace Kernel::Syscalls;
+using namespace Kernel::UAPI;
+
+constexpr uint32_t kSockNonblockFlag = 0x800U;
+constexpr uint32_t kSockCloexecFlag = 0x80000U;
+constexpr int32_t kSolSocket = 1;
+constexpr int32_t kSoType = 3;
+constexpr int32_t kSoError = 4;
+constexpr int32_t kSoSndBuf = 7;
+constexpr int32_t kSoRcvBuf = 8;
+
+void init_socket_syscall_env() noexcept {
+    HostTest::reset_host_hal();
+    HAL::get_mmu().activate();
+
+    Kernel::Boot::MemoryMap mem_map{};
+    mem_map.regions[0] = Kernel::Boot::MemoryRegion{
+        .base_paddr = HostTest::SIM_RAM_BASE,
+        .size = HostTest::SIM_RAM_SIZE,
+    };
+    mem_map.count = 1U;
+    mem_map.min_paddr = HostTest::SIM_RAM_BASE;
+    mem_map.max_paddr = HostTest::SIM_RAM_BASE + HostTest::SIM_RAM_SIZE;
+    mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
+
+    Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
+                         HostTest::SIM_RAM_BASE + Arch::AArch64::PAGE_SIZE, 0U, 0U, 0U, 0U,
+                         nullptr);
+    Kernel::MM::heap_init();
+
+    vfs_reset();
+    rootfs_reset();
+    devfs_reset();
+    tmpfs_reset();
+    UnixSocket::reset_registry();
+
+    REQUIRE(rootfs_mount_cpio(nullptr, 0U) == kOk);
+    REQUIRE(devfs_init_and_mount() == kOk);
+    REQUIRE(tmpfs_init_and_mount() == kOk);
+}
+
+linux_sockaddr_un make_sun(std::string_view path) noexcept {
+    linux_sockaddr_un sun{};
+    sun.sun_family = static_cast<linux_sa_family_t>(AF_UNIX);
+    const size_t copy_len =
+        (path.size() < sizeof(sun.sun_path) - 1U) ? path.size() : (sizeof(sun.sun_path) - 1U);
+    std::memcpy(sun.sun_path, path.data(), copy_len);
+    sun.sun_path[copy_len] = '\0';
+    return sun;
+}
+
+} // namespace
+
+TEST_CASE("Socket syscalls validate FDs, families, truncated sockaddr_un, and non-socket FDs",
+          "[syscalls][af_unix][validation]") {
+    init_socket_syscall_env();
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+    const size_t baseline_slabs = Kernel::MM::heap_get_stats().slab_pages;
+
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+
+    auto* const prev_proc = Kernel::Process::Process::current();
+    Kernel::Process::Process::set_current(proc);
+
+    constexpr uintptr_t USER_PAGE = 0x26000000ULL;
+    const uintptr_t user_paddr = Kernel::MM::alloc_frame();
+    REQUIRE(user_paddr != 0U);
+    REQUIRE(proc->address_space().map_user_page(USER_PAGE, user_paddr,
+                                                HAL::PageFlags::User | HAL::PageFlags::Read |
+                                                    HAL::PageFlags::Write));
+
+    // Unsupported family and invalid flags
+    CHECK(sys_socket(2 /* AF_INET */, SOCK_STREAM, 0) == ERR_EAFNOSUPPORT);
+    CHECK(sys_socket(AF_UNIX, 99, 0) == ERR_EPROTONOSUPPORT);
+    CHECK(sys_socket(AF_UNIX, static_cast<int32_t>(static_cast<uint32_t>(SOCK_STREAM) | 0x400000U),
+                     0) == ERR_EINVAL);
+
+    // Closed FD -> -EBADF; non-socket FD (/dev/null) -> -ENOTSOCK
+    CHECK(sys_listen(99ULL, 4) == ERR_EBADF);
+    CHECK(sys_bind(99ULL, USER_PAGE, sizeof(linux_sockaddr_un)) == ERR_EBADF);
+
+    File* null_file = nullptr;
+    REQUIRE(vfs_open("/dev/null", kOpenReadWrite, 0U, &null_file) == kOk);
+    REQUIRE(proc->fds().install(3U, null_file, 0U));
+    CHECK(sys_listen(3ULL, 4) == ERR_ENOTSOCK);
+    CHECK(sys_bind(3ULL, USER_PAGE, sizeof(linux_sockaddr_un)) == ERR_ENOTSOCK);
+    CHECK(sys_getsockname(3ULL, USER_PAGE, USER_PAGE + 0x100U) == ERR_ENOTSOCK);
+
+    // Create socket with SOCK_NONBLOCK | SOCK_CLOEXEC
+    const auto stream_nb_cloexec = static_cast<int32_t>(static_cast<uint32_t>(SOCK_STREAM) |
+                                                        kSockNonblockFlag | kSockCloexecFlag);
+    const int64_t srv_fd = sys_socket(AF_UNIX, stream_nb_cloexec, 0);
+    REQUIRE(srv_fd >= 4);
+    const auto* const srv_desc = proc->fds().at(static_cast<size_t>(srv_fd));
+    REQUIRE(srv_desc != nullptr);
+    CHECK(srv_desc->has_cloexec());
+    CHECK((srv_desc->file()->get_flags() & kOpenNonBlock) != 0U);
+
+    // Unmapped / null pointers & truncated addrlen checks
+    CHECK(sys_bind(static_cast<uint64_t>(srv_fd), 0U, sizeof(linux_sockaddr_un)) == ERR_EFAULT);
+    CHECK(sys_bind(static_cast<uint64_t>(srv_fd), 0x1000ULL, sizeof(linux_sockaddr_un)) ==
+          ERR_EFAULT);
+    CHECK(sys_bind(static_cast<uint64_t>(srv_fd), USER_PAGE, 1ULL) == ERR_EINVAL);
+
+    // Truncated addrlen with non-NUL-terminated sun_path up to addrlen
+    linux_sockaddr_un non_nul_sun{};
+    non_nul_sun.sun_family = static_cast<linux_sa_family_t>(AF_UNIX);
+    static constexpr char kShortPath[] = "/tmp/trc";
+    std::memcpy(non_nul_sun.sun_path, kShortPath, sizeof(kShortPath) - 1U);
+    const size_t trunc_len = offsetof(linux_sockaddr_un, sun_path) + (sizeof(kShortPath) - 1U);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE, &non_nul_sun, trunc_len) ==
+            0);
+    REQUIRE(sys_bind(static_cast<uint64_t>(srv_fd), USER_PAGE, trunc_len) == 0);
+
+    // getsockname returns bound path; getpeername on unconnected socket returns -ENOTCONN
+    const linux_socklen_t cap = sizeof(linux_sockaddr_un);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x200U, &cap,
+                                     sizeof(cap)) == 0);
+    REQUIRE(sys_getsockname(static_cast<uint64_t>(srv_fd), USER_PAGE + 0x100U,
+                            USER_PAGE + 0x200U) == 0);
+    linux_sockaddr_un out_sun{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), &out_sun, USER_PAGE + 0x100U,
+                                       sizeof(out_sun)) == 0);
+    CHECK(std::string_view(out_sun.sun_path) == kShortPath);
+    CHECK(sys_getpeername(static_cast<uint64_t>(srv_fd), USER_PAGE + 0x100U, USER_PAGE + 0x200U) ==
+          ERR_ENOTCONN);
+
+    (void)sys_close(static_cast<uint64_t>(srv_fd));
+    (void)sys_close(3ULL);
+    (void)vfs_unlink("/tmp/trc");
+
+    (void)proc->address_space().unmap_user_page(USER_PAGE);
+    if (Kernel::MM::page_ref_count(user_paddr) > 1U) {
+        Kernel::MM::page_put(user_paddr);
+    }
+    Kernel::MM::free_frame(user_paddr);
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    vfs_reset();
+
+    const size_t final_free = Kernel::MM::pfa_free_pages_count();
+    const size_t final_slabs = Kernel::MM::heap_get_stats().slab_pages;
+    CHECK((final_free + final_slabs) == (baseline_free + baseline_slabs));
+}
+
+TEST_CASE("Socket syscalls support stream/dgram transfer, sendmsg/recvmsg, sockopt, and SIGPIPE",
+          "[syscalls][af_unix][stream][dgram]") {
+    init_socket_syscall_env();
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+    const size_t baseline_slabs = Kernel::MM::heap_get_stats().slab_pages;
+
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+
+    auto* const prev_proc = Kernel::Process::Process::current();
+    Kernel::Process::Process::set_current(proc);
+
+    constexpr uintptr_t USER_PAGE = 0x27000000ULL;
+    const uintptr_t user_paddr = Kernel::MM::alloc_frame();
+    REQUIRE(user_paddr != 0U);
+    REQUIRE(proc->address_space().map_user_page(USER_PAGE, user_paddr,
+                                                HAL::PageFlags::User | HAL::PageFlags::Read |
+                                                    HAL::PageFlags::Write));
+
+    const auto nb_stream =
+        static_cast<int32_t>(static_cast<uint32_t>(SOCK_STREAM) | kSockNonblockFlag);
+    const int64_t srv_fd = sys_socket(AF_UNIX, nb_stream, 0);
+    const int64_t cli_fd = sys_socket(AF_UNIX, nb_stream, 0);
+    REQUIRE(srv_fd >= 0);
+    REQUIRE(cli_fd >= 0);
+
+    const linux_sockaddr_un sun = make_sun("/tmp/sc_stream.sock");
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE, &sun, sizeof(sun)) == 0);
+    REQUIRE(sys_bind(static_cast<uint64_t>(srv_fd), USER_PAGE, sizeof(sun)) == 0);
+    REQUIRE(sys_listen(static_cast<uint64_t>(srv_fd), 4) == 0);
+    REQUIRE(sys_connect(static_cast<uint64_t>(cli_fd), USER_PAGE, sizeof(sun)) == 0);
+
+    const linux_socklen_t peer_cap = sizeof(linux_sockaddr_un);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x180U, &peer_cap,
+                                     sizeof(peer_cap)) == 0);
+    const int64_t acc_fd = sys_accept4(static_cast<uint64_t>(srv_fd), USER_PAGE + 0x100U,
+                                       USER_PAGE + 0x180U, static_cast<int32_t>(kSockCloexecFlag));
+    REQUIRE(acc_fd >= 0);
+    CHECK(proc->fds().at(static_cast<size_t>(acc_fd))->has_cloexec());
+
+    // sendto / recvfrom over SOCK_STREAM
+    static constexpr char kMsg[] = "stream-hello";
+    constexpr size_t kMsgLen = sizeof(kMsg) - 1U;
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x200U, kMsg, kMsgLen) ==
+            0);
+    CHECK(sys_sendto(static_cast<uint64_t>(cli_fd), USER_PAGE + 0x200U, kMsgLen, 0, 0U, 0ULL) ==
+          static_cast<int64_t>(kMsgLen));
+    CHECK(sys_recvfrom(static_cast<uint64_t>(acc_fd), USER_PAGE + 0x240U, 32ULL, 0, 0U, 0U) ==
+          static_cast<int64_t>(kMsgLen));
+    char rx[32]{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), rx, USER_PAGE + 0x240U, kMsgLen) ==
+            0);
+    CHECK(std::string_view(rx, kMsgLen) == kMsg);
+
+    // getsockopt / setsockopt
+    int32_t opt_val = 0;
+    linux_socklen_t opt_len = sizeof(opt_val);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x320U, &opt_len,
+                                     sizeof(opt_len)) == 0);
+    REQUIRE(sys_getsockopt(static_cast<uint64_t>(cli_fd), kSolSocket, kSoType, USER_PAGE + 0x300U,
+                           USER_PAGE + 0x320U) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), &opt_val, USER_PAGE + 0x300U,
+                                       sizeof(opt_val)) == 0);
+    CHECK(opt_val == SOCK_STREAM);
+    CHECK(sys_getsockopt(static_cast<uint64_t>(cli_fd), kSolSocket, kSoError, USER_PAGE + 0x300U,
+                         USER_PAGE + 0x320U) == 0);
+    opt_val = 4096;
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x300U, &opt_val,
+                                     sizeof(opt_val)) == 0);
+    CHECK(sys_setsockopt(static_cast<uint64_t>(cli_fd), kSolSocket, kSoRcvBuf, USER_PAGE + 0x300U,
+                         sizeof(opt_val)) == 0);
+    CHECK(sys_setsockopt(static_cast<uint64_t>(cli_fd), kSolSocket, kSoSndBuf, USER_PAGE + 0x300U,
+                         sizeof(opt_val)) == 0);
+
+    // sendmsg / recvmsg over socketpair(SOCK_DGRAM | SOCK_NONBLOCK)
+    const auto nb_dgram =
+        static_cast<int32_t>(static_cast<uint32_t>(SOCK_DGRAM) | kSockNonblockFlag);
+    REQUIRE(sys_socketpair(AF_UNIX, nb_dgram, 0, USER_PAGE + 0x400U) == 0);
+    int32_t sv[2]{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), sv, USER_PAGE + 0x400U, sizeof(sv)) ==
+            0);
+
+    static constexpr char kPartA[] = "abc";
+    static constexpr char kPartB[] = "defg";
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x500U, kPartA, 3U) == 0);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x510U, kPartB, 4U) == 0);
+
+    // Note: UnixSocket::dgram_sendto treats each sendmsg iovec segment cleanly on stream/dgram;
+    // verify single-iovec sendmsg + recvmsg round-trip on DGRAM socketpair.
+    const linux_iovec tx_iov{
+        .iov_base = USER_PAGE + 0x510U,
+        .iov_len = 4U,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x520U, &tx_iov,
+                                     sizeof(tx_iov)) == 0);
+    const linux_msghdr tx_msg{
+        .msg_name = nullptr,
+        .msg_namelen = 0U,
+        ._pad0 = 0U,
+        .msg_iov = reinterpret_cast<void*>(USER_PAGE + 0x520U),
+        .msg_iovlen = 1U,
+        .msg_control = nullptr,
+        .msg_controllen = 0U,
+        .msg_flags = 0,
+        ._pad1 = 0U,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x540U, &tx_msg,
+                                     sizeof(tx_msg)) == 0);
+    CHECK(sys_sendmsg(static_cast<uint64_t>(sv[0]), USER_PAGE + 0x540U, 0) == 4);
+
+    const linux_iovec rx_iov{
+        .iov_base = USER_PAGE + 0x600U,
+        .iov_len = 16U,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x620U, &rx_iov,
+                                     sizeof(rx_iov)) == 0);
+    const linux_msghdr rx_msg{
+        .msg_name = nullptr,
+        .msg_namelen = 0U,
+        ._pad0 = 0U,
+        .msg_iov = reinterpret_cast<void*>(USER_PAGE + 0x620U),
+        .msg_iovlen = 1U,
+        .msg_control = nullptr,
+        .msg_controllen = 0U,
+        .msg_flags = 0,
+        ._pad1 = 0U,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x640U, &rx_msg,
+                                     sizeof(rx_msg)) == 0);
+    CHECK(sys_recvmsg(static_cast<uint64_t>(sv[1]), USER_PAGE + 0x640U, 0) == 4);
+    char dg_rx[8]{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), dg_rx, USER_PAGE + 0x600U, 4U) == 0);
+    CHECK(std::string_view(dg_rx, 4U) == kPartB);
+
+    // Closing accepted peer raises SIGPIPE on sendto without MSG_NOSIGNAL, suppressed with it
+    (void)sys_close(static_cast<uint64_t>(acc_fd));
+    uint32_t sig = 0U;
+    while (proc->signals().dequeue_next(sig)) {
+    }
+    CHECK(sys_sendto(static_cast<uint64_t>(cli_fd), USER_PAGE + 0x200U, 1ULL, MSG_NOSIGNAL, 0U,
+                     0ULL) == ERR_EPIPE);
+    CHECK(!proc->signals().has_unblocked_pending());
+
+    CHECK(sys_sendto(static_cast<uint64_t>(cli_fd), USER_PAGE + 0x200U, 1ULL, 0, 0U, 0ULL) ==
+          ERR_EPIPE);
+    CHECK(proc->signals().has_unblocked_pending());
+    sig = 0U;
+    REQUIRE(proc->signals().dequeue_next(sig));
+    CHECK(sig == Kernel::Process::SIG_PIPE);
+
+    CHECK(sys_shutdown(static_cast<uint64_t>(cli_fd), SHUT_RDWR) == 0);
+    (void)sys_close(static_cast<uint64_t>(sv[0]));
+    (void)sys_close(static_cast<uint64_t>(sv[1]));
+    (void)sys_close(static_cast<uint64_t>(cli_fd));
+    (void)sys_close(static_cast<uint64_t>(srv_fd));
+    (void)vfs_unlink("/tmp/sc_stream.sock");
+
+    (void)proc->address_space().unmap_user_page(USER_PAGE);
+    if (Kernel::MM::page_ref_count(user_paddr) > 1U) {
+        Kernel::MM::page_put(user_paddr);
+    }
+    Kernel::MM::free_frame(user_paddr);
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    vfs_reset();
+
+    const size_t final_free = Kernel::MM::pfa_free_pages_count();
+    const size_t final_slabs = Kernel::MM::heap_get_stats().slab_pages;
+    CHECK((final_free + final_slabs) == (baseline_free + baseline_slabs));
+}
