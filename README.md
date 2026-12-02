@@ -5,15 +5,16 @@
 
 # 🛡️ Milo — Bare-Metal C++20 Microkernel
 
-[![Build & Test](https://github.com/kernelite/milo/actions/workflows/ci.yml/badge.svg)](https://github.com/kernelite/milo/actions)
+[![Build & Test](https://github.com/kernelite/milo/actions/workflows/ci.yml/badge.svg)](https://github.com/kernelite/milo/actions/workflows/ci.yml)
 [![Coverage Status](https://coveralls.io/repos/github/kernelite/milo/badge.svg?branch=main)](https://coveralls.io/github/kernelite/milo?branch=main)
 [![Qlty Coverage](https://qlty.sh/gh/kernelite/projects/milo/coverage.svg)](https://qlty.sh/gh/kernelite/projects/milo)
-![C++ Standard](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)
-![Architecture](https://img.shields.io/badge/Arch-AArch64%20%2F%20Arm64-0091BD?style=flat-square&logo=arm&logoColor=white)
-![Target Platform](https://img.shields.io/badge/Target-QEMU%20virt%20(Cortex--A53)-FF6600?style=flat-square&logo=qemu&logoColor=white)![Runtime Environment](https://img.shields.io/badge/Runtime-Freestanding-444444?style=flat-square)
-![License](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)
-![Gemini](https://img.shields.io/badge/Built%20with-Gemini-4285F4?style=flat&logo=googlegemini&logoColor=white)
-![Antigravity](https://img.shields.io/badge/Powered%20by-Antigravity-0F172A?style=flat&logo=rocket&logoColor=38BDF8)
+[![C++ Standard](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/20)
+[![Architecture](https://img.shields.io/badge/Arch-AArch64%20%2F%20Arm64-0091BD?style=flat-square&logo=arm&logoColor=white)](https://developer.arm.com/documentation/102374/latest/)
+[![Target Platform](https://img.shields.io/badge/Target-QEMU%20virt%20(Cortex--A53)-FF6600?style=flat-square&logo=qemu&logoColor=white)](https://www.qemu.org/docs/master/system/arm/virt.html)
+[![Runtime Environment](https://img.shields.io/badge/Runtime-Freestanding-444444?style=flat-square)](https://en.cppreference.com/w/cpp/freestanding)
+[![License](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
+[![Gemini](https://img.shields.io/badge/Built%20with-Gemini-4285F4?style=flat&logo=googlegemini&logoColor=white)](https://gemini.google.com/)
+[![Antigravity](https://img.shields.io/badge/Powered%20by-Antigravity-0F172A?style=flat&logo=rocket&logoColor=38BDF8)](https://antigravity.google/)
 ![Vibe Coding](https://img.shields.io/badge/Vibe-Coding-8B5CF6?style=flat&logo=sparkles&logoColor=white)
 
 **Milo** is a modular, freestanding C++20 microkernel with a portable Hardware Abstraction Layer (HAL) and a Linux AArch64 syscall ABI compatibility layer. **AArch64 (Arm64)** on QEMU `virt` (Cortex-A53) serves as the primary reference target.
