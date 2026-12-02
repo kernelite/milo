@@ -4,7 +4,6 @@
 #include "drivers/video/ramfb.hpp"
 
 #include "hal/cpu.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 
@@ -103,7 +102,7 @@ RamfbError RamfbDevice::init(Firmware::FwCfgDevice& fw_cfg, uint32_t width, uint
     }
 
     const uintptr_t staging_kva = Kernel::MM::phys_to_virt(staging_paddr);
-    std::memset(reinterpret_cast<void*>(staging_kva), 0, Arch::AArch64::PAGE_SIZE);
+    std::memset(reinterpret_cast<void*>(staging_kva), 0, HAL::get_platform_info().page_size);
     std::memcpy(reinterpret_cast<void*>(staging_kva), &cfg_raw, sizeof(RamfbConfigRaw));
     HAL::get_cpu().flush_dcache_range(staging_kva, sizeof(RamfbConfigRaw));
 

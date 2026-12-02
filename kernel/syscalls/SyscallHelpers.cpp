@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "hal/cpu.hpp"
-#include "hal/targets/qemu_virt/timer.hpp"
+#include "hal/platform.hpp"
 #include "mm/pfa.hpp"
 #include "process/scheduler.hpp"
 #include "syscalls/SyscallInternal.hpp"
@@ -18,8 +18,8 @@ void wait_for_event_or_tick() noexcept {
 }
 
 Kernel::Time::Duration monotonic_now() noexcept {
-    const uint64_t freq = HAL::QemuVirt::GenericTimer::frequency_hz();
-    const uint64_t ticks = HAL::QemuVirt::GenericTimer::counter_ticks();
+    const uint64_t freq = HAL::Platform::timer_frequency_hz();
+    const uint64_t ticks = HAL::Platform::timer_counter_ticks();
     return Kernel::Time::Duration::from_ticks(ticks, freq);
 }
 
@@ -181,7 +181,6 @@ linux_stat inode_to_linux_stat(const Kernel::FS::Inode& inode) noexcept {
 
 void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr,
                           uintptr_t end_vaddr, size_t page_size) noexcept {
-    constexpr uint64_t PTE_DEMAND_ZERO = 1ULL << 56U;
     const uintptr_t page_mask = page_size - 1U;
 
     for (uintptr_t page_vaddr = start_vaddr; page_vaddr < end_vaddr; page_vaddr += page_size) {
@@ -191,8 +190,8 @@ void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr
             adrsp.unmap_user_page(page_vaddr);
             Kernel::MM::free_frame(out_paddr & ~page_mask);
         } else {
-            uint64_t raw_pte = 0ULL;
-            if (adrsp.query_pte_flags(page_vaddr, raw_pte) && (raw_pte & PTE_DEMAND_ZERO) != 0ULL) {
+            HAL::PageFlags dz_flags = HAL::PageFlags::None;
+            if (adrsp.query_demand_zero_page(page_vaddr, dz_flags)) {
                 adrsp.unmap_user_page(page_vaddr);
             }
         }
@@ -201,11 +200,6 @@ void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr
 
 bool validate_user_range(uintptr_t root_paddr, uintptr_t user_buf, size_t count,
                          HAL::PageFlags required_perm) noexcept {
-    constexpr uint64_t DESC_COW = 1ULL << 55U;
-    constexpr uint64_t PTE_DEMAND_ZERO = 1ULL << 56U;
-    constexpr uint64_t PTE_DZ_FLAGS_SHIFT = 8U;
-    constexpr uint64_t PTE_DZ_FLAGS_MASK = 0xFFULL << PTE_DZ_FLAGS_SHIFT;
-
     const uintptr_t va_limit = Kernel::MM::user_addr_space_limit();
     if (user_buf >= va_limit) {
         return false;
@@ -226,12 +220,7 @@ bool validate_user_range(uintptr_t root_paddr, uintptr_t user_buf, size_t count,
         uintptr_t out_paddr = 0U;
         HAL::PageFlags flags = HAL::PageFlags::None;
         if (!Kernel::MM::AddressSpace::query_user_page(root_paddr, page_vaddr, out_paddr, flags)) {
-            uint64_t raw_pte = 0ULL;
-            if (Kernel::MM::AddressSpace::query_pte_flags(root_paddr, page_vaddr, raw_pte) &&
-                (raw_pte & PTE_DEMAND_ZERO) != 0ULL) {
-                flags = static_cast<HAL::PageFlags>((raw_pte & PTE_DZ_FLAGS_MASK) >>
-                                                    PTE_DZ_FLAGS_SHIFT);
-            } else {
+            if (!Kernel::MM::AddressSpace::query_demand_zero_page(root_paddr, page_vaddr, flags)) {
                 const Kernel::MM::Vma* const vma =
                     (Kernel::Process::Process::current() != nullptr &&
                      Kernel::Process::Process::current()->address_space().root_paddr() ==
@@ -243,12 +232,9 @@ bool validate_user_range(uintptr_t root_paddr, uintptr_t user_buf, size_t count,
                 }
                 flags = vma->page_flags;
             }
-        } else if (!HAL::has_flag(flags, HAL::PageFlags::Write)) {
-            uint64_t raw_pte = 0ULL;
-            if (Kernel::MM::AddressSpace::query_pte_flags(root_paddr, page_vaddr, raw_pte) &&
-                (raw_pte & DESC_COW) != 0ULL) {
-                flags |= HAL::PageFlags::Write;
-            }
+        } else if (!HAL::has_flag(flags, HAL::PageFlags::Write) &&
+                   Kernel::MM::AddressSpace::is_cow_page(root_paddr, page_vaddr)) {
+            flags |= HAL::PageFlags::Write;
         }
         if (!HAL::has_flag(flags, HAL::PageFlags::User) || !HAL::has_flag(flags, required_perm)) {
             return false;

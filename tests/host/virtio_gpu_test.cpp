@@ -6,7 +6,6 @@
 #include "drivers/virtio/VirtioMmioBus.hpp"
 #include "drivers/virtio/VirtioMmioTransport.hpp"
 #include "drivers/virtio/virtio_gpu.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "mocks/host_hal.hpp"
@@ -67,7 +66,7 @@ class SimulatedVirtioGpuBackend final {
           m_mode_enabled(mode_enabled) {
         REQUIRE(m_paddr != 0U);
         m_regs = reinterpret_cast<volatile uint8_t*>(Kernel::MM::phys_to_virt(m_paddr));
-        std::memset(const_cast<uint8_t*>(m_regs), 0, Arch::AArch64::PAGE_SIZE);
+        std::memset(const_cast<uint8_t*>(m_regs), 0, HostTest::SIM_PAGE_SIZE);
 
         write_reg32(MMIO_MAGIC_VALUE, VIRTIO_MMIO_MAGIC);
         write_reg32(MMIO_VERSION, VIRTIO_MMIO_VERSION_MODERN);
@@ -301,8 +300,7 @@ void init_gpu_test_env(SimulatedGic& gic) noexcept {
     mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
 
     Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
-                         HostTest::SIM_RAM_BASE + Arch::AArch64::PAGE_SIZE, 0U, 0U, 0U, 0U,
-                         nullptr);
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
     VirtioMmioBus::instance().reset();
 }
 
@@ -350,7 +348,7 @@ TEST_CASE("VirtioGpuDevice negotiates features, sets up scanout, flushes rects, 
         CHECK(gpu_hw.commands()[2].nr_entries == 2U); // 64*32*4 = 8192 bytes = 2 pages
         REQUIRE(gpu_hw.commands()[2].mem_entries.size() == 2U);
         CHECK(gpu_hw.commands()[2].mem_entries[0].addr == gpu.framebuffer().phys_base());
-        CHECK(gpu_hw.commands()[2].mem_entries[0].length == Arch::AArch64::PAGE_SIZE);
+        CHECK(gpu_hw.commands()[2].mem_entries[0].length == HostTest::SIM_PAGE_SIZE);
         CHECK(gpu_hw.commands()[3].type == VIRTIO_GPU_CMD_SET_SCANOUT);
         CHECK(gpu_hw.commands()[3].width == 64U);
         CHECK(gpu_hw.commands()[3].height == 32U);

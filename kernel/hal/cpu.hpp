@@ -80,6 +80,16 @@ class CpuControl {
     virtual void set_user_pc(CpuContext& ctx, uintptr_t program_counter) const noexcept = 0;
     virtual uint64_t get_user_pstate(const CpuContext& ctx) const noexcept = 0;
     virtual void set_user_pstate(CpuContext& ctx, uint64_t pstate) const noexcept = 0;
+    virtual uint64_t sanitize_user_pstate(uint64_t pstate) const noexcept = 0;
+    virtual void write_sigreturn_trampoline(uint32_t* dst_words,
+                                            size_t max_words) const noexcept = 0;
+
+    // --- Memory Barriers & IRQ Polling ---
+    virtual void memory_barrier() const noexcept = 0;
+    virtual void read_barrier() const noexcept = 0;
+    virtual void write_barrier() const noexcept = 0;
+    virtual void io_barrier() const noexcept = 0;
+    virtual void poll_interrupts_once() noexcept = 0;
 };
 
 CpuControl& get_cpu() noexcept;

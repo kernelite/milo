@@ -3,7 +3,6 @@
 
 #include "fs/PageCache.hpp"
 #include "fs/Vfs.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "mocks/host_hal.hpp"
@@ -67,8 +66,7 @@ void init_page_cache_test_env() noexcept {
     mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
 
     Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
-                         HostTest::SIM_RAM_BASE + Arch::AArch64::PAGE_SIZE, 0U, 0U, 0U, 0U,
-                         nullptr);
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
     vfs_reset();
     page_cache_reset();
 }
@@ -102,17 +100,17 @@ TEST_CASE("PageCache hit/miss loading, multi-reader PFA refcounts, truncate, and
 
     // 1) Cache miss loads page 0 and page 1; caller gets 1 ref + cache holds 1 ref (total 2 each)
     uintptr_t paddr0_a = 0U;
-    REQUIRE(cache.get_or_load_page(inode, 0ULL, Arch::AArch64::PAGE_SIZE, paddr0_a) == kOk);
+    REQUIRE(cache.get_or_load_page(inode, 0ULL, HostTest::SIM_PAGE_SIZE, paddr0_a) == kOk);
     REQUIRE(paddr0_a != 0U);
     CHECK(Kernel::MM::page_ref_count(paddr0_a) == 2U);
     CHECK(cache.entry_count_for_inode(inode) == 1U);
 
     const auto* const kva0 = reinterpret_cast<const uint8_t*>(Kernel::MM::phys_to_virt(paddr0_a));
-    CHECK(std::memcmp(kva0, backing.bytes.data(), Arch::AArch64::PAGE_SIZE) == 0);
+    CHECK(std::memcmp(kva0, backing.bytes.data(), HostTest::SIM_PAGE_SIZE) == 0);
 
     // 2) Cache hit on page 0 returns same physical frame and bumps refcount to 3
     uintptr_t paddr0_b = 0U;
-    REQUIRE(cache.get_or_load_page(inode, 0ULL, Arch::AArch64::PAGE_SIZE, paddr0_b) == kOk);
+    REQUIRE(cache.get_or_load_page(inode, 0ULL, HostTest::SIM_PAGE_SIZE, paddr0_b) == kOk);
     CHECK(paddr0_b == paddr0_a);
     CHECK(Kernel::MM::page_ref_count(paddr0_a) == 3U);
 
@@ -124,7 +122,7 @@ TEST_CASE("PageCache hit/miss loading, multi-reader PFA refcounts, truncate, and
 
     // Load page 1 at offset 4096, then truncate file to 4096 bytes (drops page 1, keeps page 0)
     uintptr_t paddr1 = 0U;
-    REQUIRE(cache.get_or_load_page(inode, 4096ULL, Arch::AArch64::PAGE_SIZE, paddr1) == kOk);
+    REQUIRE(cache.get_or_load_page(inode, 4096ULL, HostTest::SIM_PAGE_SIZE, paddr1) == kOk);
     REQUIRE(paddr1 != 0U);
     Kernel::MM::page_put(paddr1);
     CHECK(cache.entry_count_for_inode(inode) == 2U);

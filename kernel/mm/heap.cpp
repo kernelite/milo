@@ -3,7 +3,7 @@
 
 #include "mm/heap.hpp"
 
-#include "memory_config.hpp"
+#include "hal/cpu.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "sync/IrqGuard.hpp"
@@ -18,7 +18,6 @@
 #include <thread>
 #else
 #include "hal/console.hpp"
-#include "hal/cpu.hpp"
 #include "hal/test_hooks.hpp"
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
@@ -32,6 +31,14 @@ namespace {
 #ifdef HOST_TEST
 std::mutex g_host_heap_mutex;
 #endif
+
+inline size_t page_size() noexcept {
+    return HAL::get_platform_info().page_size;
+}
+
+inline size_t page_shift() noexcept {
+    return static_cast<size_t>(__builtin_ctzll(page_size()));
+}
 
 class HeapLockGuard final {
   public:
@@ -256,12 +263,13 @@ void KernelHeap::slab_free_locked(Page* page, uintptr_t paddr, void* ptr) noexce
 }
 
 void* KernelHeap::compound_alloc_locked(size_t effective_size) noexcept {
-    if (effective_size > (SIZE_MAX - (Arch::AArch64::PAGE_SIZE - 1U))) {
+    const size_t psz = page_size();
+    const size_t pshift = page_shift();
+    if (effective_size > (SIZE_MAX - (psz - 1U))) {
         return nullptr;
     }
 
-    const size_t num_pages =
-        (effective_size + Arch::AArch64::PAGE_SIZE - 1U) >> Arch::AArch64::PAGE_SHIFT;
+    const size_t num_pages = (effective_size + psz - 1U) >> pshift;
     if (num_pages == 0U || num_pages > UINT32_MAX) {
         return nullptr;
     }
@@ -280,13 +288,14 @@ void* KernelHeap::compound_alloc_locked(size_t effective_size) noexcept {
     page->configure_compound(num_pages);
 
     m_stats.compound_pages += num_pages;
-    m_stats.active_bytes += num_pages * Arch::AArch64::PAGE_SIZE;
+    m_stats.active_bytes += num_pages * psz;
 
     return reinterpret_cast<void*>(Kernel::MM::phys_to_virt(paddr));
 }
 
 void KernelHeap::compound_free_locked(Page* page, uintptr_t paddr) noexcept {
-    if ((paddr & (Arch::AArch64::PAGE_SIZE - 1U)) != 0U || page->compound_page_count() == 0U) {
+    const size_t psz = page_size();
+    if ((paddr & (psz - 1U)) != 0U || page->compound_page_count() == 0U) {
         heap_panic("\r\n[PANIC] Invalid or double kfree()\r\n");
     }
 
@@ -294,13 +303,14 @@ void KernelHeap::compound_free_locked(Page* page, uintptr_t paddr) noexcept {
     page->release_compound_to_allocated();
 
     m_stats.compound_pages -= num_pages;
-    m_stats.active_bytes -= num_pages * Arch::AArch64::PAGE_SIZE;
+    m_stats.active_bytes -= num_pages * psz;
 
     free_frames(paddr, num_pages);
 }
 
 void KernelHeap::init() noexcept {
     const HeapLockGuard lock;
+    const size_t psz = page_size();
 
     for (size_t i = 0U; i < NUM_SLAB_CLASSES; ++i) {
         const size_t slot_size = MIN_SLAB_SIZE << i;
@@ -308,7 +318,7 @@ void KernelHeap::init() noexcept {
             .class_idx = static_cast<uint16_t>(i),
             .pad = 0U,
             .slot_size = slot_size,
-            .slots_per_page = Arch::AArch64::PAGE_SIZE / slot_size,
+            .slots_per_page = psz / slot_size,
             .partial_slabs = nullptr,
             .full_slabs = nullptr,
             .reserve_slab = nullptr,
@@ -320,7 +330,7 @@ void KernelHeap::init() noexcept {
 
 void* KernelHeap::alloc(size_t size, size_t align) noexcept {
     const size_t raw_align = (align == 0U) ? MIN_HEAP_ALIGN : align;
-    if (!is_power_of_two(raw_align) || raw_align > Arch::AArch64::PAGE_SIZE) {
+    if (!is_power_of_two(raw_align) || raw_align > page_size()) {
         return nullptr;
     }
 
@@ -357,8 +367,9 @@ void* KernelHeap::realloc(void* ptr, size_t new_size, size_t align) noexcept {
         return nullptr;
     }
 
+    const size_t psz = page_size();
     const size_t raw_align = (align == 0U) ? MIN_HEAP_ALIGN : align;
-    if (!is_power_of_two(raw_align) || raw_align > Arch::AArch64::PAGE_SIZE) {
+    if (!is_power_of_two(raw_align) || raw_align > psz) {
         return nullptr;
     }
     const size_t effective_align = (raw_align < MIN_HEAP_ALIGN) ? MIN_HEAP_ALIGN : raw_align;
@@ -370,7 +381,7 @@ void* KernelHeap::realloc(void* ptr, size_t new_size, size_t align) noexcept {
         const HeapLockGuard lock;
 
         const uintptr_t paddr = Kernel::MM::virt_to_phys(reinterpret_cast<uintptr_t>(ptr));
-        Page* const page = page_from_paddr(paddr & ~(Arch::AArch64::PAGE_SIZE - 1U));
+        Page* const page = page_from_paddr(paddr & ~(psz - 1U));
         if (page == nullptr) {
             heap_panic("\r\n[PANIC] Invalid or double kfree()\r\n");
         }
@@ -386,12 +397,10 @@ void* KernelHeap::realloc(void* ptr, size_t new_size, size_t align) noexcept {
             alignment_compatible =
                 (effective_align <= old_capacity) && ((paddr & (effective_align - 1U)) == 0U);
         } else if (page->flags() == PageFlags::Compound) {
-            if ((paddr & (Arch::AArch64::PAGE_SIZE - 1U)) != 0U ||
-                page->compound_page_count() == 0U) {
+            if ((paddr & (psz - 1U)) != 0U || page->compound_page_count() == 0U) {
                 heap_panic("\r\n[PANIC] Invalid or double kfree()\r\n");
             }
-            old_capacity =
-                static_cast<size_t>(page->compound_page_count()) * Arch::AArch64::PAGE_SIZE;
+            old_capacity = static_cast<size_t>(page->compound_page_count()) * psz;
             alignment_compatible = ((paddr & (effective_align - 1U)) == 0U);
         } else {
             heap_panic("\r\n[PANIC] Invalid or double kfree()\r\n");
@@ -421,7 +430,7 @@ void KernelHeap::free(void* ptr) noexcept {
     const HeapLockGuard lock;
 
     const uintptr_t paddr = Kernel::MM::virt_to_phys(reinterpret_cast<uintptr_t>(ptr));
-    Page* const page = page_from_paddr(paddr & ~(Arch::AArch64::PAGE_SIZE - 1U));
+    Page* const page = page_from_paddr(paddr & ~(page_size() - 1U));
     if (page == nullptr) {
         heap_panic("\r\n[PANIC] Invalid or double kfree()\r\n");
     }

@@ -274,8 +274,8 @@ void deliver_pending_signals(HAL::CpuContext& ctx) noexcept {
     frame.elr_el1 = cpu.get_user_pc(ctx);
     frame.spsr_el1 = cpu.get_user_pstate(ctx);
     frame.tpidr_el0 = cpu.get_user_tls_pointer(ctx);
-    frame.trampoline[0] = 0xD2801168U; // mov x8, #139 (SYS_RT_SIGRETURN)
-    frame.trampoline[1] = 0xD4000001U; // svc #0
+    cpu.write_sigreturn_trampoline(frame.trampoline,
+                                   sizeof(frame.trampoline) / sizeof(frame.trampoline[0]));
 
     if (MM::copy_to_user(proc->address_space(), frame_vaddr, &frame, sizeof(frame)) < 0) {
         exit_current_process(128 + static_cast<int64_t>(SIG_KILL));
@@ -328,7 +328,7 @@ int64_t restore_signal_frame(HAL::CpuContext& ctx) noexcept {
     }
     cpu.set_user_stack_pointer(ctx, static_cast<uintptr_t>(frame.sp_el0));
     cpu.set_user_pc(ctx, static_cast<uintptr_t>(frame.elr_el1));
-    cpu.set_user_pstate(ctx, frame.spsr_el1 & ~0x1FU); // Enforce EL0t mode
+    cpu.set_user_pstate(ctx, cpu.sanitize_user_pstate(frame.spsr_el1));
     cpu.set_user_tls_pointer(ctx, static_cast<uintptr_t>(frame.tpidr_el0));
 
     return static_cast<int64_t>(frame.regs[0]);

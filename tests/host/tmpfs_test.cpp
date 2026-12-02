@@ -4,7 +4,6 @@
 #include "fs/Vfs.hpp"
 #include "fs/rootfs/rootfs.hpp"
 #include "fs/tmpfs/tmpfs.hpp"
-#include "memory_config.hpp"
 #include "mm/pfa.hpp"
 #include "mocks/host_hal.hpp"
 
@@ -34,8 +33,7 @@ void init_tmpfs_test_env() noexcept {
     mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
 
     Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
-                         HostTest::SIM_RAM_BASE + Arch::AArch64::PAGE_SIZE, 0U, 0U, 0U, 0U,
-                         nullptr);
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
 
     vfs_reset();
     rootfs_reset();

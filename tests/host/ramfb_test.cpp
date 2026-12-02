@@ -4,7 +4,6 @@
 #include "drivers/firmware/fw_cfg.hpp"
 #include "drivers/video/framebuffer.hpp"
 #include "drivers/video/ramfb.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "mocks/host_hal.hpp"
@@ -53,8 +52,7 @@ void init_video_test_pfa() noexcept {
     mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
 
     Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
-                         HostTest::SIM_RAM_BASE + Arch::AArch64::PAGE_SIZE, 0U, 0U, 0U, 0U,
-                         nullptr);
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
 }
 
 class SimulatedRamfbFwCfgBackend final {

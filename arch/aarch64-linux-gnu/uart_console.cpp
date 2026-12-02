@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "drivers/uart/pl011.hpp"
@@ -7,7 +7,7 @@
 
 namespace {
 
-constexpr uintptr_t QEMU_VIRT_UART0_BASE = Kernel::Drivers::UART::PL011_DEFAULT_BASE;
+constexpr uintptr_t QEMU_VIRT_UART0_BASE = 0x09000000ULL;
 
 // Use constinit (C++20) to guarantee zero runtime constructor overhead
 constinit Kernel::Drivers::UART::Pl011Uart global_uart_driver{QEMU_VIRT_UART0_BASE};

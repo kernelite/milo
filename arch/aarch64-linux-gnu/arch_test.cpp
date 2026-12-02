@@ -38,6 +38,8 @@ extern const uint8_t el0_cow_isolation_suite_start[];
 extern const uint8_t el0_cow_isolation_suite_end[];
 extern const uint8_t el0_demand_paging_suite_start[];
 extern const uint8_t el0_demand_paging_suite_end[];
+extern const uint8_t el0_uxn_branch_to_stack_start[];
+extern const uint8_t el0_uxn_branch_to_stack_end[];
 }
 
 namespace {
@@ -266,6 +268,13 @@ size_t write_user_demand_paging_program(void* dst_kva) noexcept {
     const auto size =
         static_cast<size_t>(el0_demand_paging_suite_end - el0_demand_paging_suite_start);
     memcpy(dst_kva, el0_demand_paging_suite_start, size);
+    return size;
+}
+
+size_t write_user_uxn_branch_program(void* dst_kva) noexcept {
+    const auto size =
+        static_cast<size_t>(el0_uxn_branch_to_stack_end - el0_uxn_branch_to_stack_start);
+    memcpy(dst_kva, el0_uxn_branch_to_stack_start, size);
     return size;
 }
 

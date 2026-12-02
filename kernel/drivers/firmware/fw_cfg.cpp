@@ -5,7 +5,6 @@
 
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "sync/IrqGuard.hpp"
@@ -69,13 +68,14 @@ bool map_fw_cfg_mmio(uintptr_t base_paddr, size_t region_size) noexcept {
         return false;
     }
 
-    const uintptr_t page_mask = Arch::AArch64::PAGE_SIZE - 1U;
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const uintptr_t page_mask = page_size - 1U;
     const uintptr_t start_paddr = base_paddr & ~page_mask;
     const uintptr_t end_paddr = (base_paddr + region_size + page_mask) & ~page_mask;
     const HAL::PageFlags dev_rw =
         HAL::PageFlags::Read | HAL::PageFlags::Write | HAL::PageFlags::Device;
 
-    for (uintptr_t paddr = start_paddr; paddr < end_paddr; paddr += Arch::AArch64::PAGE_SIZE) {
+    for (uintptr_t paddr = start_paddr; paddr < end_paddr; paddr += page_size) {
         const uintptr_t vaddr = Kernel::MM::phys_to_virt(paddr);
         if (!HAL::get_mmu().map(vaddr, paddr, dev_rw)) {
             return false;
@@ -231,7 +231,7 @@ bool FwCfgDevice::init(uintptr_t base_paddr, size_t region_size) noexcept {
     }
 
     std::memset(reinterpret_cast<void*>(Kernel::MM::phys_to_virt(m_dma_ctrl_paddr)), 0,
-                Arch::AArch64::PAGE_SIZE);
+                HAL::get_platform_info().page_size);
     m_initialized = true;
     return true;
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 """Apply and verify standardized SPDX-License-Identifier and copyright headers."""

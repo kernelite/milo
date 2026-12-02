@@ -7,8 +7,7 @@
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
-#include "hal/targets/qemu_virt/gicv2.hpp"
-#include "hal/targets/qemu_virt/timer.hpp"
+#include "hal/platform.hpp"
 #include "loader/elf64.hpp"
 #include "loader/elf_loader.hpp"
 #include "mm/AddressSpace.hpp"
@@ -405,8 +404,8 @@ void dispatch_command(const char* buf) noexcept {
     } else if (streq(buf, "halt")) {
         Kernel::Log::info(kShellTag, "Halting CPU. Use QEMU 'Ctrl-A X' to exit.");
         HAL::get_cpu().disable_interrupts();
-        HAL::QemuVirt::GenericTimer::disable();
-        HAL::QemuVirt::GicV2::disable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
+        HAL::Platform::disable_periodic_timer();
+        HAL::Platform::disable_timer_irq();
         while (true) {
             HAL::get_cpu().halt();
         }
@@ -493,7 +492,7 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_af_unix();
         cmd_test_unix_socket();
         // Quiesce timer PPI and return to deterministic masked boot context before block IRQ test
-        HAL::QemuVirt::GicV2::disable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
+        HAL::Platform::disable_timer_irq();
         HAL::get_cpu().disable_interrupts();
         Kernel::Process::Process::set_current(nullptr);
         cmd_test_blk();

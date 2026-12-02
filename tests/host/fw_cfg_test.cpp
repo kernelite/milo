@@ -3,7 +3,6 @@
 
 #include "boot/fdt.hpp"
 #include "drivers/firmware/fw_cfg.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "mocks/host_hal.hpp"
@@ -51,8 +50,7 @@ void init_fw_cfg_test_pfa() noexcept {
     mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
 
     Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
-                         HostTest::SIM_RAM_BASE + Arch::AArch64::PAGE_SIZE, 0U, 0U, 0U, 0U,
-                         nullptr);
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
 }
 
 class SimulatedFwCfgBackend final {
@@ -60,7 +58,7 @@ class SimulatedFwCfgBackend final {
     SimulatedFwCfgBackend() : m_mmio_paddr(Kernel::MM::alloc_frame()) {
         REQUIRE(m_mmio_paddr != 0U);
         m_mmio_regs = reinterpret_cast<volatile uint8_t*>(Kernel::MM::phys_to_virt(m_mmio_paddr));
-        std::memset(const_cast<uint8_t*>(m_mmio_regs), 0, Arch::AArch64::PAGE_SIZE);
+        std::memset(const_cast<uint8_t*>(m_mmio_regs), 0, HostTest::SIM_PAGE_SIZE);
 
         set_selector_payload(FW_CFG_SIGNATURE, {'Q', 'E', 'M', 'U'});
         set_selector_u32_le(FW_CFG_ID, FW_CFG_VERSION_BASE | FW_CFG_VERSION_DMA);

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 ARCH ?= aarch64-linux-gnu
@@ -32,7 +32,7 @@ LDFLAGS  := -nostdlib -T arch/$(ARCH)/linker.ld
 SRCS_CXX :=
 SRCS_ASM :=
 SRCS_C   := user/hello_musl.c user/hello_dyn.c user/fb_test.c user/evdev_smoke.c \
-            user/unix_echo_server.c user/unix_echo_client.c
+            user/unix_echo_server.c user/unix_echo_client.c user/unix_sock_smoke.c
 
 # Include architecture and core modules
 include arch/$(ARCH)/arch.mk
@@ -210,6 +210,7 @@ FB_USER_BIN   := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/fb_test)
 EVDEV_USER_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/evdev_smoke)
 UNIX_SRV_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/unix_echo_server)
 UNIX_CLI_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/unix_echo_client)
+UNIX_SMOKE_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/unix_sock_smoke)
 MUSL_LDSO_LIB := $(wildcard $(MUSL_SYSROOT)/lib/libc.so)
 LINUX_VER := 6.6.63
 
@@ -254,6 +255,10 @@ $(BUILD_DIR)/user/unix_echo_client: user/unix_echo_client.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -O2 -Wall -Wextra $< -o $@
 
+$(BUILD_DIR)/user/unix_sock_smoke: user/unix_sock_smoke.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -O2 -Wall -Wextra $< -o $@
+
 # --- BusyBox Initrd (initrds/busybox.cpio) ---
 BUSYBOX_VER := 1.36.1
 BUSYBOX_BIN := $(BUILD_DIR)/busybox-$(BUSYBOX_VER)/busybox
@@ -269,7 +274,7 @@ $(BUSYBOX_BIN):
 		sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config && \
 		$(MAKE) -j$$(nproc) CROSS_COMPILE=aarch64-linux-musl- CC="$(MUSL_CC)"
 
-$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(wildcard $(BUSYBOX_BIN))
+$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(wildcard $(BUSYBOX_BIN))
 	@rm -rf $(BUSYBOX_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(BUSYBOX_ROOTFS_DIR)/bin $(BUSYBOX_ROOTFS_DIR)/lib $(BUSYBOX_ROOTFS_DIR)/dev $(BUSYBOX_ROOTFS_DIR)/proc $(BUSYBOX_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BUSYBOX_ROOTFS_DIR)/init.txt
@@ -291,6 +296,9 @@ $(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_U
 	fi
 	@if [ -f "$(BUILD_DIR)/user/unix_echo_client" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/unix_echo_client $(BUSYBOX_ROOTFS_DIR)/bin/unix_echo_client; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/unix_sock_smoke" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/unix_sock_smoke $(BUSYBOX_ROOTFS_DIR)/bin/unix_sock_smoke; \
 	fi
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
 		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BUSYBOX_ROOTFS_DIR)/lib/libc.so && \
@@ -334,7 +342,7 @@ $(BASH_BIN):
 		$(MAKE) -j$$(nproc) && \
 		aarch64-linux-musl-strip bash
 
-$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(BASH_BIN)
+$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(BASH_BIN)
 	@rm -rf $(BASH_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(BASH_ROOTFS_DIR)/bin $(BASH_ROOTFS_DIR)/lib $(BASH_ROOTFS_DIR)/dev $(BASH_ROOTFS_DIR)/proc $(BASH_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BASH_ROOTFS_DIR)/init.txt
@@ -356,6 +364,9 @@ $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER
 	fi
 	@if [ -f "$(BUILD_DIR)/user/unix_echo_client" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/unix_echo_client $(BASH_ROOTFS_DIR)/bin/unix_echo_client; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/unix_sock_smoke" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/unix_sock_smoke $(BASH_ROOTFS_DIR)/bin/unix_sock_smoke; \
 	fi
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
 		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BASH_ROOTFS_DIR)/lib/libc.so && \

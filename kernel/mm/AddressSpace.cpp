@@ -639,6 +639,30 @@ bool AddressSpace::query_pte_flags(uintptr_t root_paddr, uintptr_t vaddr,
     return HAL::AddressSpaceBackend::query_pte_flags(root_paddr, vaddr, out_raw_pte);
 }
 
+bool AddressSpace::query_demand_zero_page(uintptr_t vaddr,
+                                          HAL::PageFlags& out_expected_flags) const noexcept {
+    return query_demand_zero_page(m_root_paddr, vaddr, out_expected_flags);
+}
+
+bool AddressSpace::query_demand_zero_page(uintptr_t root_paddr, uintptr_t vaddr,
+                                          HAL::PageFlags& out_expected_flags) noexcept {
+    if (root_paddr == 0U || vaddr >= user_addr_space_limit()) {
+        return false;
+    }
+    return HAL::AddressSpaceBackend::query_demand_zero_page(root_paddr, vaddr, out_expected_flags);
+}
+
+bool AddressSpace::is_cow_page(uintptr_t vaddr) const noexcept {
+    return is_cow_page(m_root_paddr, vaddr);
+}
+
+bool AddressSpace::is_cow_page(uintptr_t root_paddr, uintptr_t vaddr) noexcept {
+    if (root_paddr == 0U || vaddr >= user_addr_space_limit()) {
+        return false;
+    }
+    return HAL::AddressSpaceBackend::is_cow_page(root_paddr, vaddr);
+}
+
 bool AddressSpace::remap_user_page(uintptr_t vaddr, uintptr_t paddr,
                                    HAL::PageFlags flags) const noexcept {
     return remap_user_page(m_root_paddr, vaddr, paddr, flags);

@@ -1064,3 +1064,13 @@ el0_demand_paging_suite_start:
     mov     x0, #99
     svc     #0
 el0_demand_paging_suite_end:
+
+// ==========================================================================
+// EL0 UXN fault test: branch directly to user stack (Execute-Never)
+// ==========================================================================
+.global el0_uxn_branch_to_stack_start
+.global el0_uxn_branch_to_stack_end
+el0_uxn_branch_to_stack_start:
+    mov     x0, sp
+    br      x0
+el0_uxn_branch_to_stack_end:

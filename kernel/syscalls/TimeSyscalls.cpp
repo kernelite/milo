@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "hal/cpu.hpp"
-#include "hal/targets/qemu_virt/timer.hpp"
+#include "hal/platform.hpp"
 #include "mm/pfa.hpp"
 #include "process/scheduler.hpp"
 #include "syscalls/SyscallInternal.hpp"
@@ -55,7 +55,7 @@ int64_t sys_getrandom(uintptr_t user_buf, uint64_t raw_buflen, uint64_t flags) n
     }
 
     static uint64_t entropy_state = 0x243F6A8885A308D3ULL;
-    entropy_state ^= HAL::QemuVirt::GenericTimer::counter_ticks();
+    entropy_state ^= HAL::Platform::timer_counter_ticks();
     entropy_state ^= static_cast<uint64_t>(proc->pid()) << 32U;
 
     uint8_t kbuf[256]{};
@@ -104,12 +104,12 @@ int64_t sys_nanosleep(uintptr_t user_req, uintptr_t user_rem) noexcept {
         return ERR_EINVAL;
     }
 
-    const uint64_t freq = HAL::QemuVirt::GenericTimer::frequency_hz();
-    const uint64_t start_ticks = HAL::QemuVirt::GenericTimer::counter_ticks();
+    const uint64_t freq = HAL::Platform::timer_frequency_hz();
+    const uint64_t start_ticks = HAL::Platform::timer_counter_ticks();
     const uint64_t wait_ticks = req_duration.to_timer_ticks(freq);
 
     while (true) {
-        const uint64_t now_ticks = HAL::QemuVirt::GenericTimer::counter_ticks();
+        const uint64_t now_ticks = HAL::Platform::timer_counter_ticks();
         const uint64_t elapsed = now_ticks - start_ticks;
         if (elapsed >= wait_ticks) {
             break;

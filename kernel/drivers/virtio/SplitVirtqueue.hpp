@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "hal/cpu.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -52,27 +54,15 @@ struct VirtqBuffer {
 };
 
 inline void virtio_mb() noexcept {
-#if defined(__aarch64__) && !defined(HOST_TEST)
-    asm volatile("dmb ish" ::: "memory");
-#else
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-#endif
+    HAL::get_cpu().memory_barrier();
 }
 
 inline void virtio_rmb() noexcept {
-#if defined(__aarch64__) && !defined(HOST_TEST)
-    asm volatile("dmb ishld" ::: "memory");
-#else
-    std::atomic_thread_fence(std::memory_order_acquire);
-#endif
+    HAL::get_cpu().read_barrier();
 }
 
 inline void virtio_wmb() noexcept {
-#if defined(__aarch64__) && !defined(HOST_TEST)
-    asm volatile("dmb ishst" ::: "memory");
-#else
-    std::atomic_thread_fence(std::memory_order_release);
-#endif
+    HAL::get_cpu().write_barrier();
 }
 
 class SplitVirtqueue final {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "core/log.hpp"
@@ -26,11 +26,10 @@ void cmd_test_cpp() noexcept {
                 "HAL console vtable dispatch operational");
 
     const auto& uart = HAL::Platform::primary_uart();
-    assert_test(uart.phys_base() == Kernel::Drivers::UART::PL011_DEFAULT_BASE &&
-                    uart.mmio_base() ==
-                        Kernel::MM::phys_to_virt(Kernel::Drivers::UART::PL011_DEFAULT_BASE) &&
-                    uart.is_higher_half_active(),
-                "PL011 UART rebased cleanly from pre-MMU 0x09000000 to higher-half virtual MMIO");
+    assert_test(
+        uart.phys_base() != 0U && uart.mmio_base() == Kernel::MM::phys_to_virt(uart.phys_base()) &&
+            uart.is_higher_half_active(),
+        "PL011 UART rebased cleanly from pre-MMU physical base to higher-half virtual MMIO");
 }
 
 } // namespace Kernel::Shell::Tests

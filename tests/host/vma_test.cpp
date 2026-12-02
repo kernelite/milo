@@ -3,7 +3,6 @@
 
 #include "fs/PageCache.hpp"
 #include "fs/Vfs.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
@@ -69,8 +68,7 @@ void init_vma_test_env() noexcept {
     mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
 
     Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
-                         HostTest::SIM_RAM_BASE + Arch::AArch64::PAGE_SIZE, 0U, 0U, 0U, 0U,
-                         nullptr);
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
     Kernel::MM::heap_init();
     Kernel::FS::vfs_reset();
     Kernel::FS::page_cache_reset();
@@ -740,7 +738,7 @@ TEST_CASE("File-backed VMA page cache faulting, MAP_PRIVATE CoW isolation, and s
     uintptr_t cached_paddr = 0U;
     HAL::PageFlags mapped_flags = HAL::PageFlags::None;
     REQUIRE(proc->address_space().query_user_page(PRIV_RW_BASE, cached_paddr, mapped_flags));
-    const uintptr_t cached_frame = cached_paddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
+    const uintptr_t cached_frame = cached_paddr & ~(HostTest::SIM_PAGE_SIZE - 1U);
     CHECK(Kernel::FS::PageCache::instance().entry_count_for_inode(inode) == 1U);
 
     // 2) Read from RO_SHARED_BASE shares the exact same cached frame without CoW
@@ -752,7 +750,7 @@ TEST_CASE("File-backed VMA page cache faulting, MAP_PRIVATE CoW isolation, and s
     uintptr_t ro_paddr = 0U;
     HAL::PageFlags ro_flags = HAL::PageFlags::None;
     REQUIRE(proc->address_space().query_user_page(RO_SHARED_BASE, ro_paddr, ro_flags));
-    CHECK((ro_paddr & ~(Arch::AArch64::PAGE_SIZE - 1U)) == cached_frame);
+    CHECK((ro_paddr & ~(HostTest::SIM_PAGE_SIZE - 1U)) == cached_frame);
     CHECK_FALSE(HAL::has_flag(ro_flags, HAL::PageFlags::Write));
 
     // Writing to RO_SHARED_BASE must fail with -EFAULT (-14)
@@ -766,7 +764,7 @@ TEST_CASE("File-backed VMA page cache faulting, MAP_PRIVATE CoW isolation, and s
     uintptr_t cow_paddr = 0U;
     HAL::PageFlags cow_flags = HAL::PageFlags::None;
     REQUIRE(proc->address_space().query_user_page(PRIV_RW_BASE, cow_paddr, cow_flags));
-    CHECK((cow_paddr & ~(Arch::AArch64::PAGE_SIZE - 1U)) != cached_frame);
+    CHECK((cow_paddr & ~(HostTest::SIM_PAGE_SIZE - 1U)) != cached_frame);
     CHECK(HAL::has_flag(cow_flags, HAL::PageFlags::Write));
 
     // Page cache frame and RO_SHARED_BASE remain untouched at 0xA3U

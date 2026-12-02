@@ -4,7 +4,6 @@
 #include "drivers/virtio/virtio_blk.hpp"
 
 #include "hal/cpu.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
@@ -65,7 +64,7 @@ bool VirtioBlkDevice::bind(VirtioMmioSlot& slot, uint16_t preferred_queue_size) 
         return false;
     }
     std::memset(reinterpret_cast<void*>(Kernel::MM::phys_to_virt(m_dma_paddr)), 0,
-                Arch::AArch64::PAGE_SIZE);
+                HAL::get_platform_info().page_size);
 
     // Read 64-bit sector capacity from Virtio-MMIO device config space (0x100)
     const uint32_t cap_lo = slot.transport().read_config32(0U);
@@ -237,7 +236,7 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
         std::memcpy(data_kva, buf, byte_len);
     }
 
-    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
+    HAL::get_cpu().flush_dcache_range(dma_kva, HAL::get_platform_info().page_size);
 
     VirtqBuffer buffers[3]{};
     size_t desc_count = 0U;
@@ -300,19 +299,10 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
         if (Process::Process::current() != nullptr) {
             req.wait_queue.sleep();
         } else {
-#if defined(__aarch64__) && !defined(HOST_TEST)
             // Early boot / shell context without a scheduled process: briefly unmask IRQs
             // so GICv2 delivers the VirtIO SPI through the exception vector without hanging
             // in WFI if the edge/level interrupt already fired during notify_queue().
-            asm volatile("msr daifclr, #2\n\t"
-                         "isb\n\t"
-                         "nop\n\t"
-                         "msr daifset, #2\n\t"
-                         "isb"
-                         :
-                         :
-                         : "memory");
-#endif
+            HAL::get_cpu().poll_interrupts_once();
             if (!req.completed.load(std::memory_order_acquire) &&
                 m_slot->transport().read_interrupt_status() != 0U) {
                 handle_irq();
@@ -320,7 +310,7 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
         }
     }
 
-    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
+    HAL::get_cpu().flush_dcache_range(dma_kva, HAL::get_platform_info().page_size);
 
     const uint8_t final_status = *status_ptr;
     if (type == VIRTIO_BLK_T_IN && final_status == VIRTIO_BLK_S_OK && byte_len > 0U) {

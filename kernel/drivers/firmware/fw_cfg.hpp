@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "hal/cpu.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -78,11 +80,7 @@ enum class FwCfgError : int8_t {
 };
 
 inline void fw_cfg_mb() noexcept {
-#if defined(__aarch64__) && !defined(HOST_TEST)
-    asm volatile("dsb sy" ::: "memory");
-#else
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-#endif
+    HAL::get_cpu().io_barrier();
 }
 
 class FwCfgDevice final {

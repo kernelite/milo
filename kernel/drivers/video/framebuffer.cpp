@@ -4,7 +4,6 @@
 #include "drivers/video/framebuffer.hpp"
 
 #include "hal/cpu.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 
@@ -45,7 +44,7 @@ bool Framebuffer::init(uint32_t width, uint32_t height, PixelFormat format,
     }
 
     const size_t total_bytes = geom.byte_size();
-    const size_t page_size = Arch::AArch64::PAGE_SIZE;
+    const size_t page_size = HAL::get_platform_info().page_size;
     if (total_bytes == 0U || total_bytes > (SIZE_MAX - (page_size - 1U))) {
         return false;
     }

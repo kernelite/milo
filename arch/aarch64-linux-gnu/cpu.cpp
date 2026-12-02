@@ -211,6 +211,34 @@ class AArch64CpuControl : public HAL::CpuControl {
         auto* const arch_ctx = reinterpret_cast<AArch64CpuContext*>(&ctx);
         arch_ctx->spsr_el1 = pstate;
     }
+
+    uint64_t sanitize_user_pstate(uint64_t pstate) const noexcept override {
+        return pstate & ~0x1FULL; // Enforce EL0t mode
+    }
+
+    void write_sigreturn_trampoline(uint32_t* dst_words, size_t max_words) const noexcept override {
+        if (dst_words == nullptr || max_words < 2U) {
+            return;
+        }
+        dst_words[0] = 0xD2801168U; // mov x8, #139 (SYS_RT_SIGRETURN)
+        dst_words[1] = 0xD4000001U; // svc #0
+    }
+
+    void memory_barrier() const noexcept override { asm volatile("dmb ish" ::: "memory"); }
+    void read_barrier() const noexcept override { asm volatile("dmb ishld" ::: "memory"); }
+    void write_barrier() const noexcept override { asm volatile("dmb ishst" ::: "memory"); }
+    void io_barrier() const noexcept override { asm volatile("dsb sy" ::: "memory"); }
+
+    void poll_interrupts_once() noexcept override {
+        asm volatile("msr daifclr, #2\n\t"
+                     "isb\n\t"
+                     "nop\n\t"
+                     "msr daifset, #2\n\t"
+                     "isb"
+                     :
+                     :
+                     : "memory");
+    }
 };
 
 constinit AArch64CpuControl aarch64_cpu{};
