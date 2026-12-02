@@ -79,6 +79,11 @@ size_t write_shell_unix_socket_program(void* dst_kva, bool run_fork_exec_pair) n
         out[idx++] = 0x91000673U; // add x19, x19, #1
     };
 
+    auto emit_ldr_arg = [&](uint32_t reg, size_t byte_off) {
+        const auto imm12 = static_cast<uint32_t>(byte_off / 8U);
+        out[idx++] = 0xF9400000U | (imm12 << 10U) | (20U << 5U) | reg;
+    };
+
     // x20 = ShellUnixSockSuiteArgs*, x19 = failure accumulator
     out[idx++] = 0xAA0003F4U; // mov x20, x0
     out[idx++] = 0xD2800013U; // mov x19, #0
@@ -97,7 +102,7 @@ size_t write_shell_unix_socket_program(void* dst_kva, bool run_fork_exec_pair) n
     // 2) bind(listen_fd, sun_addr_vaddr, 110) -> 0
     emit_mov_imm64(8U, SYS_BIND_NR);
     out[idx++] = 0xAA1503E0U; // mov x0, x21
-    out[idx++] = 0xF9400681U; // ldr x1, [x20, #8]
+    emit_ldr_arg(1U, offsetof(ShellUnixSockSuiteArgs, sun_addr_vaddr));
     emit_mov_imm64(2U, 110ULL);
     out[idx++] = 0xD4000001U; // svc #0
     out[idx++] = 0xB4000040U; // cbz x0, +8
@@ -125,7 +130,7 @@ size_t write_shell_unix_socket_program(void* dst_kva, bool run_fork_exec_pair) n
     // 5) connect(cli_fd, sun_addr_vaddr, 110) -> 0
     emit_mov_imm64(8U, SYS_CONNECT_NR);
     out[idx++] = 0xAA1603E0U; // mov x0, x22
-    out[idx++] = 0xF9400681U; // ldr x1, [x20, #8]
+    emit_ldr_arg(1U, offsetof(ShellUnixSockSuiteArgs, sun_addr_vaddr));
     emit_mov_imm64(2U, 110ULL);
     out[idx++] = 0xD4000001U; // svc #0
     out[idx++] = 0xB4000040U; // cbz x0, +8
@@ -134,8 +139,8 @@ size_t write_shell_unix_socket_program(void* dst_kva, bool run_fork_exec_pair) n
     // 6) accept4(listen_fd, peer_addr_vaddr, peer_len_vaddr, SOCK_CLOEXEC=0x80000) -> fd >= 3
     emit_mov_imm64(8U, SYS_ACCEPT4_NR);
     out[idx++] = 0xAA1503E0U; // mov x0, x21
-    out[idx++] = 0xF9401E81U; // ldr x1, [x20, #24]
-    out[idx++] = 0xF9402282U; // ldr x2, [x20, #32]
+    emit_ldr_arg(1U, offsetof(ShellUnixSockSuiteArgs, peer_addr_vaddr));
+    emit_ldr_arg(2U, offsetof(ShellUnixSockSuiteArgs, peer_len_vaddr));
     emit_mov_imm64(3U, 0x80000ULL);
     out[idx++] = 0xD4000001U; // svc #0
     out[idx++] = 0xF1000C1FU; // cmp x0, #3
@@ -146,13 +151,13 @@ size_t write_shell_unix_socket_program(void* dst_kva, bool run_fork_exec_pair) n
     // 7) sendto(cli_fd, tx_msg_vaddr, tx_msg_len, MSG_NOSIGNAL=0x4000, NULL, 0) == tx_msg_len
     emit_mov_imm64(8U, SYS_SENDTO_NR);
     out[idx++] = 0xAA1603E0U; // mov x0, x22
-    out[idx++] = 0xF9402681U; // ldr x1, [x20, #40]
-    out[idx++] = 0xF9402A82U; // ldr x2, [x20, #48]
+    emit_ldr_arg(1U, offsetof(ShellUnixSockSuiteArgs, tx_msg_vaddr));
+    emit_ldr_arg(2U, offsetof(ShellUnixSockSuiteArgs, tx_msg_len));
     emit_mov_imm64(3U, 0x4000ULL);
     emit_mov_imm64(4U, 0ULL);
     emit_mov_imm64(5U, 0ULL);
     out[idx++] = 0xD4000001U; // svc #0
-    out[idx++] = 0xF9402A83U; // ldr x3, [x20, #48]
+    emit_ldr_arg(3U, offsetof(ShellUnixSockSuiteArgs, tx_msg_len));
     out[idx++] = 0xEB03001FU; // cmp x0, x3
     out[idx++] = 0x54000040U; // b.eq +8
     emit_add_fail();
@@ -160,13 +165,13 @@ size_t write_shell_unix_socket_program(void* dst_kva, bool run_fork_exec_pair) n
     // 8) recvfrom(acc_fd, rx_buf_vaddr, rx_buf_cap, 0, NULL, NULL) == tx_msg_len
     emit_mov_imm64(8U, SYS_RECVFROM_NR);
     out[idx++] = 0xAA1703E0U; // mov x0, x23
-    out[idx++] = 0xF9402E81U; // ldr x1, [x20, #56]
-    out[idx++] = 0xF9403282U; // ldr x2, [x20, #64]
+    emit_ldr_arg(1U, offsetof(ShellUnixSockSuiteArgs, rx_buf_vaddr));
+    emit_ldr_arg(2U, offsetof(ShellUnixSockSuiteArgs, rx_buf_cap));
     emit_mov_imm64(3U, 0ULL);
     emit_mov_imm64(4U, 0ULL);
     emit_mov_imm64(5U, 0ULL);
     out[idx++] = 0xD4000001U; // svc #0
-    out[idx++] = 0xF9402A83U; // ldr x3, [x20, #48]
+    emit_ldr_arg(3U, offsetof(ShellUnixSockSuiteArgs, tx_msg_len));
     out[idx++] = 0xEB03001FU; // cmp x0, x3
     out[idx++] = 0x54000040U; // b.eq +8
     emit_add_fail();
@@ -194,8 +199,7 @@ size_t write_shell_unix_socket_program(void* dst_kva, bool run_fork_exec_pair) n
     emit_mov_imm64(0U, 1ULL);
     emit_mov_imm64(1U, 2ULL);
     emit_mov_imm64(2U, 0ULL);
-    out[idx++] = 0xF9401283U; // ldr x3, [x20, #16]
-    out[idx++] = 0xAA0303E3U; // mov x3, x3
+    emit_ldr_arg(3U, offsetof(ShellUnixSockSuiteArgs, sv_pair_vaddr));
     out[idx++] = 0xD4000001U; // svc #0
     out[idx++] = 0xB4000040U; // cbz x0, +8
     emit_add_fail();
@@ -212,9 +216,9 @@ size_t write_shell_unix_socket_program(void* dst_kva, bool run_fork_exec_pair) n
         const size_t srv_cbnz_idx = idx++;
 
         emit_mov_imm64(8U, SYS_EXECVE_NR);
-        out[idx++] = 0xF9403A80U; // ldr x0, [x20, #80] (srv_path_vaddr)
-        out[idx++] = 0xF9404281U; // ldr x1, [x20, #96] (srv_argv_vaddr)
-        out[idx++] = 0xF9404A82U; // ldr x2, [x20, #112] (envp_vaddr)
+        emit_ldr_arg(0U, offsetof(ShellUnixSockSuiteArgs, srv_path_vaddr));
+        emit_ldr_arg(1U, offsetof(ShellUnixSockSuiteArgs, srv_argv_vaddr));
+        emit_ldr_arg(2U, offsetof(ShellUnixSockSuiteArgs, envp_vaddr));
         out[idx++] = 0xD4000001U; // svc #0
         emit_mov_imm64(8U, SYS_EXIT_NR);
         emit_mov_imm64(0U, 91ULL);
@@ -232,9 +236,9 @@ size_t write_shell_unix_socket_program(void* dst_kva, bool run_fork_exec_pair) n
         const size_t cli_cbnz_idx = idx++;
 
         emit_mov_imm64(8U, SYS_EXECVE_NR);
-        out[idx++] = 0xF9403E80U; // ldr x0, [x20, #88] (cli_path_vaddr)
-        out[idx++] = 0xF9404681U; // ldr x1, [x20, #104] (cli_argv_vaddr)
-        out[idx++] = 0xF9404A82U; // ldr x2, [x20, #112] (envp_vaddr)
+        emit_ldr_arg(0U, offsetof(ShellUnixSockSuiteArgs, cli_path_vaddr));
+        emit_ldr_arg(1U, offsetof(ShellUnixSockSuiteArgs, cli_argv_vaddr));
+        emit_ldr_arg(2U, offsetof(ShellUnixSockSuiteArgs, envp_vaddr));
         out[idx++] = 0xD4000001U; // svc #0
         emit_mov_imm64(8U, SYS_EXIT_NR);
         emit_mov_imm64(0U, 92ULL);
@@ -245,7 +249,7 @@ size_t write_shell_unix_socket_program(void* dst_kva, bool run_fork_exec_pair) n
         for (size_t c = 0U; c < 2U; ++c) {
             emit_mov_imm64(8U, SYS_WAIT4_NR);
             emit_mov_imm64(0U, static_cast<uint64_t>(-1LL));
-            out[idx++] = 0xF9403681U; // ldr x1, [x20, #72] (wstatus_vaddr)
+            emit_ldr_arg(1U, offsetof(ShellUnixSockSuiteArgs, wstatus_vaddr));
             emit_mov_imm64(2U, 0ULL);
             emit_mov_imm64(3U, 0ULL);
             out[idx++] = 0xD4000001U; // svc #0
