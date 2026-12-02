@@ -4,7 +4,6 @@
 #include "drivers/virtio/virtio_net.hpp"
 
 #include "hal/cpu.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "sync/IrqGuard.hpp"
@@ -35,8 +34,8 @@ namespace Kernel::Drivers::Virtio {
 
 namespace {
 
-constexpr size_t align_up_page(size_t bytes) noexcept {
-    const size_t page = Arch::AArch64::PAGE_SIZE;
+inline size_t align_up_page(size_t bytes) noexcept {
+    const size_t page = HAL::get_platform_info().page_size;
     return (bytes + (page - 1U)) & ~(page - 1U);
 }
 
@@ -198,7 +197,7 @@ bool VirtioNetDevice::bind(VirtioMmioSlot& slot, uint16_t preferred_queue_size) 
         return abort_bind();
     }
     std::memset(reinterpret_cast<void*>(Kernel::MM::phys_to_virt(m_tx_ctrl_paddr)), 0,
-                Arch::AArch64::PAGE_SIZE);
+                HAL::get_platform_info().page_size);
 
     size_t target_rx = m_rx_queue.queue_size();
     if (target_rx > VIRTIO_NET_MAX_RX_BUFFERS) {
@@ -208,8 +207,9 @@ bool VirtioNetDevice::bind(VirtioMmioSlot& slot, uint16_t preferred_queue_size) 
         return abort_bind();
     }
 
+    const size_t page_size = HAL::get_platform_info().page_size;
     const size_t pool_bytes = align_up_page(target_rx * VIRTIO_NET_RX_SLOT_SIZE);
-    m_rx_pool_pages = pool_bytes / Arch::AArch64::PAGE_SIZE;
+    m_rx_pool_pages = pool_bytes / page_size;
     m_rx_pool_paddr = Kernel::MM::alloc_frames(m_rx_pool_pages);
     if (m_rx_pool_paddr == 0U) {
         return abort_bind();
@@ -341,7 +341,8 @@ int VirtioNetDevice::send_frame(const void* frame, size_t len) noexcept {
     const Sync::IrqGuard irq_guard{};
     (void)drain_tx_queue_locked();
 
-    const size_t frame_pages = align_up_page(len) / Arch::AArch64::PAGE_SIZE;
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const size_t frame_pages = align_up_page(len) / page_size;
     const uintptr_t frame_paddr = Kernel::MM::alloc_frames(frame_pages);
     if (frame_paddr == 0U) {
         m_tx_dropped.fetch_add(1ULL, std::memory_order_relaxed);
@@ -356,7 +357,7 @@ int VirtioNetDevice::send_frame(const void* frame, size_t len) noexcept {
     auto* const frame_kva = reinterpret_cast<uint8_t*>(Kernel::MM::phys_to_virt(frame_paddr));
     std::memcpy(frame_kva, frame, len);
     HAL::get_cpu().flush_dcache_range(reinterpret_cast<uintptr_t>(frame_kva),
-                                      frame_pages * Arch::AArch64::PAGE_SIZE);
+                                      frame_pages * page_size);
 
     const VirtqBuffer chain[2]{
         VirtqBuffer{

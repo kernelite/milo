@@ -827,6 +827,24 @@ bool AddressSpaceBackend::query_pte_flags(uintptr_t root_paddr, uintptr_t vaddr,
     return true;
 }
 
+bool AddressSpaceBackend::query_demand_zero_page(uintptr_t root_paddr, uintptr_t vaddr,
+                                                 HAL::PageFlags& out_expected_flags) noexcept {
+    uint64_t raw_pte = 0ULL;
+    if (!query_pte_flags(root_paddr, vaddr, raw_pte) || (raw_pte & 1ULL) != 0ULL ||
+        (raw_pte & PTE_DEMAND_ZERO) == 0ULL) {
+        return false;
+    }
+    out_expected_flags =
+        static_cast<HAL::PageFlags>((raw_pte & PTE_DZ_FLAGS_MASK) >> PTE_DZ_FLAGS_SHIFT);
+    return true;
+}
+
+bool AddressSpaceBackend::is_cow_page(uintptr_t root_paddr, uintptr_t vaddr) noexcept {
+    uint64_t raw_pte = 0ULL;
+    return query_pte_flags(root_paddr, vaddr, raw_pte) && (raw_pte & 1ULL) != 0ULL &&
+           (raw_pte & DESC_COW) != 0ULL;
+}
+
 bool AddressSpaceBackend::remap_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
                                           HAL::PageFlags flags) noexcept {
     if (root_paddr == 0U || !is_allowed_user_vaddr(vaddr)) {

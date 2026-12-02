@@ -4,7 +4,7 @@
 #include "drivers/virtio/VirtioMmioBus.hpp"
 
 #include "boot/fdt.hpp"
-#include "hal/targets/qemu_virt/gicv2.hpp"
+#include "hal/platform.hpp"
 #include "sync/IrqGuard.hpp"
 
 namespace Kernel::Drivers::Virtio {
@@ -189,15 +189,18 @@ size_t VirtioMmioBus::discover(uintptr_t dtb_paddr) noexcept {
             (void)register_slot(cfg);
         }
     } else {
-        for (size_t slot = 0U; slot < HAL::QemuVirt::VIRTIO_MMIO_SLOTS; ++slot) {
-            const uintptr_t mmio_base =
-                HAL::QemuVirt::VIRTIO_MMIO_BASE + (slot * HAL::QemuVirt::VIRTIO_MMIO_STRIDE);
-            const uint32_t spi_irq =
-                HAL::QemuVirt::VIRTIO_FIRST_SPI_IRQ + static_cast<uint32_t>(slot);
+        size_t slot_count = 0U;
+        uintptr_t base_paddr = 0U;
+        size_t stride = 0U;
+        uint32_t first_spi_irq = 0U;
+        HAL::Platform::default_virtio_mmio_layout(slot_count, base_paddr, stride, first_spi_irq);
+        for (size_t slot = 0U; slot < slot_count; ++slot) {
+            const uintptr_t mmio_base = base_paddr + (slot * stride);
+            const uint32_t spi_irq = first_spi_irq + static_cast<uint32_t>(slot);
             const VirtioMmioSlotConfig cfg{
                 .slot_index = m_slot_count,
                 .base_paddr = mmio_base,
-                .region_size = HAL::QemuVirt::VIRTIO_MMIO_STRIDE,
+                .region_size = stride,
                 .spi_irq = spi_irq,
                 .irq_trigger = IRQ::IrqTriggerMode::LevelHigh,
             };

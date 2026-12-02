@@ -3,6 +3,8 @@
 
 #include "hal/targets/qemu_virt/timer.hpp"
 
+#include "hal/platform.hpp"
+
 namespace {
 uint64_t g_cntfrq = 0ULL;
 uint32_t g_reload_val = 0U;
@@ -45,3 +47,15 @@ uint64_t GenericTimer::counter_ticks() noexcept {
 }
 
 } // namespace HAL::QemuVirt
+
+namespace HAL::Platform {
+
+uint64_t timer_frequency_hz() noexcept {
+    return HAL::QemuVirt::GenericTimer::frequency_hz();
+}
+
+uint64_t timer_counter_ticks() noexcept {
+    return HAL::QemuVirt::GenericTimer::counter_ticks();
+}
+
+} // namespace HAL::Platform

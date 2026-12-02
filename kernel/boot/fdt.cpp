@@ -4,7 +4,7 @@
 #include "boot/fdt.hpp"
 
 #include "hal/console.hpp"
-#include "memory_config.hpp"
+#include "hal/cpu.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -260,7 +260,7 @@ void add_aligned_region(Kernel::Boot::MemoryMap& map, uint64_t raw_base,
         return;
     }
 
-    const uint64_t page_mask = static_cast<uint64_t>(Arch::AArch64::PAGE_SIZE) - 1ULL;
+    const uint64_t page_mask = static_cast<uint64_t>(HAL::get_platform_info().page_size) - 1ULL;
     if (raw_base > UINT64_MAX - page_mask) {
         return;
     }
@@ -337,7 +337,7 @@ void sort_and_merge_regions(Kernel::Boot::MemoryMap& map) noexcept {
 
 void finalize_memory_map(Kernel::Boot::MemoryMap& map) noexcept {
     if (map.count == 0U) {
-        map.regions[0] = Kernel::Boot::MemoryRegion{.base_paddr = Arch::AArch64::RAM_BASE,
+        map.regions[0] = Kernel::Boot::MemoryRegion{.base_paddr = HAL::get_platform_info().ram_base,
                                                     .size = FALLBACK_RAM_SIZE};
         map.count = 1U;
     }

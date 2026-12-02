@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "fs/devfs/devfs.hpp"
-#include "hal/targets/qemu_virt/timer.hpp"
+#include "hal/platform.hpp"
 #include "ipc/Pipe.hpp"
 #include "syscalls/SyscallInternal.hpp"
 
@@ -1406,9 +1406,9 @@ int64_t sys_ppoll(uintptr_t user_fds, uint64_t nfds, uintptr_t user_tmo, uintptr
         if (tmo_duration.is_zero()) {
             zero_timeout = true;
         } else {
-            const uint64_t freq = HAL::QemuVirt::GenericTimer::frequency_hz();
+            const uint64_t freq = HAL::Platform::timer_frequency_hz();
             deadline_ticks =
-                HAL::QemuVirt::GenericTimer::counter_ticks() + tmo_duration.to_timer_ticks(freq);
+                HAL::Platform::timer_counter_ticks() + tmo_duration.to_timer_ticks(freq);
         }
     }
 
@@ -1448,7 +1448,7 @@ int64_t sys_ppoll(uintptr_t user_fds, uint64_t nfds, uintptr_t user_tmo, uintptr
         }
 
         if (ready_count > 0 || zero_timeout ||
-            (has_timeout && HAL::QemuVirt::GenericTimer::counter_ticks() >= deadline_ticks)) {
+            (has_timeout && HAL::Platform::timer_counter_ticks() >= deadline_ticks)) {
             if (count > 0U) {
                 if (Kernel::MM::copy_to_user(root_paddr, user_fds, kfdfs,
                                              count * sizeof(linux_pollfd)) < 0) {
@@ -1533,9 +1533,9 @@ int64_t sys_pselect6(int32_t nfds, uintptr_t user_rfds, uintptr_t user_wfds, uin
         if (tmo_duration.is_zero()) {
             zero_timeout = true;
         } else {
-            const uint64_t freq = HAL::QemuVirt::GenericTimer::frequency_hz();
+            const uint64_t freq = HAL::Platform::timer_frequency_hz();
             deadline_ticks =
-                HAL::QemuVirt::GenericTimer::counter_ticks() + tmo_duration.to_timer_ticks(freq);
+                HAL::Platform::timer_counter_ticks() + tmo_duration.to_timer_ticks(freq);
         }
     }
 
@@ -1621,7 +1621,7 @@ int64_t sys_pselect6(int32_t nfds, uintptr_t user_rfds, uintptr_t user_wfds, uin
         }
 
         if (ready_bits > 0 || zero_timeout ||
-            (has_timeout && HAL::QemuVirt::GenericTimer::counter_ticks() >= deadline_ticks)) {
+            (has_timeout && HAL::Platform::timer_counter_ticks() >= deadline_ticks)) {
             if (set_bytes > 0U) {
                 if (user_rfds != 0U &&
                     Kernel::MM::copy_to_user(root_paddr, user_rfds, out_rfds, set_bytes) < 0) {

@@ -4,7 +4,7 @@
 #include "fs/tmpfs/tmpfs.hpp"
 
 #include "hal/cpu.hpp"
-#include "hal/targets/qemu_virt/timer.hpp"
+#include "hal/platform.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 
@@ -95,8 +95,8 @@ Superblock* g_tmpfs_sb = nullptr;
 uint64_t g_next_tmpfs_ino = 2ULL;
 
 [[nodiscard]] uint64_t current_time_ns() noexcept {
-    const uint64_t freq = HAL::QemuVirt::GenericTimer::frequency_hz();
-    const uint64_t ticks = HAL::QemuVirt::GenericTimer::counter_ticks();
+    const uint64_t freq = HAL::Platform::timer_frequency_hz();
+    const uint64_t ticks = HAL::Platform::timer_counter_ticks();
     if (freq == 0ULL) {
         return 0ULL;
     }

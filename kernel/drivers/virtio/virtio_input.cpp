@@ -3,7 +3,7 @@
 
 #include "drivers/virtio/virtio_input.hpp"
 
-#include "hal/targets/qemu_virt/timer.hpp"
+#include "hal/platform.hpp"
 #include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
@@ -18,8 +18,8 @@ namespace Kernel::Drivers::Virtio {
 namespace {
 
 uint64_t read_event_timestamp_ns() noexcept {
-    const uint64_t freq = HAL::QemuVirt::GenericTimer::frequency_hz();
-    const uint64_t ticks = HAL::QemuVirt::GenericTimer::counter_ticks();
+    const uint64_t freq = HAL::Platform::timer_frequency_hz();
+    const uint64_t ticks = HAL::Platform::timer_counter_ticks();
     return Time::Duration::from_ticks(ticks, freq).nanoseconds();
 }
 

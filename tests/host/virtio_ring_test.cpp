@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "drivers/virtio/SplitVirtqueue.hpp"
-#include "memory_config.hpp"
 #include "mm/pfa.hpp"
 #include "mocks/host_hal.hpp"
 
@@ -29,8 +28,7 @@ void init_virtio_test_pfa() noexcept {
     mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
 
     Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
-                         HostTest::SIM_RAM_BASE + Arch::AArch64::PAGE_SIZE, 0U, 0U, 0U, 0U,
-                         nullptr);
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
 }
 
 } // namespace

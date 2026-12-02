@@ -4,7 +4,7 @@
 #include "core/log.hpp"
 #include "drivers/irq/gicv2.hpp"
 #include "hal/cpu.hpp"
-#include "hal/targets/qemu_virt/gicv2.hpp"
+#include "hal/platform.hpp"
 #include "shell/tests/shell_tests.hpp"
 #include "shell/tests/test_common.hpp"
 
@@ -37,23 +37,21 @@ void cmd_test_cpu() noexcept {
         HAL::get_cpu().disable_interrupts();
     }
 
-    assert_test(HAL::QemuVirt::GicV2::is_initialized() &&
-                    HAL::QemuVirt::GicV2::is_irq_enabled(HAL::QemuVirt::TIMER_PPI_IRQ),
+    assert_test(HAL::Platform::irq_is_initialized() &&
+                    HAL::Platform::irq_is_enabled(HAL::Platform::timer_irq_id()),
                 "GICv2 initialized with Timer PPI 30 enabled");
 
-    // Verify synthetic SPI registration, software dispatch, and clean unregistration on an unused
-    // SPI outside QEMU virt's Virtio-MMIO range (INTIDs 48..79)
-    constexpr uint32_t PROBE_SPI_IRQ = 96U;
+    const uint32_t probe_spi_irq = HAL::Platform::probe_spi_irq_id();
     uint32_t dispatched_irq = 0U;
-    const bool initially_free = !HAL::QemuVirt::GicV2::has_handler(PROBE_SPI_IRQ);
+    const bool initially_free = !HAL::Platform::irq_has_handler(probe_spi_irq);
     const bool reg_ok =
-        initially_free && HAL::QemuVirt::GicV2::register_spi_handler(
-                              PROBE_SPI_IRQ, &dummy_spi_probe_handler, &dispatched_irq,
+        initially_free && HAL::Platform::irq_register_handler(
+                              probe_spi_irq, &dummy_spi_probe_handler, &dispatched_irq,
                               Kernel::Drivers::IRQ::IrqTriggerMode::LevelHigh);
-    const bool disp_ok = reg_ok && HAL::QemuVirt::GicV2::dispatch_irq(PROBE_SPI_IRQ) &&
-                         (dispatched_irq == PROBE_SPI_IRQ);
-    const bool unreg_ok = HAL::QemuVirt::GicV2::unregister_spi_handler(PROBE_SPI_IRQ) &&
-                          !HAL::QemuVirt::GicV2::has_handler(PROBE_SPI_IRQ);
+    const bool disp_ok =
+        reg_ok && HAL::Platform::irq_dispatch(probe_spi_irq) && (dispatched_irq == probe_spi_irq);
+    const bool unreg_ok = HAL::Platform::irq_unregister_handler(probe_spi_irq) &&
+                          !HAL::Platform::irq_has_handler(probe_spi_irq);
     assert_test(reg_ok && disp_ok && unreg_ok,
                 "GICv2 SPI registration, dispatch, and unregistration round-trip succeeded");
 }

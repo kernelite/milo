@@ -4,7 +4,6 @@
 #include "drivers/virtio/SplitVirtqueue.hpp"
 
 #include "hal/cpu.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 
@@ -89,9 +88,9 @@ bool SplitVirtqueue::init(uint16_t queue_size) noexcept {
     const size_t used_bytes = sizeof(VringUsedHeader) +
                               (static_cast<size_t>(queue_size) * sizeof(VringUsedElem)) +
                               sizeof(uint16_t);
+    const size_t page_size = HAL::get_platform_info().page_size;
     const size_t total_bytes = used_offset + used_bytes;
-    const size_t num_pages =
-        align_up(total_bytes, Arch::AArch64::PAGE_SIZE) / Arch::AArch64::PAGE_SIZE;
+    const size_t num_pages = align_up(total_bytes, page_size) / page_size;
 
     const uintptr_t base_paddr = Kernel::MM::alloc_frames(num_pages);
     if (base_paddr == 0U) {
@@ -99,7 +98,7 @@ bool SplitVirtqueue::init(uint16_t queue_size) noexcept {
     }
 
     auto* const base_kva = reinterpret_cast<void*>(Kernel::MM::phys_to_virt(base_paddr));
-    std::memset(base_kva, 0, num_pages * Arch::AArch64::PAGE_SIZE);
+    std::memset(base_kva, 0, num_pages * page_size);
 
     m_base_paddr = base_paddr;
     m_num_pages = num_pages;
@@ -119,8 +118,7 @@ bool SplitVirtqueue::init(uint16_t queue_size) noexcept {
             (idx + 1U < queue_size) ? static_cast<uint16_t>(idx + 1U) : VRING_INVALID_DESC;
     }
 
-    HAL::get_cpu().flush_dcache_range(reinterpret_cast<uintptr_t>(base_kva),
-                                      num_pages * Arch::AArch64::PAGE_SIZE);
+    HAL::get_cpu().flush_dcache_range(reinterpret_cast<uintptr_t>(base_kva), num_pages * page_size);
     virtio_wmb();
     return true;
 }
@@ -285,7 +283,7 @@ bool SplitVirtqueue::submit_chain(const VirtqBuffer* buffers, size_t count,
     virtio_wmb();
     hdr->idx = static_cast<uint16_t>(hdr->idx + 1U);
     HAL::get_cpu().flush_dcache_range(Kernel::MM::phys_to_virt(m_base_paddr),
-                                      m_num_pages * Arch::AArch64::PAGE_SIZE);
+                                      m_num_pages * HAL::get_platform_info().page_size);
     virtio_mb();
 
     if (out_head != nullptr) {

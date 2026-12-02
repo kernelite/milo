@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 SRCS_CXX += kernel/main.cpp \
@@ -93,6 +93,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/drivers/video/framebuffer.cpp \
             kernel/drivers/video/ramfb.cpp \
             kernel/hal/targets/qemu_virt/platform_block.cpp \
+            kernel/hal/targets/qemu_virt/platform_board.cpp \
             kernel/hal/targets/qemu_virt/platform_gpu.cpp \
             kernel/hal/targets/qemu_virt/platform_input.cpp \
             kernel/hal/targets/qemu_virt/platform_net.cpp \

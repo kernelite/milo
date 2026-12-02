@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #pragma once
@@ -10,8 +10,6 @@
 
 namespace Kernel::Drivers::UART {
 
-// QEMU virt default PL011 UART0 physical MMIO base address
-inline constexpr uintptr_t PL011_DEFAULT_BASE = 0x09000000ULL;
 inline constexpr size_t PL011_MMIO_SIZE = 0x1000U;
 
 // ARM PrimeCell PL011 Register Offsets
@@ -71,7 +69,7 @@ inline constexpr uint32_t UARTINT_ALL = 0x7FFU;
 
 class Pl011Uart final : public HAL::Console {
   public:
-    explicit constexpr Pl011Uart(uintptr_t phys_base = PL011_DEFAULT_BASE) noexcept
+    explicit constexpr Pl011Uart(uintptr_t phys_base = 0U) noexcept
         : m_phys_base(phys_base), m_mmio_base(phys_base) {}
     ~Pl011Uart() override = default;
 
@@ -113,8 +111,8 @@ class Pl011Uart final : public HAL::Console {
     [[nodiscard]] uint32_t read_reg(uintptr_t offset) const noexcept;
     void write_reg(uintptr_t offset, uint32_t value) const noexcept;
 
-    uintptr_t m_phys_base{PL011_DEFAULT_BASE};
-    uintptr_t m_mmio_base{PL011_DEFAULT_BASE};
+    uintptr_t m_phys_base{0U};
+    uintptr_t m_mmio_base{0U};
     bool m_higher_half_active{false};
 };
 

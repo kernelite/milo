@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #pragma once
 #include "drivers/block/block_device.hpp"
+#include "drivers/irq/gicv2.hpp"
 #include "drivers/uart/pl011.hpp"
 #include "drivers/video/framebuffer.hpp"
 #include "net/NetworkDevice.hpp"
@@ -66,5 +67,31 @@ void set_primary_framebuffer(Kernel::Drivers::Video::Framebuffer* fb) noexcept;
 
 // Returns the primary PL011 UART controller backing HAL::get_console().
 [[nodiscard]] Kernel::Drivers::UART::Pl011Uart& primary_uart() noexcept;
+
+// Monotonic hardware timer accessors.
+[[nodiscard]] uint64_t timer_frequency_hz() noexcept;
+[[nodiscard]] uint64_t timer_counter_ticks() noexcept;
+
+// IRQ controller & periodic timer lifecycle
+void init_irq_controller() noexcept;
+[[nodiscard]] bool irq_is_initialized() noexcept;
+[[nodiscard]] bool irq_is_enabled(uint32_t irq) noexcept;
+[[nodiscard]] bool irq_has_handler(uint32_t irq) noexcept;
+[[nodiscard]] bool irq_register_handler(uint32_t irq, Kernel::Drivers::IRQ::IrqHandler handler,
+                                        void* context,
+                                        Kernel::Drivers::IRQ::IrqTriggerMode mode) noexcept;
+[[nodiscard]] bool irq_unregister_handler(uint32_t irq) noexcept;
+[[nodiscard]] bool irq_dispatch(uint32_t irq) noexcept;
+[[nodiscard]] uint32_t timer_irq_id() noexcept;
+[[nodiscard]] uint32_t probe_spi_irq_id() noexcept;
+void enable_timer_irq() noexcept;
+void disable_timer_irq() noexcept;
+void init_periodic_timer(uint32_t hz) noexcept;
+void disable_periodic_timer() noexcept;
+
+// Platform default MMIO fallbacks (when FDT nodes are absent)
+void default_fw_cfg_mmio(uintptr_t& out_base_paddr, size_t& out_size) noexcept;
+void default_virtio_mmio_layout(size_t& out_slot_count, uintptr_t& out_base_paddr,
+                                size_t& out_stride, uint32_t& out_first_spi_irq) noexcept;
 
 } // namespace HAL::Platform

@@ -3,6 +3,8 @@
 
 #include "loader/elf64.hpp"
 
+#include "hal/cpu.hpp"
+
 namespace Kernel::Loader {
 
 const char* elf_status_str(ElfStatus status) noexcept {
@@ -113,8 +115,8 @@ Result<Elf64View, ElfStatus> Elf64View::parse(const uint8_t* data, size_t size) 
         return ElfStatus::UnsupportedVersion;
     }
 
-    // 6. Enforce AArch64 target architecture
-    if (ehdr->e_machine != EM_AARCH64) {
+    // 6. Enforce target architecture
+    if (ehdr->e_machine != HAL::get_platform_info().elf_machine) {
         return ElfStatus::UnsupportedMachine;
     }
 

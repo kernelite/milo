@@ -4,7 +4,7 @@
 #include "mm/pfa.hpp"
 
 #include "hal/console.hpp"
-#include "memory_config.hpp"
+#include "hal/cpu.hpp"
 #include "mm/AddressSpace.hpp"
 
 #include <cstddef>
@@ -23,12 +23,21 @@ struct Span {
 
 constinit PageFrameAllocator g_pfa{};
 
-constexpr uintptr_t align_down_page(uintptr_t addr) noexcept {
-    return addr & ~(Arch::AArch64::PAGE_SIZE - 1U);
+inline size_t page_size() noexcept {
+    return HAL::get_platform_info().page_size;
 }
 
-constexpr uintptr_t align_up_page(uintptr_t addr) noexcept {
-    return (addr + Arch::AArch64::PAGE_SIZE - 1U) & ~(Arch::AArch64::PAGE_SIZE - 1U);
+inline size_t page_shift() noexcept {
+    return static_cast<size_t>(__builtin_ctzll(page_size()));
+}
+
+inline uintptr_t align_down_page(uintptr_t addr) noexcept {
+    return addr & ~(page_size() - 1U);
+}
+
+inline uintptr_t align_up_page(uintptr_t addr) noexcept {
+    const size_t psz = page_size();
+    return (addr + psz - 1U) & ~(psz - 1U);
 }
 
 void pfa_print(const char* str) noexcept {
@@ -77,7 +86,7 @@ uintptr_t find_metadata_carveout(const Kernel::Boot::MemoryMap& mem_map, size_t 
                 const Span& sp = reserved_spans[s_idx];
                 if (cand < sp.end && cand_end > sp.start) {
                     const uintptr_t next_cand = align_up_page(sp.end);
-                    cand = (next_cand > cand) ? next_cand : (cand + Arch::AArch64::PAGE_SIZE);
+                    cand = (next_cand > cand) ? next_cand : (cand + page_size());
                     collided = true;
                     break;
                 }
@@ -111,8 +120,10 @@ void PageFrameAllocator::mark_range_reserved(uintptr_t start, uintptr_t end) noe
         aligned_end = m_ram_end;
     }
 
-    for (uintptr_t paddr = aligned_start; paddr < aligned_end; paddr += Arch::AArch64::PAGE_SIZE) {
-        const size_t idx = (paddr - m_ram_start) >> Arch::AArch64::PAGE_SHIFT;
+    const size_t psz = page_size();
+    const size_t pshift = page_shift();
+    for (uintptr_t paddr = aligned_start; paddr < aligned_end; paddr += psz) {
+        const size_t idx = (paddr - m_ram_start) >> pshift;
         m_pages[idx].mark_reserved();
     }
 }
@@ -134,7 +145,7 @@ void PageFrameAllocator::init(const Kernel::Boot::MemoryMap& mem_map, uintptr_t 
         return;
     }
 
-    m_total_pages = (m_ram_end - m_ram_start) >> Arch::AArch64::PAGE_SHIFT;
+    m_total_pages = (m_ram_end - m_ram_start) >> page_shift();
     if (m_total_pages == 0U) {
         return;
     }
@@ -171,9 +182,7 @@ void PageFrameAllocator::init(const Kernel::Boot::MemoryMap& mem_map, uintptr_t 
     m_pages_paddr = metadata_paddr;
     m_pages_bytes = needed_bytes;
 
-#if defined(__aarch64__)
-    m_pages = reinterpret_cast<Page*>(m_pages_paddr);
-#else
+#ifdef HOST_TEST
     constexpr size_t HOST_MAX_METADATA_BYTES = 16UL * 1024UL * 1024UL; // Up to 4 GiB RAM
     alignas(Page) static uint8_t g_host_pages_storage[HOST_MAX_METADATA_BYTES];
     if (needed_bytes > HOST_MAX_METADATA_BYTES) {
@@ -181,6 +190,8 @@ void PageFrameAllocator::init(const Kernel::Boot::MemoryMap& mem_map, uintptr_t 
         return;
     }
     m_pages = reinterpret_cast<Page*>(g_host_pages_storage);
+#else
+    m_pages = reinterpret_cast<Page*>(m_pages_paddr);
 #endif
 
     // 1. Default all frame descriptors in [m_ram_start, m_ram_end) to Reserved so any
@@ -190,13 +201,15 @@ void PageFrameAllocator::init(const Kernel::Boot::MemoryMap& mem_map, uintptr_t 
     }
 
     // 2. Mark discovered usable physical RAM regions as Free.
+    const size_t psz = page_size();
+    const size_t pshift = page_shift();
     for (size_t r_idx = 0U; r_idx < mem_map.count; ++r_idx) {
         const Kernel::Boot::MemoryRegion& region = mem_map.regions[r_idx];
         const uintptr_t r_start = align_up_page(region.base_paddr);
         const uintptr_t r_end = align_down_page(region.base_paddr + region.size);
-        for (uintptr_t paddr = r_start; paddr < r_end; paddr += Arch::AArch64::PAGE_SIZE) {
+        for (uintptr_t paddr = r_start; paddr < r_end; paddr += psz) {
             if (paddr >= m_ram_start && paddr < m_ram_end) {
-                const size_t idx = (paddr - m_ram_start) >> Arch::AArch64::PAGE_SHIFT;
+                const size_t idx = (paddr - m_ram_start) >> pshift;
                 m_pages[idx].mark_free_init();
             }
         }
@@ -239,7 +252,7 @@ Page* PageFrameAllocator::page_from_paddr(uintptr_t paddr) const noexcept {
     if (m_pages == nullptr || paddr < m_ram_start || paddr >= m_ram_end) {
         return nullptr;
     }
-    const size_t idx = (paddr - m_ram_start) >> Arch::AArch64::PAGE_SHIFT;
+    const size_t idx = (paddr - m_ram_start) >> page_shift();
     return &m_pages[idx];
 }
 
@@ -258,7 +271,7 @@ uintptr_t PageFrameAllocator::page_to_paddr(const Page* page) const noexcept {
     }
 
     const size_t idx = static_cast<size_t>(page - m_pages);
-    return m_ram_start + (idx << Arch::AArch64::PAGE_SHIFT);
+    return m_ram_start + (idx << page_shift());
 }
 
 void PageFrameAllocator::page_get(uintptr_t paddr) const noexcept {
@@ -309,7 +322,7 @@ uintptr_t PageFrameAllocator::alloc_frame() noexcept {
 
             const size_t next_hint = (idx + 1U < m_total_pages) ? (idx + 1U) : 0U;
             __atomic_store_n(&m_search_hint, next_hint, __ATOMIC_RELAXED);
-            return m_ram_start + (idx << Arch::AArch64::PAGE_SHIFT);
+            return m_ram_start + (idx << page_shift());
         }
     }
 
@@ -353,7 +366,7 @@ uintptr_t PageFrameAllocator::alloc_frames(size_t count) noexcept {
                     const size_t next_hint =
                         (run_start + count < m_total_pages) ? (run_start + count) : 0U;
                     __atomic_store_n(&m_search_hint, next_hint, __ATOMIC_RELAXED);
-                    return m_ram_start + (run_start << Arch::AArch64::PAGE_SHIFT);
+                    return m_ram_start + (run_start << page_shift());
                 }
 
                 // Roll back partial claim if another core raced on a page in the span
@@ -372,7 +385,7 @@ uintptr_t PageFrameAllocator::alloc_frames(size_t count) noexcept {
 }
 
 void PageFrameAllocator::free_frame(uintptr_t paddr) noexcept {
-    if ((paddr & (Arch::AArch64::PAGE_SIZE - 1U)) != 0U) {
+    if ((paddr & (page_size() - 1U)) != 0U) {
         pfa_print("[PFA PANIC] Unaligned physical frame address passed to free_frame: ");
         pfa_print_hex64(paddr);
         pfa_print("\r\n");
@@ -386,7 +399,7 @@ void PageFrameAllocator::free_frame(uintptr_t paddr) noexcept {
         return;
     }
 
-    const size_t idx = (paddr - m_ram_start) >> Arch::AArch64::PAGE_SHIFT;
+    const size_t idx = (paddr - m_ram_start) >> page_shift();
     if (m_pages[idx].is_reserved()) {
         return;
     }
@@ -402,17 +415,18 @@ void PageFrameAllocator::free_frame(uintptr_t paddr) noexcept {
 }
 
 void PageFrameAllocator::free_frames(uintptr_t paddr, size_t count) noexcept {
+    const size_t pshift = page_shift();
     for (size_t idx = 0U; idx < count; ++idx) {
-        free_frame(paddr + (idx << Arch::AArch64::PAGE_SHIFT));
+        free_frame(paddr + (idx << pshift));
     }
 }
 
 bool PageFrameAllocator::is_page_allocated(uintptr_t paddr) const noexcept {
-    if (m_pages == nullptr || (paddr & (Arch::AArch64::PAGE_SIZE - 1U)) != 0U ||
-        paddr < m_ram_start || paddr >= m_ram_end) {
+    if (m_pages == nullptr || (paddr & (page_size() - 1U)) != 0U || paddr < m_ram_start ||
+        paddr >= m_ram_end) {
         return false;
     }
-    const size_t idx = (paddr - m_ram_start) >> Arch::AArch64::PAGE_SHIFT;
+    const size_t idx = (paddr - m_ram_start) >> page_shift();
     return !m_pages[idx].is_free();
 }
 

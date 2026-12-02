@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "drivers/uart/pl011.hpp"
@@ -40,15 +40,16 @@ TEST_CASE("Pl011Uart initializes registers and manages pre-MMU / post-MMU addres
     regs.write(UARTIMSC_OFF, UARTINT_ALL);
     regs.write(UARTFR_OFF, UARTFR_RXFE | UARTFR_TXFE);
 
-    Pl011Uart uart{PL011_DEFAULT_BASE};
-    CHECK(uart.phys_base() == PL011_DEFAULT_BASE);
-    CHECK(uart.mmio_base() == PL011_DEFAULT_BASE);
+    constexpr uintptr_t TEST_UART_PHYS_BASE = 0x09000000ULL;
+    Pl011Uart uart{TEST_UART_PHYS_BASE};
+    CHECK(uart.phys_base() == TEST_UART_PHYS_BASE);
+    CHECK(uart.mmio_base() == TEST_UART_PHYS_BASE);
     CHECK_FALSE(uart.is_higher_half_active());
 
     // Rebase to higher-half virtual address on MMU activation
     uart.on_mmu_enabled();
     CHECK(uart.is_higher_half_active());
-    CHECK(uart.mmio_base() == Kernel::MM::phys_to_virt(PL011_DEFAULT_BASE));
+    CHECK(uart.mmio_base() == Kernel::MM::phys_to_virt(TEST_UART_PHYS_BASE));
 
     // Point to simulated MMIO block and initialize controller
     uart.set_mmio_base(regs.base_addr());

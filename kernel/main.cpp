@@ -3,6 +3,7 @@
 
 #include "boot/fdt.hpp"
 #include "drivers/block/block_device.hpp"
+#include "drivers/firmware/fw_cfg.hpp"
 #include "drivers/video/ramfb.hpp"
 #include "drivers/virtio/VirtioMmioBus.hpp"
 #include "drivers/virtio/VirtioMmioTransport.hpp"
@@ -18,9 +19,6 @@
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "hal/platform.hpp"
-#include "hal/targets/qemu_virt/fw_cfg.hpp"
-#include "hal/targets/qemu_virt/gicv2.hpp"
-#include "hal/targets/qemu_virt/timer.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
@@ -78,9 +76,14 @@ Kernel::Drivers::Video::Framebuffer* g_primary_fb = nullptr;
 
 void init_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
     const Kernel::Boot::FwCfgDevice fdt_cfg = Kernel::Boot::find_fw_cfg_device(dtb_paddr);
-    const uintptr_t base_paddr =
-        fdt_cfg.valid ? fdt_cfg.base_paddr : HAL::QemuVirt::FW_CFG_MMIO_BASE;
-    const size_t region_size = fdt_cfg.valid ? fdt_cfg.size : HAL::QemuVirt::FW_CFG_MMIO_SIZE;
+    uintptr_t base_paddr = 0U;
+    size_t region_size = 0U;
+    if (fdt_cfg.valid) {
+        base_paddr = fdt_cfg.base_paddr;
+        region_size = fdt_cfg.size;
+    } else {
+        HAL::Platform::default_fw_cfg_mmio(base_paddr, region_size);
+    }
 
     if (!g_fw_cfg.init(base_paddr, region_size)) {
         print_str("[FW_CFG] Not detected.\r\n");
@@ -300,9 +303,9 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     }
 
     // Stage 7: Initialize GICv2, 100Hz Timer, and Preemptive Scheduler
-    HAL::QemuVirt::init_gicv2();
-    HAL::QemuVirt::GenericTimer::init(100U);
-    HAL::QemuVirt::GicV2::enable_irq(HAL::QemuVirt::TIMER_PPI_IRQ);
+    HAL::Platform::init_irq_controller();
+    HAL::Platform::init_periodic_timer(100U);
+    HAL::Platform::enable_timer_irq();
     Kernel::Scheduler::init();
     print_str("[KERNEL] GICv2 & 100Hz Preemptive Scheduler initialized.\r\n");
     init_virtio_mmio_bus(dtb_paddr);

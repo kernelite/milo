@@ -4,7 +4,6 @@
 #include "drivers/virtio/virtio_gpu.hpp"
 
 #include "hal/cpu.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "sync/IrqGuard.hpp"
@@ -86,19 +85,10 @@ bool VirtioGpuDevice::submit_control_chain(const VirtqBuffer* buffers, size_t co
                 break;
             }
         }
-#if defined(__aarch64__) && !defined(HOST_TEST)
-        asm volatile("msr daifclr, #2\n\t"
-                     "isb\n\t"
-                     "nop\n\t"
-                     "msr daifset, #2\n\t"
-                     "isb"
-                     :
-                     :
-                     : "memory");
-        if (m_slot->transport().read_interrupt_status() != 0U) {
+        HAL::get_cpu().poll_interrupts_once();
+        if (m_slot != nullptr && m_slot->transport().read_interrupt_status() != 0U) {
             handle_irq();
         }
-#endif
     }
 
     (void)written_len;
@@ -123,7 +113,7 @@ bool VirtioGpuDevice::query_display_info(uint32_t& out_width, uint32_t& out_heig
         new (reinterpret_cast<void*>(dma_kva + DMA_RESP_OFFSET)) virtio_gpu_resp_display_info{};
     cmd->type = VIRTIO_GPU_CMD_GET_DISPLAY_INFO;
 
-    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
+    HAL::get_cpu().flush_dcache_range(dma_kva, HAL::get_platform_info().page_size);
 
     const VirtqBuffer chain[2]{
         VirtqBuffer{
@@ -162,7 +152,7 @@ bool VirtioGpuDevice::create_resource_2d(uint32_t res_id, uint32_t format, uint3
     cmd->width = width;
     cmd->height = height;
 
-    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
+    HAL::get_cpu().flush_dcache_range(dma_kva, HAL::get_platform_info().page_size);
 
     const VirtqBuffer chain[2]{
         VirtqBuffer{
@@ -182,7 +172,7 @@ bool VirtioGpuDevice::create_resource_2d(uint32_t res_id, uint32_t format, uint3
 
 bool VirtioGpuDevice::attach_backing(uint32_t res_id, uintptr_t fb_phys_base,
                                      size_t fb_size_bytes) noexcept {
-    const size_t page_size = Arch::AArch64::PAGE_SIZE;
+    const size_t page_size = HAL::get_platform_info().page_size;
     const size_t num_pages = (fb_size_bytes + (page_size - 1U)) / page_size;
     if (num_pages == 0U || num_pages > MAX_BACKING_ENTRIES || m_entries_paddr == 0U) {
         return false;
@@ -259,7 +249,7 @@ bool VirtioGpuDevice::set_scanout(uint32_t scanout_id, uint32_t res_id, uint32_t
     cmd->scanout_id = scanout_id;
     cmd->resource_id = res_id;
 
-    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
+    HAL::get_cpu().flush_dcache_range(dma_kva, HAL::get_platform_info().page_size);
 
     const VirtqBuffer chain[2]{
         VirtqBuffer{
@@ -295,7 +285,7 @@ bool VirtioGpuDevice::detach_backing(uint32_t res_id) noexcept {
     cmd->hdr.type = VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING;
     cmd->resource_id = res_id;
 
-    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
+    HAL::get_cpu().flush_dcache_range(dma_kva, HAL::get_platform_info().page_size);
 
     const VirtqBuffer chain[2]{
         VirtqBuffer{
@@ -327,7 +317,7 @@ bool VirtioGpuDevice::unref_resource(uint32_t res_id) noexcept {
     cmd->hdr.type = VIRTIO_GPU_CMD_RESOURCE_UNREF;
     cmd->resource_id = res_id;
 
-    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
+    HAL::get_cpu().flush_dcache_range(dma_kva, HAL::get_platform_info().page_size);
 
     const VirtqBuffer chain[2]{
         VirtqBuffer{
@@ -400,19 +390,20 @@ bool VirtioGpuDevice::bind(VirtioMmioSlot& slot, uint16_t preferred_queue_size) 
 #endif
     }
 
+    const size_t page_size = HAL::get_platform_info().page_size;
     m_dma_paddr = Kernel::MM::alloc_frames(DMA_CTRL_PAGES);
     if (m_dma_paddr == 0U) {
         return abort_bind();
     }
     std::memset(reinterpret_cast<void*>(Kernel::MM::phys_to_virt(m_dma_paddr)), 0,
-                DMA_CTRL_PAGES * Arch::AArch64::PAGE_SIZE);
+                DMA_CTRL_PAGES * page_size);
 
     m_entries_paddr = Kernel::MM::alloc_frames(DMA_ENTRIES_PAGES);
     if (m_entries_paddr == 0U) {
         return abort_bind();
     }
     std::memset(reinterpret_cast<void*>(Kernel::MM::phys_to_virt(m_entries_paddr)), 0,
-                DMA_ENTRIES_PAGES * Arch::AArch64::PAGE_SIZE);
+                DMA_ENTRIES_PAGES * page_size);
 
     if (slot.spi_irq() >= IRQ::MIN_SPI_IRQ) {
         if (!slot.register_irq(&VirtioGpuDevice::irq_trampoline, this)) {
@@ -572,7 +563,7 @@ bool VirtioGpuDevice::flush_rect(uint32_t x_pos, uint32_t y_pos, uint32_t rect_w
     xfer_cmd->offset = transfer_offset;
     xfer_cmd->resource_id = m_resource_id;
 
-    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
+    HAL::get_cpu().flush_dcache_range(dma_kva, HAL::get_platform_info().page_size);
 
     const VirtqBuffer xfer_chain[2]{
         VirtqBuffer{
@@ -603,7 +594,7 @@ bool VirtioGpuDevice::flush_rect(uint32_t x_pos, uint32_t y_pos, uint32_t rect_w
     };
     flush_cmd->resource_id = m_resource_id;
 
-    HAL::get_cpu().flush_dcache_range(dma_kva, Arch::AArch64::PAGE_SIZE);
+    HAL::get_cpu().flush_dcache_range(dma_kva, HAL::get_platform_info().page_size);
 
     const VirtqBuffer flush_chain[2]{
         VirtqBuffer{

@@ -3,7 +3,6 @@
 
 #include "loader/elf64.hpp"
 #include "loader/elf_loader.hpp"
-#include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "mocks/host_hal.hpp"
@@ -60,7 +59,7 @@ size_t build_elf_with_interp(std::array<uint8_t, Cap>& buf, uint16_t e_type, uin
     ehdr->e_phentsize = sizeof(Kernel::Loader::Elf64_Phdr);
     ehdr->e_phnum = phnum;
 
-    const uint64_t seg_align = Arch::AArch64::PAGE_SIZE;
+    const uint64_t seg_align = HostTest::SIM_PAGE_SIZE;
     const uint64_t aligned_seg_vaddr =
         (seg_vaddr & ~(seg_align - 1U)) | (seg_offset & (seg_align - 1U));
 
@@ -152,7 +151,7 @@ TEST_CASE("load_elf_interpreter maps non-overlapping dynamic linker and auxv inc
     uintptr_t main_seg_pa = 0U;
     HAL::PageFlags main_seg_flags = HAL::PageFlags::None;
     REQUIRE(main_loaded.address_space.query_user_page(kMainSegVaddr, main_seg_pa, main_seg_flags));
-    const uintptr_t main_seg_frame = main_seg_pa & ~(Arch::AArch64::PAGE_SIZE - 1U);
+    const uintptr_t main_seg_frame = main_seg_pa & ~(HostTest::SIM_PAGE_SIZE - 1U);
 
     std::array<uint8_t, 1024> interp_elf{};
     constexpr uint64_t kInterpRelEntry = 0x0000000000000400ULL;
@@ -176,7 +175,7 @@ TEST_CASE("load_elf_interpreter maps non-overlapping dynamic linker and auxv inc
     CHECK(HAL::has_flag(mapped_flags, HAL::PageFlags::User));
     CHECK(HAL::has_flag(mapped_flags, HAL::PageFlags::Read));
     CHECK(HAL::has_flag(mapped_flags, HAL::PageFlags::Execute));
-    const uintptr_t interp_seg_frame = mapped_pa & ~(Arch::AArch64::PAGE_SIZE - 1U);
+    const uintptr_t interp_seg_frame = mapped_pa & ~(HostTest::SIM_PAGE_SIZE - 1U);
 
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(main_loaded.address_space);
     REQUIRE(stack_res.is_ok());

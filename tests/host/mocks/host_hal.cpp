@@ -14,6 +14,7 @@
 #include "mm/pfa.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -224,6 +225,32 @@ class HostCpuControl final : public HAL::CpuControl {
         (void)ctx;
         (void)pstate;
     }
+
+    uint64_t sanitize_user_pstate(uint64_t pstate) const noexcept override { return pstate; }
+
+    void write_sigreturn_trampoline(uint32_t* dst_words, size_t max_words) const noexcept override {
+        for (size_t idx = 0U; dst_words != nullptr && idx < max_words; ++idx) {
+            dst_words[idx] = 0U;
+        }
+    }
+
+    void memory_barrier() const noexcept override {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+    }
+
+    void read_barrier() const noexcept override {
+        std::atomic_thread_fence(std::memory_order_acquire);
+    }
+
+    void write_barrier() const noexcept override {
+        std::atomic_thread_fence(std::memory_order_release);
+    }
+
+    void io_barrier() const noexcept override {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+    }
+
+    void poll_interrupts_once() noexcept override {}
 
     void reset() noexcept { m_irq_enabled = false; }
 
@@ -546,6 +573,35 @@ bool AddressSpaceBackend::query_pte_flags(uintptr_t root_paddr, uintptr_t vaddr,
     return false;
 }
 
+bool AddressSpaceBackend::query_demand_zero_page(uintptr_t root_paddr, uintptr_t vaddr,
+                                                 PageFlags& out_expected_flags) noexcept {
+    if (!is_valid_root(root_paddr)) {
+        return false;
+    }
+    const uintptr_t aligned_vaddr = vaddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
+    for (const auto& entry : g_mappings) {
+        if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr &&
+            entry.paddr == 0U) {
+            out_expected_flags = entry.flags | (entry.shared ? PageFlags::Shared : PageFlags::None);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool AddressSpaceBackend::is_cow_page(uintptr_t root_paddr, uintptr_t vaddr) noexcept {
+    if (!is_valid_root(root_paddr)) {
+        return false;
+    }
+    const uintptr_t aligned_vaddr = vaddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
+    for (const auto& entry : g_mappings) {
+        if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr == aligned_vaddr) {
+            return entry.cow;
+        }
+    }
+    return false;
+}
+
 bool AddressSpaceBackend::remap_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
                                           PageFlags flags) noexcept {
     return insert_mock_mapping(root_paddr, vaddr, paddr, flags, false, true);
@@ -585,6 +641,75 @@ void AddressSpaceBackend::destroy_root(uintptr_t root_paddr) noexcept {
 }
 
 } // namespace HAL
+
+namespace HAL::Platform {
+
+uint64_t timer_frequency_hz() noexcept {
+    return 62500000ULL;
+}
+
+uint64_t timer_counter_ticks() noexcept {
+    return 0ULL;
+}
+
+void init_irq_controller() noexcept {}
+
+bool irq_is_initialized() noexcept {
+    return true;
+}
+
+bool irq_is_enabled(uint32_t /*irq*/) noexcept {
+    return false;
+}
+
+bool irq_has_handler(uint32_t /*irq*/) noexcept {
+    return false;
+}
+
+bool irq_register_handler(uint32_t /*irq*/, Kernel::Drivers::IRQ::IrqHandler /*handler*/,
+                          void* /*context*/,
+                          Kernel::Drivers::IRQ::IrqTriggerMode /*mode*/) noexcept {
+    return false;
+}
+
+bool irq_unregister_handler(uint32_t /*irq*/) noexcept {
+    return false;
+}
+
+bool irq_dispatch(uint32_t /*irq*/) noexcept {
+    return false;
+}
+
+uint32_t timer_irq_id() noexcept {
+    return 30U;
+}
+
+uint32_t probe_spi_irq_id() noexcept {
+    return 96U;
+}
+
+void enable_timer_irq() noexcept {}
+
+void disable_timer_irq() noexcept {}
+
+void init_periodic_timer(uint32_t /*hz*/) noexcept {}
+
+void disable_periodic_timer() noexcept {}
+
+void default_fw_cfg_mmio(uintptr_t& out_base_paddr, size_t& out_size) noexcept {
+    out_base_paddr = 0U;
+    out_size = 0U;
+}
+
+void default_virtio_mmio_layout(size_t& out_slot_count, uintptr_t& out_base_paddr,
+                                size_t& out_stride, uint32_t& out_first_spi_irq) noexcept {
+    out_slot_count = 0U;
+    out_base_paddr = 0U;
+    out_stride = 0U;
+    out_first_spi_irq = 0U;
+}
+
+} // namespace HAL::Platform
 
 namespace HAL::QemuVirt {
 

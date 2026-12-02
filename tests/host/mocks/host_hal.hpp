@@ -12,6 +12,7 @@ namespace HostTest {
 
 constexpr uintptr_t SIM_RAM_BASE = 0x40000000ULL;
 constexpr size_t SIM_RAM_SIZE = 16UL * 1024UL * 1024UL; // 16 MiB simulated physical RAM
+constexpr size_t SIM_PAGE_SIZE = 4096U;
 
 struct MockStats {
     size_t console_bytes_written{0U};

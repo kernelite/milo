@@ -9,7 +9,6 @@
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "hal/platform.hpp"
-#include "hal/targets/qemu_virt/timer.hpp"
 #include "input/InputEvent.hpp"
 #include "input/InputQueue.hpp"
 #include "mm/AddressSpace.hpp"
@@ -104,14 +103,13 @@ class ConsoleTty final {
             const uint8_t vmin = m_termios.c_cc[Kernel::UAPI::VMIN];
             const uint8_t vtime = m_termios.c_cc[Kernel::UAPI::VTIME];
             const size_t target_min = (vmin < count) ? vmin : count;
-            const uint64_t freq = HAL::QemuVirt::GenericTimer::frequency_hz();
+            const uint64_t freq = HAL::Platform::timer_frequency_hz();
             const uint64_t timeout_ticks = (vtime > 0U && freq > 0ULL)
                                                ? ((static_cast<uint64_t>(vtime) * freq) / 10ULL)
                                                : 0ULL;
-            uint64_t deadline_ticks =
-                (timeout_ticks > 0ULL)
-                    ? (HAL::QemuVirt::GenericTimer::counter_ticks() + timeout_ticks)
-                    : 0ULL;
+            uint64_t deadline_ticks = (timeout_ticks > 0ULL)
+                                          ? (HAL::Platform::timer_counter_ticks() + timeout_ticks)
+                                          : 0ULL;
 
             while (total_read < count) {
                 uint8_t raw_byte = 0U;
@@ -126,8 +124,7 @@ class ConsoleTty final {
                         HAL::get_console().putc(chr);
                     }
                     if (timeout_ticks > 0ULL) {
-                        deadline_ticks =
-                            HAL::QemuVirt::GenericTimer::counter_ticks() + timeout_ticks;
+                        deadline_ticks = HAL::Platform::timer_counter_ticks() + timeout_ticks;
                     }
                 }
 
@@ -148,12 +145,11 @@ class ConsoleTty final {
                     break;
                 }
                 if (vmin == 0U && vtime > 0U) {
-                    if (total_read > 0U ||
-                        HAL::QemuVirt::GenericTimer::counter_ticks() >= deadline_ticks) {
+                    if (total_read > 0U || HAL::Platform::timer_counter_ticks() >= deadline_ticks) {
                         break;
                     }
                 } else if (vmin > 0U && vtime > 0U && total_read > 0U) {
-                    if (HAL::QemuVirt::GenericTimer::counter_ticks() >= deadline_ticks) {
+                    if (HAL::Platform::timer_counter_ticks() >= deadline_ticks) {
                         break;
                     }
                 }

@@ -8,6 +8,7 @@
 #include "core/log.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
+#include "hal/test_hooks.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
@@ -38,10 +39,7 @@ void cmd_test_uxn_fault() noexcept {
                                     HAL::PageFlags::Execute);
 
     auto* const k_code = reinterpret_cast<uint8_t*>(Kernel::MM::phys_to_virt(code_frame));
-    const auto* const src_code = reinterpret_cast<const uint8_t*>(cmd_test_uxn_fault);
-    for (size_t i = 0U; i < 64U; ++i) {
-        k_code[i] = src_code[i];
-    }
+    HAL::Test::write_user_uxn_branch_program(k_code);
 
     auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(address_space);
     auto user_stack = stack_res.value();
