@@ -912,6 +912,8 @@ int64_t sys_getdents64(uint64_t raw_fd, uintptr_t user_dirp, uint64_t count) noe
             dtype = DT_DIR;
         } else if (info.type == Kernel::FS::kModeLnk) {
             dtype = DT_LNK;
+        } else if (info.type == Kernel::FS::kModeSock) {
+            dtype = DT_SOCK;
         }
 
         const size_t name_len = cstr_len(info.name);

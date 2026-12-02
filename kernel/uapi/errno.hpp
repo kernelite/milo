@@ -44,5 +44,16 @@ inline constexpr int64_t ERR_EDEADLK = -35;
 inline constexpr int64_t ERR_ENAMETOOLONG = -36;
 inline constexpr int64_t ERR_ENOLCK = -37;
 inline constexpr int64_t ERR_ENOSYS = -38;
+inline constexpr int64_t ERR_ENOTSOCK = -88;
+inline constexpr int64_t ERR_EMSGSIZE = -90;
+inline constexpr int64_t ERR_EPROTOTYPE = -91;
+inline constexpr int64_t ERR_EOPNOTSUPP = -95;
+inline constexpr int64_t ERR_EAFNOSUPPORT = -97;
+inline constexpr int64_t ERR_EADDRINUSE = -98;
+inline constexpr int64_t ERR_EADDRNOTAVAIL = -99;
+inline constexpr int64_t ERR_EISCONN = -106;
+inline constexpr int64_t ERR_ENOTCONN = -107;
+inline constexpr int64_t ERR_ESHUTDOWN = -108;
+inline constexpr int64_t ERR_ECONNREFUSED = -111;
 
 } // namespace Kernel::UAPI

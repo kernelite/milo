@@ -204,7 +204,18 @@ inline constexpr int32_t kEnametoolong = -36;
 inline constexpr int32_t kEnosys = -38;
 inline constexpr int32_t kEnotempty = -39;
 inline constexpr int32_t kEloop = -40;
+inline constexpr int32_t kEnotsock = -88;
+inline constexpr int32_t kEmsgsize = -90;
+inline constexpr int32_t kEprototype = -91;
+inline constexpr int32_t kEprotonosupport = -93;
 inline constexpr int32_t kEopnotsupp = -95;
+inline constexpr int32_t kEafnosupport = -97;
+inline constexpr int32_t kEaddrinuse = -98;
+inline constexpr int32_t kEaddrnotavail = -99;
+inline constexpr int32_t kEisconn = -106;
+inline constexpr int32_t kEnotconn = -107;
+inline constexpr int32_t kEshutdown = -108;
+inline constexpr int32_t kEconnrefused = -111;
 
 // POSIX file mode type masks and constants.
 inline constexpr uint32_t kModeTypeMask = 0170000U;
@@ -214,6 +225,7 @@ inline constexpr uint32_t kModeDir = 0040000U;
 inline constexpr uint32_t kModeBlk = 0060000U;
 inline constexpr uint32_t kModeReg = 0100000U;
 inline constexpr uint32_t kModeLnk = 0120000U;
+inline constexpr uint32_t kModeSock = 0140000U;
 
 // Open flags.
 inline constexpr uint32_t kOpenReadOnly = 0x0000U;

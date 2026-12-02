@@ -1192,4 +1192,47 @@ int32_t vfs_rename(StringView old_path, StringView new_path) noexcept {
     return vfs_rename_at(nullptr, old_path, nullptr, new_path);
 }
 
+int32_t vfs_mknod_at(Dentry* cwd, StringView path, uint32_t mode, uint64_t rdev) noexcept {
+    RefPtr<Dentry> parent;
+    StringView leaf{};
+    bool trailing_slash = false;
+    const int32_t rc = namei_parent_ref(path, cwd, parent, leaf, &trailing_slash);
+    if (rc != kOk) {
+        return rc;
+    }
+    if (trailing_slash || leaf == "." || leaf == "..") {
+        return kEinval;
+    }
+
+    Inode* const parent_inode = parent->get_inode();
+    if (parent_inode->get_sb() != nullptr && parent_inode->get_sb()->is_read_only()) {
+        return kErofs;
+    }
+
+    RefPtr<Dentry> existing;
+    if (lookup_component(parent.get(), leaf, existing) == kOk) {
+        return kEexist;
+    }
+
+    auto child =
+        RefPtr<Dentry>::adopt(vfs_alloc_dentry(parent_inode->get_sb(), parent.get(), leaf));
+    if (!child) {
+        return kEnomem;
+    }
+
+    const uint32_t node_type = ((mode & kModeTypeMask) != 0U) ? (mode & kModeTypeMask) : kModeSock;
+    const uint32_t full_mode = node_type | (mode & 07777U);
+    const int32_t mrc = parent_inode->mknod(child.get(), full_mode, rdev);
+    if (mrc != kOk || child->get_inode() == nullptr) {
+        return (mrc != kOk) ? mrc : kEio;
+    }
+
+    parent->attach_child(child.detach());
+    return kOk;
+}
+
+int32_t vfs_mknod(StringView path, uint32_t mode, uint64_t rdev) noexcept {
+    return vfs_mknod_at(nullptr, path, mode, rdev);
+}
+
 } // namespace Kernel::FS

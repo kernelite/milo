@@ -41,7 +41,9 @@
 #undef DT_DIR
 #undef DT_BLK
 #undef DT_REG
+#undef DT_REG
 #undef DT_LNK
+#undef DT_SOCK
 #undef UIO_MAXIOV
 #endif
 
@@ -95,6 +97,7 @@ inline constexpr uint8_t DT_DIR = 4U;
 inline constexpr uint8_t DT_BLK = 6U;
 inline constexpr uint8_t DT_REG = 8U;
 inline constexpr uint8_t DT_LNK = 10U;
+inline constexpr uint8_t DT_SOCK = 12U;
 
 } // namespace Kernel::UAPI
 

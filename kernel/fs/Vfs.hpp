@@ -115,4 +115,7 @@ void vfs_free_superblock(Superblock* sb) noexcept;
                                     StringView new_path) noexcept;
 [[nodiscard]] int32_t vfs_rename(StringView old_path, StringView new_path) noexcept;
 
+int32_t vfs_mknod_at(Dentry* cwd, StringView path, uint32_t mode, uint64_t rdev) noexcept;
+int32_t vfs_mknod(StringView path, uint32_t mode, uint64_t rdev) noexcept;
+
 } // namespace Kernel::FS
