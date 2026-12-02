@@ -103,6 +103,19 @@ To build, test, and run Milo locally:
 
 The `aarch64-linux-gnu` triplet is used to match the Linux AArch64 user-space ABI/syscall convention while compiling bare-metal freestanding code.
 
+### Devcontainer & Linux Host Prerequisites
+
+The [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json) configuration provisions the full cross-toolchain, QEMU, `snitch`, `gcovr`, and lint tools automatically.
+
+To allow Antigravity's Linux Terminal Sandbox to create unprivileged user and mount namespaces inside the container without `--privileged` or `CAP_SYS_ADMIN`, `runArgs` configures:
+
+* `--security-opt=seccomp=unconfined` — permits `clone`/`unshare` namespace syscalls blocked by Docker's default seccomp profile.
+* `--security-opt=apparmor=unconfined` — permits mount-namespace setup blocked by Docker's `docker-default` AppArmor profile (and required on Ubuntu 24.04+ / Pop!_OS 24.04 hosts with AppArmor userns restrictions).
+
+**Linux host prerequisites:**
+* Ensure the host kernel allows unprivileged user namespaces (`sysctl user.max_user_namespaces` > 0, and `sysctl kernel.unprivileged_userns_clone=1` on distributions that expose it).
+* On Ubuntu 24.04+ hosts with `kernel.apparmor_restrict_unprivileged_userns=1`, keep `--security-opt=apparmor=unconfined` enabled in `runArgs` (and rebuild/reopen the devcontainer after changing `devcontainer.json`).
+
 ---
 
 ## 🚀 Building, Testing & Running
