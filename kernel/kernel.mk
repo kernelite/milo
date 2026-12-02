@@ -56,6 +56,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/shell/tests/test_cow_isolation.cpp \
             kernel/shell/tests/test_demand_paging.cpp \
             kernel/shell/tests/test_lazy_mm_suite.cpp \
+            kernel/shell/tests/test_af_unix.cpp \
             kernel/mm/pfa.cpp \
             kernel/mm/AddressSpace.cpp \
             kernel/boot/fdt.cpp \
