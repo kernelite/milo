@@ -16,6 +16,7 @@ DEFAULT_PATHS = [
     ".githooks",
     ".github",
     "arch",
+    "docs",
     "kernel",
     "scripts",
     "tests",
