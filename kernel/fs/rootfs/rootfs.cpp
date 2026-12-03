@@ -413,9 +413,13 @@ int32_t rootfs_create_from_cpio(const void* cpio_base, size_t cpio_size,
         });
 
         if (build_err != kOk) {
+            root_dentry.reset();
+            vfs_free_superblock(superblock);
             return build_err;
         }
         if (status != CpioStatus::Success) {
+            root_dentry.reset();
+            vfs_free_superblock(superblock);
             return kEinval;
         }
     }

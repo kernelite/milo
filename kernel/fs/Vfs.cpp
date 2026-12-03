@@ -1101,14 +1101,18 @@ int32_t vfs_rename_at(Dentry* old_cwd, StringView old_path, Dentry* new_cwd,
                       StringView new_path) noexcept {
     RefPtr<Dentry> old_parent;
     StringView old_leaf{};
-    const int32_t orc = namei_parent_ref(old_path, old_cwd, old_parent, old_leaf);
+    bool old_trailing_slash = false;
+    const int32_t orc =
+        namei_parent_ref(old_path, old_cwd, old_parent, old_leaf, &old_trailing_slash);
     if (orc != kOk) {
         return orc;
     }
 
     RefPtr<Dentry> new_parent;
     StringView new_leaf{};
-    const int32_t nrc = namei_parent_ref(new_path, new_cwd, new_parent, new_leaf);
+    bool new_trailing_slash = false;
+    const int32_t nrc =
+        namei_parent_ref(new_path, new_cwd, new_parent, new_leaf, &new_trailing_slash);
     if (nrc != kOk) {
         return nrc;
     }
@@ -1137,6 +1141,12 @@ int32_t vfs_rename_at(Dentry* old_cwd, StringView old_path, Dentry* new_cwd,
         return kEbusy;
     }
 
+    const bool src_is_dir =
+        (old_dentry->get_inode() != nullptr && old_dentry->get_inode()->is_dir());
+    if ((old_trailing_slash || new_trailing_slash) && !src_is_dir) {
+        return kEnotdir;
+    }
+
     if (is_ancestor_dentry(old_dentry.get(), new_parent.get())) {
         return kEinval;
     }
@@ -1152,8 +1162,6 @@ int32_t vfs_rename_at(Dentry* old_cwd, StringView old_path, Dentry* new_cwd,
         if (target_dentry->is_mounted() || target_dentry->is_root()) {
             return kEbusy;
         }
-        const bool src_is_dir =
-            (old_dentry->get_inode() != nullptr && old_dentry->get_inode()->is_dir());
         const bool dst_is_dir =
             (target_dentry->get_inode() != nullptr && target_dentry->get_inode()->is_dir());
         if (src_is_dir && !dst_is_dir) {
