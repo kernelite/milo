@@ -18,7 +18,7 @@ using Kernel::Loader::Result;
 
 constexpr uintptr_t DEFAULT_USER_STACK_TOP = 0x000000003FFF0000ULL;
 constexpr size_t DEFAULT_USER_STACK_SIZE = 64UL * 1024UL;      // 64 KiB (16 pages)
-constexpr size_t STANDARD_AUXV_COUNT = 11U;                    // Excludes AT_NULL terminator
+constexpr size_t STANDARD_AUXV_COUNT = 15U;                    // Excludes AT_NULL terminator
 constexpr size_t INTERP_AUXV_COUNT = STANDARD_AUXV_COUNT + 1U; // Includes AT_BASE
 
 struct UserStack {

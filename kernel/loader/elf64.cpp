@@ -157,6 +157,11 @@ Result<Elf64View, ElfStatus> Elf64View::parse(const uint8_t* data, size_t size) 
                 return ElfStatus::SegmentOutOfBounds;
             }
 
+            // Virtual address range overflow protection
+            if (phdr.p_vaddr > UINT64_MAX - phdr.p_memsz) {
+                return ElfStatus::SegmentOutOfBounds;
+            }
+
             // Buffer containment with arithmetic overflow protection
             if (phdr.p_offset > size || phdr.p_filesz > size - phdr.p_offset) {
                 return ElfStatus::SegmentOutOfBounds;

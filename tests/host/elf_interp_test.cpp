@@ -228,3 +228,96 @@ TEST_CASE("load_elf_interpreter maps non-overlapping dynamic linker and auxv inc
     main_loaded.address_space.destroy();
     CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
 }
+
+TEST_CASE("load_elf handles shared boundary page and rolls back cleanly on mapping failure",
+          "[elf][loader][rollback]") {
+    init_interp_test_env();
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+
+    std::array<uint8_t, 2048> elf_buf{};
+    elf_buf.fill(0U);
+
+    auto* const ehdr = reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(elf_buf.data());
+    ehdr->e_ident[Kernel::Loader::EI_MAG0] = Kernel::Loader::ELFMAG0;
+    ehdr->e_ident[Kernel::Loader::EI_MAG1] = Kernel::Loader::ELFMAG1;
+    ehdr->e_ident[Kernel::Loader::EI_MAG2] = Kernel::Loader::ELFMAG2;
+    ehdr->e_ident[Kernel::Loader::EI_MAG3] = Kernel::Loader::ELFMAG3;
+    ehdr->e_ident[Kernel::Loader::EI_CLASS] = Kernel::Loader::ELFCLASS64;
+    ehdr->e_ident[Kernel::Loader::EI_DATA] = Kernel::Loader::ELFDATA2LSB;
+    ehdr->e_ident[Kernel::Loader::EI_VERSION] = Kernel::Loader::EV_CURRENT;
+    ehdr->e_type = Kernel::Loader::ET_EXEC;
+    ehdr->e_machine = Kernel::Loader::EM_AARCH64;
+    ehdr->e_version = Kernel::Loader::EV_CURRENT;
+    ehdr->e_entry = 0x00400200ULL;
+    ehdr->e_phoff = sizeof(Kernel::Loader::Elf64_Ehdr);
+    ehdr->e_ehsize = sizeof(Kernel::Loader::Elf64_Ehdr);
+    ehdr->e_phentsize = sizeof(Kernel::Loader::Elf64_Phdr);
+    ehdr->e_phnum = 2U;
+
+    auto* const phdrs = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(
+        elf_buf.data() + sizeof(Kernel::Loader::Elf64_Ehdr));
+
+    // Segment 0: RX at 0x00400200..0x00400240 (offset 0x200)
+    phdrs[0].p_type = Kernel::Loader::PT_LOAD;
+    phdrs[0].p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_X;
+    phdrs[0].p_offset = 0x200U;
+    phdrs[0].p_vaddr = 0x00400200ULL;
+    phdrs[0].p_paddr = 0x00400200ULL;
+    phdrs[0].p_filesz = 0x40U;
+    phdrs[0].p_memsz = 0x40U;
+    phdrs[0].p_align = HostTest::SIM_PAGE_SIZE;
+    elf_buf[0x200U] = 0xAAU;
+
+    // Segment 1: RW sharing page 0x00400000 at 0x00400300..0x00401100 (offset 0x300)
+    phdrs[1].p_type = Kernel::Loader::PT_LOAD;
+    phdrs[1].p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_W;
+    phdrs[1].p_offset = 0x300U;
+    phdrs[1].p_vaddr = 0x00400300ULL;
+    phdrs[1].p_paddr = 0x00400300ULL;
+    phdrs[1].p_filesz = 0x20U;
+    phdrs[1].p_memsz = 0xE00U; // Spans into 0x00401000
+    phdrs[1].p_align = HostTest::SIM_PAGE_SIZE;
+    elf_buf[0x300U] = 0x55U;
+
+    SECTION("Shared boundary page preserves both segments and merges permissions") {
+        auto loaded_res = Kernel::Loader::load_elf(elf_buf.data(), 0x400U);
+        REQUIRE(loaded_res.is_ok());
+        auto loaded = static_cast<Kernel::Loader::LoadedElf&&>(loaded_res.value());
+
+        uintptr_t pa0 = 0U;
+        uintptr_t pa1 = 0U;
+        HAL::PageFlags fl0 = HAL::PageFlags::None;
+        HAL::PageFlags fl1 = HAL::PageFlags::None;
+        REQUIRE(loaded.address_space.query_user_page(0x00400000ULL, pa0, fl0));
+        REQUIRE(loaded.address_space.query_user_page(0x00401000ULL, pa1, fl1));
+        CHECK(HAL::has_flag(fl0, HAL::PageFlags::Execute));
+        CHECK(HAL::has_flag(fl0, HAL::PageFlags::Write));
+
+        const auto* const p0 = reinterpret_cast<const uint8_t*>(Kernel::MM::phys_to_virt(pa0));
+        CHECK(p0[0x200U] == 0xAAU);
+        CHECK(p0[0x300U] == 0x55U);
+
+        Kernel::MM::free_frame(pa0);
+        Kernel::MM::free_frame(pa1);
+        loaded.address_space.destroy();
+        CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
+    }
+
+    SECTION("Mapping failure on second page rolls back all allocated frames") {
+        HostTest::set_fail_map_after(1U);
+        auto fail_res = Kernel::Loader::load_elf(elf_buf.data(), 0x400U);
+        REQUIRE(fail_res.is_err());
+        CHECK(fail_res.error() == Kernel::Loader::ElfLoaderError::PageMappingFailed);
+        CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
+    }
+
+    SECTION("Rejects p_vaddr + p_memsz arithmetic overflow at parse time") {
+        phdrs[1].p_vaddr = UINT64_MAX - 0x100ULL;
+        phdrs[1].p_memsz = 0x200ULL;
+        phdrs[1].p_filesz = 0x20U;
+        phdrs[1].p_align = 1U;
+        auto overflow_res = Kernel::Loader::Elf64View::parse(elf_buf.data(), 0x400U);
+        REQUIRE(overflow_res.is_err());
+        CHECK(overflow_res.error() == Kernel::Loader::ElfStatus::SegmentOutOfBounds);
+    }
+}
