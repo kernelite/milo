@@ -80,6 +80,7 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/tmpfs_test.cpp \
     tests/host/stack_builder_test.cpp \
     tests/host/fdt_test.cpp \
+    tests/host/log_test.cpp \
     tests/host/fw_cfg_test.cpp \
     tests/host/ramfb_test.cpp \
     tests/host/virtio_ring_test.cpp \

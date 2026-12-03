@@ -515,17 +515,14 @@ bool run_concurrent_refcount_test() noexcept {
     while (thread_a->state() != Kernel::Process::ProcessState::Zombie ||
            thread_b->state() != Kernel::Process::ProcessState::Zombie) {
         Kernel::Scheduler::run_until_idle();
-        static constexpr char kBackFromIdle[] = "[DBG] back from run_until_idle\r\n";
-        HAL::get_console().write(kBackFromIdle, sizeof(kBackFromIdle) - 1U);
+        Kernel::Log::debug("mm_test", "back from run_until_idle");
     }
-    static constexpr char kAfterIdle[] = "[DBG] after run_until_idle\r\n";
-    HAL::get_console().write(kAfterIdle, sizeof(kAfterIdle) - 1U);
+    Kernel::Log::debug("mm_test", "after run_until_idle");
 
     Kernel::Process::Process::destroy(*thread_a);
     Kernel::Process::Process::destroy(*thread_b);
 
-    static constexpr char kAfterDestroy[] = "[DBG] after destroy workers\r\n";
-    HAL::get_console().write(kAfterDestroy, sizeof(kAfterDestroy) - 1U);
+    Kernel::Log::debug("mm_test", "after destroy workers");
 #endif
 
     const bool workers_ok =

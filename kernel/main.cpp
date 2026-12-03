@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "boot/fdt.hpp"
+#include "core/log.hpp"
 #include "drivers/block/block_device.hpp"
 #include "drivers/firmware/fw_cfg.hpp"
 #include "drivers/video/ramfb.hpp"
@@ -52,24 +53,6 @@ void run_init_array() noexcept {
     }
 }
 
-void print_str(const char* str) noexcept {
-    size_t len = 0;
-    while (str[len] != '\0') {
-        len++;
-    }
-    HAL::get_console().write(str, len);
-}
-
-void print_hex64(uint64_t val) noexcept {
-    char buf[19] = "0x0000000000000000";
-    const char hex_chars[] = "0123456789ABCDEF";
-    for (int i = 17; i >= 2; --i) {
-        buf[i] = hex_chars[val & 0xFU];
-        val >>= 4U;
-    }
-    print_str(buf);
-}
-
 Kernel::Drivers::Firmware::FwCfgDevice g_fw_cfg{};
 Kernel::Drivers::Video::RamfbDevice g_ramfb{};
 Kernel::Drivers::Video::Framebuffer* g_primary_fb = nullptr;
@@ -86,35 +69,31 @@ void init_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
     }
 
     if (!g_fw_cfg.init(base_paddr, region_size)) {
-        print_str("[FW_CFG] Not detected.\r\n");
+        Kernel::Log::info("fw_cfg", "Not detected.");
         return;
     }
 
-    print_str("[FW_CFG] MMIO ");
-    print_hex64(g_fw_cfg.base_paddr());
-    print_str(" ID=");
-    print_hex64(g_fw_cfg.id_features());
-    if (g_fw_cfg.has_dma()) {
-        print_str(" DMA=enabled");
-    }
-
+    uintptr_t ramfb_paddr = 0U;
+    bool ramfb_found = false;
     if (HAL::Platform::primary_framebuffer() == nullptr) {
         Kernel::Drivers::Firmware::FwCfgFileEntry ramfb_entry{};
         if (g_fw_cfg.find_file("etc/ramfb", ramfb_entry) ==
             Kernel::Drivers::Firmware::FwCfgError::Ok) {
-            print_str(" etc/ramfb=found");
+            ramfb_found = true;
             if (g_ramfb.init(g_fw_cfg) == Kernel::Drivers::Video::RamfbError::Ok) {
                 auto& fb = g_ramfb.framebuffer();
                 fb.clear(0x001E1E2EU);
                 fb.fill_rect(32U, 32U, 256U, 8U, 0x0089B4FAU);
                 fb.flush();
                 HAL::Platform::set_primary_framebuffer(&fb);
-                print_str(" ramfb=");
-                print_hex64(fb.phys_base());
+                ramfb_paddr = fb.phys_base();
             }
         }
     }
-    print_str("\r\n");
+    Kernel::Log::info("fw_cfg", "MMIO {:x} ID={:x} dma={} ramfb={} ramfb_paddr={:x}",
+                      Kernel::Log::hex(g_fw_cfg.base_paddr()),
+                      Kernel::Log::hex(g_fw_cfg.id_features()), g_fw_cfg.has_dma(), ramfb_found,
+                      Kernel::Log::hex(ramfb_paddr));
 }
 
 void init_virtio_mmio_bus(uintptr_t dtb_paddr) noexcept {
@@ -126,22 +105,14 @@ void init_virtio_mmio_bus(uintptr_t dtb_paddr) noexcept {
         if (slot == nullptr || !slot->is_present()) {
             continue;
         }
-        print_str("[VIRTIO] MMIO slot ");
-        print_hex64(slot->base_paddr());
-        print_str(" DeviceID=");
-        print_hex64(slot->device_id());
-        print_str(" (");
-        print_str(Kernel::Drivers::Virtio::virtio_device_id_name(slot->device_id()));
-        print_str(")");
-        if (slot->spi_irq() >= Kernel::Drivers::IRQ::MIN_SPI_IRQ) {
-            print_str(" IRQ=");
-            print_hex64(slot->spi_irq());
-        }
-        print_str("\r\n");
+        Kernel::Log::info("virtio", "MMIO slot {:x} DeviceID={:x} ({}) IRQ={}",
+                          Kernel::Log::hex(slot->base_paddr()), Kernel::Log::hex(slot->device_id()),
+                          Kernel::Drivers::Virtio::virtio_device_id_name(slot->device_id()),
+                          slot->spi_irq());
     }
 
     if (active_count == 0U) {
-        print_str("[VIRTIO] No active Virtio-MMIO v1.0+ devices attached.\r\n");
+        Kernel::Log::info("virtio", "No active Virtio-MMIO v1.0+ devices attached.");
     }
 }
 
@@ -149,7 +120,7 @@ void init_network_subsystem(uintptr_t dtb_paddr) noexcept {
     HAL::Platform::init_network_devices(dtb_paddr);
     const size_t nic_count = HAL::Platform::network_device_count();
     if (nic_count == 0U) {
-        print_str("[NET] No VirtIO network device attached.\r\n");
+        Kernel::Log::info("net", "No VirtIO network device attached.");
         return;
     }
 
@@ -159,16 +130,12 @@ void init_network_subsystem(uintptr_t dtb_paddr) noexcept {
             continue;
         }
         const auto mac = nic->mac_address();
-        print_str("[NET] virtio-net");
-        print_hex64(idx);
-        print_str(" MAC=");
-        for (size_t b = 0U; b < Kernel::Net::ETH_ALEN; ++b) {
-            if (b > 0U) {
-                print_str(":");
-            }
-            print_hex64(mac.bytes[b]);
-        }
-        print_str(nic->link_up() ? " link=UP\r\n" : " link=DOWN\r\n");
+        Kernel::Log::info(
+            "net", "virtio-net{} MAC={:x}:{:x}:{:x}:{:x}:{:x}:{:x} link={}", idx,
+            Kernel::Log::hex(mac.bytes[0], false), Kernel::Log::hex(mac.bytes[1], false),
+            Kernel::Log::hex(mac.bytes[2], false), Kernel::Log::hex(mac.bytes[3], false),
+            Kernel::Log::hex(mac.bytes[4], false), Kernel::Log::hex(mac.bytes[5], false),
+            nic->link_up() ? "UP" : "DOWN");
     }
 }
 
@@ -179,24 +146,20 @@ void init_input_subsystem(uintptr_t dtb_paddr) noexcept {
         if (dev == nullptr) {
             continue;
         }
-        print_str("[INPUT] /dev/input/event");
-        print_hex64(idx);
-        print_str(" name='");
-        print_str(dev->device_name());
-        print_str("'\r\n");
+        Kernel::Log::info("input", "/dev/input/event{} name='{}'", idx, dev->device_name());
     }
 }
 
 void verify_primary_block_device() noexcept {
     Kernel::Drivers::Block::BlockDevice* const blk = HAL::Platform::primary_block_device();
     if (blk == nullptr) {
-        print_str("[block] No block device detected\r\n");
+        Kernel::Log::info("block", "No block device detected");
         return;
     }
 
     const size_t sec_size = blk->sector_size();
     if (sec_size != 512U || blk->sector_count() == 0ULL) {
-        print_str("[block] Invalid block device geometry\r\n");
+        Kernel::Log::warn("block", "Invalid block device geometry");
         return;
     }
 
@@ -209,20 +172,20 @@ void verify_primary_block_device() noexcept {
 
     const int write_rc = blk->write_sectors(0ULL, 1U, tx_buf);
     if (write_rc != 0) {
-        print_str("[block] Sector write failed\r\n");
+        Kernel::Log::warn("block", "Sector write failed");
         return;
     }
 
     const int read_rc = blk->read_sectors(0ULL, 1U, rx_buf);
     if (read_rc != 0) {
-        print_str("[block] Sector read failed\r\n");
+        Kernel::Log::warn("block", "Sector read failed");
         return;
     }
 
     if (std::memcmp(tx_buf, rx_buf, sizeof(tx_buf)) == 0) {
-        print_str("[block] Raw sector read/write verification PASSED\r\n");
+        Kernel::Log::info("block", "Raw sector read/write verification PASSED");
     } else {
-        print_str("[block] Raw sector read/write data mismatch\r\n");
+        Kernel::Log::warn("block", "Raw sector read/write data mismatch");
     }
 }
 } // namespace
@@ -245,10 +208,9 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     // Stage 1: Early Console Init (PL011 UART @ 0x09000000 via physical MMIO)
     HAL::get_console().init();
     run_init_array();
-    print_str("[KERNEL] Core HAL initialised successfully.\r\n");
-    print_str("[BOOT] DTB Pointer: ");
-    print_hex64(dtb_paddr);
-    print_str("\r\n");
+    Kernel::Log::set_level(Kernel::Log::Level::Warn);
+    Kernel::Log::info("kernel", "Core HAL initialised successfully.");
+    Kernel::Log::info("boot", "DTB Pointer: {:x}", Kernel::Log::hex(dtb_paddr));
 
     // Stage 2: DTB Discovery (Pre-MMU)
     size_t dtb_size = 0U;
@@ -258,17 +220,12 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     g_initrd_loc = Kernel::Boot::find_initrd(dtb_paddr);
 
     for (size_t i = 0U; i < mem_map.count; ++i) {
-        print_str("[FDT] Memory Bank: ");
-        print_hex64(mem_map.regions[i].base_paddr);
-        print_str(" - ");
-        print_hex64(mem_map.regions[i].base_paddr + mem_map.regions[i].size);
-        print_str("\r\n");
+        Kernel::Log::info(
+            "fdt", "Memory Bank: {:x} - {:x}", Kernel::Log::hex(mem_map.regions[i].base_paddr),
+            Kernel::Log::hex(mem_map.regions[i].base_paddr + mem_map.regions[i].size));
     }
-    print_str("[FDT] Discovered RAM Span: ");
-    print_hex64(mem_map.min_paddr);
-    print_str(" - ");
-    print_hex64(mem_map.max_paddr);
-    print_str("\r\n");
+    Kernel::Log::info("fdt", "Discovered RAM Span: {:x} - {:x}",
+                      Kernel::Log::hex(mem_map.min_paddr), Kernel::Log::hex(mem_map.max_paddr));
 
     // Stage 3: Platform Info Update
     const size_t discovered_ram_span = static_cast<size_t>(mem_map.max_paddr - mem_map.min_paddr);
@@ -283,23 +240,23 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
                          g_initrd_loc.valid ? g_initrd_loc.end_paddr : 0U, &reserve_map);
 
     // Stage 5: Full-RAM MMU Activation & PFA/Console Higher-Half Pointer Rebasing
-    print_str("[KERNEL] Activating MMU and Translation Tables...\r\n");
+    Kernel::Log::info("kernel", "Activating MMU and Translation Tables...");
     HAL::get_mmu().activate();
     HAL::console_on_mmu_enabled();
     Kernel::MM::pfa_on_mmu_enabled();
-    print_str("[KERNEL] MMU Activated successfully.\r\n");
+    Kernel::Log::info("kernel", "MMU Activated successfully.");
 
     // Stage 6: Kernel Slab & Compound Heap Allocator Initialization
     Kernel::MM::heap_init();
-    print_str("[KERNEL] Kernel Heap Allocator initialized.\r\n");
+    Kernel::Log::info("kernel", "Kernel Heap Allocator initialized.");
 
     // Stage 6b: Mount read-only CPIO rootfs at `/` and devfs at `/dev`
     if (Kernel::FS::rootfs_mount_from_initrd(g_initrd_loc) == Kernel::FS::kOk &&
         Kernel::FS::devfs_init_and_mount() == Kernel::FS::kOk &&
         Kernel::FS::tmpfs_init_and_mount() == Kernel::FS::kOk) {
-        print_str("[KERNEL] VFS rootfs (/), devfs (/dev), and tmpfs (/tmp) mounted.\r\n");
+        Kernel::Log::info("kernel", "VFS rootfs (/), devfs (/dev), and tmpfs (/tmp) mounted.");
     } else {
-        print_str("[KERNEL] Warning: VFS initialization failed.\r\n");
+        Kernel::Log::warn("kernel", "VFS initialization failed.");
     }
 
     // Stage 7: Initialize GICv2, 100Hz Timer, and Preemptive Scheduler
@@ -307,9 +264,9 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     HAL::Platform::init_periodic_timer(100U);
     HAL::Platform::enable_timer_irq();
     Kernel::Scheduler::init();
-    print_str("[KERNEL] GICv2 & 100Hz Preemptive Scheduler initialized.\r\n");
+    Kernel::Log::info("kernel", "GICv2 & 100Hz Preemptive Scheduler initialized.");
     init_virtio_mmio_bus(dtb_paddr);
-    print_str("[KERNEL] Virtio-MMIO bus enumerated.\r\n");
+    Kernel::Log::info("kernel", "Virtio-MMIO bus enumerated.");
     init_network_subsystem(dtb_paddr);
     init_input_subsystem(dtb_paddr);
     HAL::Platform::init_gpu_devices(dtb_paddr);
@@ -318,24 +275,23 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
         fb.clear(0x001E1E2EU);
         fb.fill_rect(32U, 32U, 256U, 8U, 0x0089B4FAU);
         fb.flush();
-        print_str("[GPU] virtio-gpu primary scanout=");
-        print_hex64(fb.phys_base());
-        print_str("\r\n");
+        Kernel::Log::info("gpu", "virtio-gpu primary scanout={:x}",
+                          Kernel::Log::hex(fb.phys_base()));
     }
     init_fw_cfg_device(dtb_paddr);
     Kernel::FS::devfs_register_fb0();
     HAL::Platform::init_block_devices(dtb_paddr);
     if (auto* const blk = HAL::Platform::primary_block_device(); blk != nullptr) {
         if (Kernel::FS::ext2_mount(blk, "/mnt/disk", nullptr) == Kernel::FS::kOk) {
-            print_str("[KERNEL] Mounted ext2 block device at /mnt/disk.\r\n");
+            Kernel::Log::info("kernel", "Mounted ext2 block device at /mnt/disk.");
         } else {
-            print_str("[KERNEL] Warning: Primary block device is not a valid ext2 image.\r\n");
+            Kernel::Log::warn("kernel", "Primary block device is not a valid ext2 image.");
         }
     } else {
-        print_str("[KERNEL] No primary block device detected.\r\n");
+        Kernel::Log::info("kernel", "No primary block device detected.");
     }
     verify_primary_block_device();
-    print_str("[KERNEL] Block device driver attached.\r\n");
+    Kernel::Log::info("kernel", "Block device driver attached.");
 
     // Stage 8: Drop into interactive kernel shell
     HAL::get_cpu().disable_interrupts();
