@@ -49,7 +49,7 @@ Booting with `make run` starts `kmain` and enters `Kernel::Shell::run()`, which 
 
 ### EL0 User-Space Programs & Initrd Images (`user/`, `Makefile`)
 
-`Makefile` builds EL0 programs (`user/hello.s`, `user/hello_musl.c`, `user/hello_dyn.c`, `user/fb_test.c`, `user/evdev_smoke.c`, `user/unix_echo_server.c`, `user/unix_echo_client.c`, `user/unix_sock_smoke.c`) when `aarch64-linux-musl-gcc` is available and packages them into CPIO `newc` archives (`initrds/busybox.cpio` via `make setup-busybox`, or `initrds/bash.cpio` via `make setup-bash`).
+`Makefile` builds EL0 programs (`user/hello.s`, `user/hello_musl.c`, `user/hello_dyn.c`, `user/fb_test.c`, `user/evdev_smoke.c`, `user/unix_echo_server.c`, `user/unix_echo_client.c`, `user/unix_sock_smoke.c`, `user/test_milo.c`) when `aarch64-linux-musl-gcc` is available and packages them into CPIO `newc` archives (`initrds/busybox.cpio` via `make setup-busybox`, or `initrds/bash.cpio` via `make setup-bash`). Inside `milo-sh` or `milo-bash`, `/bin/test_milo` runs non-interactive EL0 end-to-end checks (`-q`/`--quiet` for summary-only output).
 
 ## GitHub Actions Workflows (`.github/workflows/`)
 
