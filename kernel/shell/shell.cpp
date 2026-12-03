@@ -187,6 +187,7 @@ void cmd_logs(const char* args) noexcept {
 void run_all_tests() noexcept {
     using namespace Kernel::Shell::Tests;
     cmd_test_cpu();
+    cmd_test_ddk();
     cmd_test_mmu();
     cmd_test_el0();
     cmd_test_cpp();
@@ -541,6 +542,7 @@ void print_help() noexcept {
         "  test blk           - Test Virtio-MMIO block device async I/O & IRQ wakeup\r\n"
         "  test af_unix       - Test AF_UNIX sockets, VFS S_IFSOCK mknod, stream/dgram & poll\r\n"
         "  test unix_sock     - Test EL0 AF_UNIX socket syscalls & echo server/client\r\n"
+        "  test ddk           - Test modular DDK DummyDriver & KernelPlatformServices\r\n"
         "  test all [-v]      - Run entire verification test suite (-v for verbose)\r\n"
         "  logs [flags]       - Dump captured kernel logs (--json, --tail N, --level L, "
         "--clear)\r\n"
@@ -606,6 +608,7 @@ bool dispatch_test_suite(const char* buf, bool verbose) noexcept {
         {"test blk", cmd_test_blk},
         {"test stack_abi", cmd_test_stack_and_abi},
         {"test distro_abi", cmd_test_distro_abi},
+        {"test ddk", cmd_test_ddk},
     };
 
     for (const auto& entry : kSuites) {

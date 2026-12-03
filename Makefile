@@ -72,6 +72,7 @@ HOST_ONLY_TEST_SRCS := \
 	tests/host/af_unix_test.cpp \
     tests/host/distro_abi_test.cpp \
     tests/host/ddk_dummy_test.cpp \
+    tests/host/ddk_kernel_services_test.cpp \
     drivers/dummy/DummyDriver.cpp \
     tests/host/socket_syscall_test.cpp \
     tests/host/gicv2_test.cpp \

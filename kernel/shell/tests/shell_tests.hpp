@@ -50,5 +50,6 @@ void run_lazy_memory_acceptance_suite() noexcept;
 void cmd_test_af_unix() noexcept;
 void cmd_test_unix_socket() noexcept;
 void cmd_test_distro_abi() noexcept;
+void cmd_test_ddk() noexcept;
 
 } // namespace Kernel::Shell::Tests

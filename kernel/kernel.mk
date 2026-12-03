@@ -61,6 +61,7 @@ SRCS_CXX += kernel/main.cpp \
             kernel/shell/tests/test_af_unix.cpp \
             kernel/shell/tests/test_unix_socket.cpp \
             kernel/shell/tests/test_distro_abi.cpp \
+            kernel/shell/tests/test_ddk.cpp \
             kernel/mm/pfa.cpp \
             kernel/mm/AddressSpace.cpp \
             kernel/boot/fdt.cpp \
