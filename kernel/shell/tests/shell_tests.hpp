@@ -49,5 +49,6 @@ void cmd_test_demand_paging() noexcept;
 void run_lazy_memory_acceptance_suite() noexcept;
 void cmd_test_af_unix() noexcept;
 void cmd_test_unix_socket() noexcept;
+void cmd_test_distro_abi() noexcept;
 
 } // namespace Kernel::Shell::Tests

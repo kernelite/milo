@@ -449,6 +449,8 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_blk();
     } else if (streq(buf, "test stack_abi")) {
         cmd_test_stack_and_abi();
+    } else if (streq(buf, "test distro_abi")) {
+        cmd_test_distro_abi();
     } else if (streq(buf, "help")) {
         print_help();
     } else if (streq(buf, "test all")) {
@@ -483,6 +485,7 @@ void dispatch_command(const char* buf) noexcept {
         cmd_test_heap();
         cmd_test_dynamic_io();
         cmd_test_stack_and_abi();
+        cmd_test_distro_abi();
         run_lazy_memory_acceptance_suite();
         cmd_test_virtio();
         cmd_test_gpu();
