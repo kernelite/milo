@@ -3,6 +3,7 @@
 
 #include "fs/devfs/devfs.hpp"
 
+#include "core/log.hpp"
 #include "drivers/video/framebuffer.hpp"
 #include "drivers/virtio/virtio_input.hpp"
 #include "hal/console.hpp"
@@ -868,6 +869,19 @@ int64_t console_write(File* /*file*/, const void* buf, size_t count,
     if (buf == nullptr) {
         return kEinval;
     }
+    if (Kernel::Log::is_console_muted()) {
+        char preview[160]{};
+        const auto* src = static_cast<const char*>(buf);
+        size_t len = 0U;
+        while (len < count && len + 1U < sizeof(preview)) {
+            const char ch = src[len];
+            preview[len] = (ch == '\r' || ch == '\n') ? ' ' : ch;
+            len++;
+        }
+        preview[len] = '\0';
+        Kernel::Log::info("el0", "{}", preview);
+        return static_cast<int64_t>(count);
+    }
     HAL::get_console().write(static_cast<const char*>(buf), count);
     return static_cast<int64_t>(count);
 }
@@ -1029,6 +1043,51 @@ const FileOperations kDevFullFileOps{
     .poll = nullptr,
     .mmap = nullptr,
 };
+
+struct KmsgSliceCtx {
+    uint8_t* dst{nullptr};
+    size_t cap{0U};
+    size_t skip{0U};
+    size_t copied{0U};
+};
+
+void kmsg_slice_write(const char* data, size_t len, void* raw_ctx) noexcept {
+    auto* ctx = static_cast<KmsgSliceCtx*>(raw_ctx);
+    if (ctx == nullptr || data == nullptr || len == 0U || ctx->copied >= ctx->cap) {
+        return;
+    }
+    if (ctx->skip >= len) {
+        ctx->skip -= len;
+        return;
+    }
+    const size_t src_off = ctx->skip;
+    ctx->skip = 0U;
+    const size_t avail = len - src_off;
+    const size_t rem = ctx->cap - ctx->copied;
+    const size_t to_copy = (avail < rem) ? avail : rem;
+    if (to_copy > 0U) {
+        std::memcpy(ctx->dst + ctx->copied, data + src_off, to_copy);
+        ctx->copied += to_copy;
+    }
+}
+
+int64_t devkmsg_read(File* /*file*/, void* buf, size_t count, uint64_t* offset) noexcept {
+    if (offset == nullptr || (count > 0U && buf == nullptr)) {
+        return kEinval;
+    }
+    if (count == 0U) {
+        return 0;
+    }
+    KmsgSliceCtx ctx{
+        .dst = static_cast<uint8_t*>(buf),
+        .cap = count,
+        .skip = static_cast<size_t>(*offset),
+        .copied = 0U,
+    };
+    Kernel::Log::dump_jsonl(kmsg_slice_write, &ctx, Kernel::Log::Level::Trace, 0U);
+    *offset += ctx.copied;
+    return static_cast<int64_t>(ctx.copied);
+}
 
 const FileOperations kDevRandomFileOps{
     .read = devrandom_read,
@@ -1209,6 +1268,19 @@ void devfs_register_fb0() noexcept {
     }
 }
 
+const FileOperations kDevKmsgFileOps{
+    .read = devkmsg_read,
+    .write = nullptr,
+    .open = nullptr,
+    .release = nullptr,
+    .lseek = devnull_lseek,
+    .ioctl = nullptr,
+    .fsync = nullptr,
+    .readdir = nullptr,
+    .poll = nullptr,
+    .mmap = nullptr,
+};
+
 int32_t devfs_init_and_mount() noexcept {
     if (g_devfs_sb != nullptr) {
         return kEbusy;
@@ -1274,6 +1346,10 @@ int32_t devfs_init_and_mount() noexcept {
         return reg_res;
     }
     reg_res = devfs_register_chrdev("urandom", 0666U, 0x0109ULL, &kDevRandomFileOps);
+    if (reg_res != kOk) {
+        return reg_res;
+    }
+    reg_res = devfs_register_chrdev("kmsg", 0444U, 0x010BULL, &kDevKmsgFileOps);
     if (reg_res != kOk) {
         return reg_res;
     }

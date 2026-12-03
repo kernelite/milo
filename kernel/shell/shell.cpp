@@ -15,9 +15,11 @@
 #include "process/Process.hpp"
 #include "process/stack_builder.hpp"
 #include "shell/tests/shell_tests.hpp"
+#include "shell/tests/test_common.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 extern Kernel::Boot::InitrdLocation g_initrd_loc;
 
@@ -50,6 +52,219 @@ bool str_starts_with(const char* str, const char* prefix) noexcept {
         prefix++;
     }
     return true;
+}
+
+void print_raw(const char* str) noexcept;
+
+void console_dump_writer(const char* data, size_t len, void* /*ctx*/) noexcept {
+    if (data != nullptr && len > 0U) {
+        HAL::get_console().write(data, len);
+    }
+}
+
+bool parse_u64(const char* str, size_t& out) noexcept {
+    if (str == nullptr || str[0] == '\0') {
+        return false;
+    }
+    size_t val = 0U;
+    for (size_t i = 0U; str[i] != '\0'; i++) {
+        if (str[i] < '0' || str[i] > '9') {
+            return false;
+        }
+        val = (val * 10U) + static_cast<size_t>(str[i] - '0');
+    }
+    out = val;
+    return true;
+}
+
+bool parse_log_level(const char* str, Kernel::Log::Level& out) noexcept {
+    if (streq(str, "trace")) {
+        out = Kernel::Log::Level::Trace;
+        return true;
+    }
+    if (streq(str, "debug")) {
+        out = Kernel::Log::Level::Debug;
+        return true;
+    }
+    if (streq(str, "info")) {
+        out = Kernel::Log::Level::Info;
+        return true;
+    }
+    if (streq(str, "warn")) {
+        out = Kernel::Log::Level::Warn;
+        return true;
+    }
+    if (streq(str, "error") || streq(str, "err")) {
+        out = Kernel::Log::Level::Error;
+        return true;
+    }
+    return false;
+}
+
+void cmd_logs(const char* args) noexcept {
+    bool jsonl = false;
+    size_t tail_count = 0U;
+    Kernel::Log::Level min_level = Kernel::Log::Level::Trace;
+
+    char copy[INPUT_BUFFER_SIZE]{};
+    if (args != nullptr) {
+        size_t i = 0U;
+        while (args[i] != '\0' && i + 1U < sizeof(copy)) {
+            copy[i] = args[i];
+            i++;
+        }
+        copy[i] = '\0';
+    }
+
+    size_t pos = 0U;
+    while (copy[pos] != '\0') {
+        while (copy[pos] == ' ') {
+            pos++;
+        }
+        if (copy[pos] == '\0') {
+            break;
+        }
+        const char* tok = &copy[pos];
+        while (copy[pos] != '\0' && copy[pos] != ' ') {
+            pos++;
+        }
+        if (copy[pos] == ' ') {
+            copy[pos++] = '\0';
+        }
+
+        if (streq(tok, "--json") || streq(tok, "-j")) {
+            jsonl = true;
+        } else if (streq(tok, "--clear")) {
+            Kernel::Log::clear_ring();
+            print_raw("Kernel log buffer cleared.\r\n");
+            return;
+        } else if (streq(tok, "--tail") || streq(tok, "-n")) {
+            while (copy[pos] == ' ') {
+                pos++;
+            }
+            const char* num_tok = &copy[pos];
+            while (copy[pos] != '\0' && copy[pos] != ' ') {
+                pos++;
+            }
+            if (copy[pos] == ' ') {
+                copy[pos++] = '\0';
+            }
+            if (!parse_u64(num_tok, tail_count)) {
+                print_raw("Usage: logs [--json] [--tail N] [--level trace|debug|info|warn|error] "
+                          "[--clear]\r\n");
+                return;
+            }
+        } else if (streq(tok, "--level") || streq(tok, "-l")) {
+            while (copy[pos] == ' ') {
+                pos++;
+            }
+            const char* lvl_tok = &copy[pos];
+            while (copy[pos] != '\0' && copy[pos] != ' ') {
+                pos++;
+            }
+            if (copy[pos] == ' ') {
+                copy[pos++] = '\0';
+            }
+            if (!parse_log_level(lvl_tok, min_level)) {
+                print_raw("Invalid level. Use: trace, debug, info, warn, error.\r\n");
+                return;
+            }
+        } else {
+            print_raw("Usage: logs [--json] [--tail N] [--level trace|debug|info|warn|error] "
+                      "[--clear]\r\n");
+            return;
+        }
+    }
+
+    const size_t emitted =
+        jsonl ? Kernel::Log::dump_jsonl(console_dump_writer, nullptr, min_level, tail_count)
+              : Kernel::Log::dump_text(console_dump_writer, nullptr, min_level, tail_count);
+    if (emitted == 0U) {
+        print_raw("(no matching log entries)\r\n");
+    }
+}
+
+void run_all_tests() noexcept {
+    using namespace Kernel::Shell::Tests;
+    cmd_test_cpu();
+    cmd_test_mmu();
+    cmd_test_el0();
+    cmd_test_cpp();
+    cmd_test_svc_trap();
+    cmd_test_data_abort();
+    cmd_test_pfa();
+    cmd_test_ro();
+    cmd_test_nx();
+    cmd_test_sys();
+    cmd_test_cpio();
+    cmd_test_elf();
+    cmd_test_elf_interp();
+    cmd_test_dyn_exec();
+    cmd_test_vmm();
+    cmd_test_vma_mmap();
+    cmd_test_file_vma();
+    cmd_test_page_cache();
+    cmd_test_loader_pipeline();
+    cmd_test_user_isolation();
+    cmd_test_user_echo();
+    cmd_test_uxn_fault();
+    cmd_test_syscall();
+    cmd_test_user_mm();
+    cmd_test_proc_exit();
+    cmd_test_fork_exec();
+    cmd_test_musl();
+    cmd_test_sched();
+    cmd_test_heap();
+    cmd_test_dynamic_io();
+    cmd_test_stack_and_abi();
+    cmd_test_distro_abi();
+    run_lazy_memory_acceptance_suite();
+    cmd_test_virtio();
+    cmd_test_gpu();
+    cmd_test_fb();
+    cmd_test_input(false);
+    cmd_test_net();
+    cmd_test_af_unix();
+    cmd_test_unix_socket();
+    // Quiesce timer PPI and return to deterministic masked boot context before block IRQ test
+    HAL::Platform::disable_timer_irq();
+    HAL::get_cpu().disable_interrupts();
+    Kernel::Process::Process::set_current(nullptr);
+    cmd_test_blk();
+}
+
+bool strip_verbose_suffix(const char* src, char* dst, size_t dst_cap) noexcept {
+    if (src == nullptr || dst == nullptr || dst_cap == 0U) {
+        return false;
+    }
+    size_t len = 0U;
+    while (src[len] != '\0') {
+        len++;
+    }
+    size_t copy_len = len;
+    bool verbose = false;
+
+    static constexpr const char kShortFlag[] = " -v";
+    static constexpr const char kLongFlag[] = " --verbose";
+    const size_t short_len = sizeof(kShortFlag) - 1U;
+    const size_t long_len = sizeof(kLongFlag) - 1U;
+
+    if (len >= long_len && streq(src + len - long_len, kLongFlag)) {
+        copy_len = len - long_len;
+        verbose = true;
+    } else if (len >= short_len && streq(src + len - short_len, kShortFlag)) {
+        copy_len = len - short_len;
+        verbose = true;
+    }
+
+    if (copy_len >= dst_cap) {
+        copy_len = dst_cap - 1U;
+    }
+    if (copy_len > 0U) {
+        std::memcpy(dst, src, copy_len);
+    }
+    dst[copy_len] = '\0';
+    return verbose;
 }
 
 void print_raw(const char* str) noexcept {
@@ -326,14 +541,90 @@ void print_help() noexcept {
         "  test blk           - Test Virtio-MMIO block device async I/O & IRQ wakeup\r\n"
         "  test af_unix       - Test AF_UNIX sockets, VFS S_IFSOCK mknod, stream/dgram & poll\r\n"
         "  test unix_sock     - Test EL0 AF_UNIX socket syscalls & echo server/client\r\n"
-        "  test all           - Run entire verification test suite\r\n"
+        "  test all [-v]      - Run entire verification test suite (-v for verbose)\r\n"
+        "  logs [flags]       - Dump captured kernel logs (--json, --tail N, --level L, "
+        "--clear)\r\n"
+        "  dmesg [flags]      - Alias for 'logs'\r\n"
         "  bash               - Run interactive GNU bash shell\r\n"
         "  sh                 - Run interactive POSIX shell (/bin/bash or BusyBox)\r\n"
         "  halt               - Put CPU into low-power WFI state\r\n");
 }
 
-void dispatch_command(const char* buf) noexcept {
+struct TestSuiteEntry {
+    const char* name;
+    void (*fn)() noexcept;
+};
+
+void run_input_test_default() noexcept {
+    Kernel::Shell::Tests::cmd_test_input(false);
+}
+
+bool dispatch_test_suite(const char* buf, bool verbose) noexcept {
     using namespace Kernel::Shell::Tests;
+    static constexpr TestSuiteEntry kSuites[] = {
+        {"test cpu", cmd_test_cpu},
+        {"test mmu", cmd_test_mmu},
+        {"test el0", cmd_test_el0},
+        {"test cpp", cmd_test_cpp},
+        {"test svc", cmd_test_svc_trap},
+        {"test abort", cmd_test_data_abort},
+        {"test pfa", cmd_test_pfa},
+        {"test ro", cmd_test_ro},
+        {"test nx", cmd_test_nx},
+        {"test sys", cmd_test_sys},
+        {"test cpio", cmd_test_cpio},
+        {"test elf", cmd_test_elf},
+        {"test elf_interp", cmd_test_elf_interp},
+        {"test dyn_exec", cmd_test_dyn_exec},
+        {"test vmm", cmd_test_vmm},
+        {"test vma_mmap", cmd_test_vma_mmap},
+        {"test file_vma", cmd_test_file_vma},
+        {"test page_cache", cmd_test_page_cache},
+        {"test loader", cmd_test_loader_pipeline},
+        {"test user", cmd_test_user_isolation},
+        {"test user_echo", cmd_test_user_echo},
+        {"test uxn_fault", cmd_test_uxn_fault},
+        {"test syscall", cmd_test_syscall},
+        {"test user_mm", cmd_test_user_mm},
+        {"test proc_exit", cmd_test_proc_exit},
+        {"test fork_exec", cmd_test_fork_exec},
+        {"test musl", cmd_test_musl},
+        {"test sched", cmd_test_sched},
+        {"test heap", cmd_test_heap},
+        {"test dynamic_io", cmd_test_dynamic_io},
+        {"test refcount", cmd_test_concurrent_refcount},
+        {"test cow", cmd_test_cow_isolation},
+        {"test demand_paging", cmd_test_demand_paging},
+        {"test lazy_mm", run_lazy_memory_acceptance_suite},
+        {"test virtio", cmd_test_virtio},
+        {"test gpu", cmd_test_gpu},
+        {"test fb", cmd_test_fb},
+        {"test input", run_input_test_default},
+        {"test net", cmd_test_net},
+        {"test af_unix", cmd_test_af_unix},
+        {"test unix_sock", cmd_test_unix_socket},
+        {"test blk", cmd_test_blk},
+        {"test stack_abi", cmd_test_stack_and_abi},
+        {"test distro_abi", cmd_test_distro_abi},
+    };
+
+    for (const auto& entry : kSuites) {
+        if (streq(buf, entry.name)) {
+            TestSession session(verbose, entry.name);
+            entry.fn();
+            session.finish();
+            return true;
+        }
+    }
+    return false;
+}
+
+void dispatch_command(const char* raw_buf) noexcept {
+    using namespace Kernel::Shell::Tests;
+
+    char cmd_buf[INPUT_BUFFER_SIZE]{};
+    const bool verbose = strip_verbose_suffix(raw_buf, cmd_buf, sizeof(cmd_buf));
+    const char* const buf = cmd_buf;
 
     if (streq(buf, "info")) {
         cmd_info();
@@ -347,60 +638,14 @@ void dispatch_command(const char* buf) noexcept {
         cmd_elf_initrd(buf + 11);
     } else if (streq(buf, "elf initrd")) {
         cmd_elf_initrd("");
-    } else if (streq(buf, "test cpu")) {
-        cmd_test_cpu();
-    } else if (streq(buf, "test mmu")) {
-        cmd_test_mmu();
-    } else if (streq(buf, "test el0")) {
-        cmd_test_el0();
-    } else if (streq(buf, "test cpp")) {
-        cmd_test_cpp();
-    } else if (streq(buf, "test svc")) {
-        cmd_test_svc_trap();
-    } else if (streq(buf, "test abort")) {
-        cmd_test_data_abort();
-    } else if (streq(buf, "test pfa")) {
-        cmd_test_pfa();
-    } else if (streq(buf, "test ro")) {
-        cmd_test_ro();
-    } else if (streq(buf, "test nx")) {
-        cmd_test_nx();
-    } else if (streq(buf, "test sys")) {
-        cmd_test_sys();
-    } else if (streq(buf, "test cpio")) {
-        cmd_test_cpio();
-    } else if (streq(buf, "test elf")) {
-        cmd_test_elf();
-    } else if (streq(buf, "test elf_interp")) {
-        cmd_test_elf_interp();
-    } else if (streq(buf, "test dyn_exec")) {
-        cmd_test_dyn_exec();
-    } else if (streq(buf, "test vmm")) {
-        cmd_test_vmm();
-    } else if (streq(buf, "test vma_mmap")) {
-        cmd_test_vma_mmap();
-    } else if (streq(buf, "test file_vma")) {
-        cmd_test_file_vma();
-    } else if (streq(buf, "test page_cache")) {
-        cmd_test_page_cache();
-    } else if (streq(buf, "test loader")) {
-        cmd_test_loader_pipeline();
-    } else if (streq(buf, "test user")) {
-        cmd_test_user_isolation();
-    } else if (streq(buf, "test user_echo")) {
-        cmd_test_user_echo();
-    } else if (streq(buf, "test uxn_fault")) {
-        cmd_test_uxn_fault();
-    } else if (streq(buf, "test syscall")) {
-        cmd_test_syscall();
     } else if (streq(buf, "test tty_echo")) {
         cmd_test_tty_echo();
-    } else if (streq(buf, "test user_mm")) {
-        cmd_test_user_mm();
-    } else if (streq(buf, "test proc_exit")) {
-        cmd_test_proc_exit();
-    } else if (streq(buf, "test fork_exec")) {
-        cmd_test_fork_exec();
+    } else if (streq(buf, "test all")) {
+        TestSession session(verbose, "test all");
+        run_all_tests();
+        session.finish();
+    } else if (dispatch_test_suite(buf, verbose)) {
+        // Handled by dispatch_test_suite
     } else if (streq(buf, "halt")) {
         Kernel::Log::info(kShellTag, "Halting CPU. Use QEMU 'Ctrl-A X' to exit.");
         HAL::get_cpu().disable_interrupts();
@@ -409,96 +654,20 @@ void dispatch_command(const char* buf) noexcept {
         while (true) {
             HAL::get_cpu().halt();
         }
-    } else if (streq(buf, "test musl")) {
-        cmd_test_musl();
-    } else if (streq(buf, "test sched")) {
-        cmd_test_sched();
-    } else if (streq(buf, "test heap")) {
-        cmd_test_heap();
-    } else if (streq(buf, "test dynamic_io")) {
-        cmd_test_dynamic_io();
-    } else if (streq(buf, "test refcount")) {
-        cmd_test_concurrent_refcount();
-    } else if (streq(buf, "test cow")) {
-        cmd_test_cow_isolation();
-    } else if (streq(buf, "test demand_paging")) {
-        cmd_test_demand_paging();
-    } else if (streq(buf, "test lazy_mm")) {
-        run_lazy_memory_acceptance_suite();
     } else if (streq(buf, "bash")) {
         cmd_bash();
     } else if (streq(buf, "sh")) {
         cmd_sh();
     } else if (streq(buf, "clear")) {
         print_raw("\033[2J\033[H");
-    } else if (streq(buf, "test virtio")) {
-        cmd_test_virtio();
-    } else if (streq(buf, "test gpu")) {
-        cmd_test_gpu();
-    } else if (streq(buf, "test fb")) {
-        cmd_test_fb();
-    } else if (streq(buf, "test input")) {
-        cmd_test_input(false);
-    } else if (streq(buf, "test net")) {
-        cmd_test_net();
-    } else if (streq(buf, "test af_unix")) {
-        cmd_test_af_unix();
-    } else if (streq(buf, "test unix_sock")) {
-        cmd_test_unix_socket();
-    } else if (streq(buf, "test blk")) {
-        cmd_test_blk();
-    } else if (streq(buf, "test stack_abi")) {
-        cmd_test_stack_and_abi();
-    } else if (streq(buf, "test distro_abi")) {
-        cmd_test_distro_abi();
+    } else if (streq(buf, "logs") || streq(buf, "dmesg")) {
+        cmd_logs("");
+    } else if (str_starts_with(buf, "logs ")) {
+        cmd_logs(buf + 5);
+    } else if (str_starts_with(buf, "dmesg ")) {
+        cmd_logs(buf + 6);
     } else if (streq(buf, "help")) {
         print_help();
-    } else if (streq(buf, "test all")) {
-        cmd_test_cpu();
-        cmd_test_mmu();
-        cmd_test_el0();
-        cmd_test_cpp();
-        cmd_test_svc_trap();
-        cmd_test_data_abort();
-        cmd_test_pfa();
-        cmd_test_ro();
-        cmd_test_nx();
-        cmd_test_sys();
-        cmd_test_cpio();
-        cmd_test_elf();
-        cmd_test_elf_interp();
-        cmd_test_dyn_exec();
-        cmd_test_vmm();
-        cmd_test_vma_mmap();
-        cmd_test_file_vma();
-        cmd_test_page_cache();
-        cmd_test_loader_pipeline();
-        cmd_test_user_isolation();
-        cmd_test_user_echo();
-        cmd_test_uxn_fault();
-        cmd_test_syscall();
-        cmd_test_user_mm();
-        cmd_test_proc_exit();
-        cmd_test_fork_exec();
-        cmd_test_musl();
-        cmd_test_sched();
-        cmd_test_heap();
-        cmd_test_dynamic_io();
-        cmd_test_stack_and_abi();
-        cmd_test_distro_abi();
-        run_lazy_memory_acceptance_suite();
-        cmd_test_virtio();
-        cmd_test_gpu();
-        cmd_test_fb();
-        cmd_test_input(false);
-        cmd_test_net();
-        cmd_test_af_unix();
-        cmd_test_unix_socket();
-        // Quiesce timer PPI and return to deterministic masked boot context before block IRQ test
-        HAL::Platform::disable_timer_irq();
-        HAL::get_cpu().disable_interrupts();
-        Kernel::Process::Process::set_current(nullptr);
-        cmd_test_blk();
     } else if (buf[0] != '\0') {
         Kernel::Log::warn(kShellTag, "Unknown command: '{}'. Type 'help' for available commands.",
                           buf);
@@ -514,7 +683,12 @@ void run() noexcept {
     char input_buf[INPUT_BUFFER_SIZE];
     size_t buf_pos = 0U;
 
-    Tests::run_lazy_memory_acceptance_suite();
+    {
+        Tests::TestSession boot_suite(false, "boot lazy_mm");
+        Tests::run_lazy_memory_acceptance_suite();
+        boot_suite.finish();
+    }
+    Kernel::Log::set_level(Kernel::Log::Level::Info);
 
     print_raw("\r\n=============================================\r\n"
               "       milo OS Kernel Shell Ready            \r\n"

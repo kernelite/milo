@@ -66,7 +66,7 @@ class SinkWriter final {
 
     template <typename T, typename... Rest>
     void emit_formatted(const char* fmt, const T& first, const Rest&... rest) noexcept {
-        if (!m_enabled || fmt == nullptr) {
+        if (!m_active || fmt == nullptr) {
             return;
         }
         while (*fmt != '\0') {
@@ -105,6 +105,8 @@ class SinkWriter final {
     void write_arg(Hex h) noexcept { append_hex(h.value, h.prefix); }
     void write_arg(Ptr p) noexcept { append_ptr(p.value); }
 
+    void write_hex_arg(Hex h) noexcept { append_hex(h.value, h.prefix); }
+
     template <typename EnumT> void write_hex_arg(const EnumT& val) noexcept {
         if constexpr (__is_enum(EnumT)) {
             append_hex(static_cast<uint64_t>(static_cast<__underlying_type(EnumT)>(val)), true);
@@ -117,11 +119,46 @@ class SinkWriter final {
 
     char m_buf[BUFFER_SIZE]{};
     size_t m_pos{0U};
-    bool m_enabled{false};
+    size_t m_msg_start{0U};
+    Level m_level{Level::Info};
+    const char* m_tag{nullptr};
+    bool m_console_enabled{false};
+    bool m_capture_enabled{false};
+    bool m_active{false};
 };
 
 void set_level(Level min_level) noexcept;
 [[nodiscard]] Level get_level() noexcept;
+
+void set_capture_level(Level min_level) noexcept;
+[[nodiscard]] Level get_capture_level() noexcept;
+
+void set_console_muted(bool muted) noexcept;
+[[nodiscard]] bool is_console_muted() noexcept;
+
+class ScopedLevel final {
+  public:
+    explicit ScopedLevel(Level new_level) noexcept : m_prev(get_level()) { set_level(new_level); }
+    ~ScopedLevel() noexcept { set_level(m_prev); }
+
+    ScopedLevel(const ScopedLevel&) = delete;
+    ScopedLevel& operator=(const ScopedLevel&) = delete;
+    ScopedLevel(ScopedLevel&&) = delete;
+    ScopedLevel& operator=(ScopedLevel&&) = delete;
+
+  private:
+    Level m_prev;
+};
+
+using DumpWriteFn = void (*)(const char* data, size_t len, void* ctx) noexcept;
+
+[[nodiscard]] size_t ring_count() noexcept;
+[[nodiscard]] uint64_t ring_total_recorded() noexcept;
+void clear_ring() noexcept;
+size_t dump_jsonl(DumpWriteFn write_fn, void* ctx, Level min_level = Level::Trace,
+                  size_t tail_count = 0U) noexcept;
+size_t dump_text(DumpWriteFn write_fn, void* ctx, Level min_level = Level::Trace,
+                 size_t tail_count = 0U) noexcept;
 
 template <typename... Args>
 inline void log(Level level, const char* tag, const char* fmt, const Args&... args) noexcept {

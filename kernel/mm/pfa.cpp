@@ -3,6 +3,7 @@
 
 #include "mm/pfa.hpp"
 
+#include "core/log.hpp"
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
 #include "mm/AddressSpace.hpp"
@@ -38,24 +39,6 @@ inline uintptr_t align_down_page(uintptr_t addr) noexcept {
 inline uintptr_t align_up_page(uintptr_t addr) noexcept {
     const size_t psz = page_size();
     return (addr + psz - 1U) & ~(psz - 1U);
-}
-
-void pfa_print(const char* str) noexcept {
-    size_t len = 0U;
-    while (str[len] != '\0') {
-        ++len;
-    }
-    HAL::get_console().write(str, len);
-}
-
-void pfa_print_hex64(uint64_t val) noexcept {
-    char buf[19] = "0x0000000000000000";
-    const char hex_chars[] = "0123456789ABCDEF";
-    for (int i = 17; i >= 2; --i) {
-        buf[i] = hex_chars[val & 0xFU];
-        val >>= 4U;
-    }
-    pfa_print(buf);
 }
 
 void add_reserved_span(Span* spans, size_t& count, uintptr_t start, uintptr_t end) noexcept {
@@ -230,16 +213,9 @@ void PageFrameAllocator::init(const Kernel::Boot::MemoryMap& mem_map, uintptr_t 
     }
     __atomic_store_n(&m_free_pages, free_count, __ATOMIC_RELEASE);
 
-    pfa_print("[PFA] Physical Frame Allocator Initialized.\r\n");
-    pfa_print("  RAM Range   : ");
-    pfa_print_hex64(m_ram_start);
-    pfa_print(" - ");
-    pfa_print_hex64(m_ram_end);
-    pfa_print("\r\n  Kernel Range: ");
-    pfa_print_hex64(kernel_start);
-    pfa_print(" - ");
-    pfa_print_hex64(kernel_end);
-    pfa_print("\r\n");
+    Kernel::Log::info("pfa", "Initialized RAM={:x}-{:x} Kernel={:x}-{:x}",
+                      Kernel::Log::hex(m_ram_start), Kernel::Log::hex(m_ram_end),
+                      Kernel::Log::hex(kernel_start), Kernel::Log::hex(kernel_end));
 }
 
 void PageFrameAllocator::on_mmu_enabled() noexcept {
@@ -308,7 +284,7 @@ uint32_t PageFrameAllocator::page_ref_count(uintptr_t paddr) const noexcept {
 uintptr_t PageFrameAllocator::alloc_frame() noexcept {
     if (m_pages == nullptr || __atomic_load_n(&m_free_pages, __ATOMIC_RELAXED) == 0U ||
         m_total_pages == 0U) {
-        pfa_print("[PFA ERROR] Out of physical memory frames!\r\n");
+        Kernel::Log::warn("pfa", "Out of physical memory frames!");
         return 0U;
     }
 
@@ -326,7 +302,7 @@ uintptr_t PageFrameAllocator::alloc_frame() noexcept {
         }
     }
 
-    pfa_print("[PFA ERROR] Out of physical memory frames!\r\n");
+    Kernel::Log::warn("pfa", "Out of physical memory frames!");
     return 0U;
 }
 
@@ -339,7 +315,7 @@ uintptr_t PageFrameAllocator::alloc_frames(size_t count) noexcept {
     }
     if (m_pages == nullptr || __atomic_load_n(&m_free_pages, __ATOMIC_RELAXED) < count ||
         count > m_total_pages) {
-        pfa_print("[PFA ERROR] Out of physical memory frames!\r\n");
+        Kernel::Log::warn("pfa", "Out of physical memory frames!");
         return 0U;
     }
 
@@ -380,22 +356,20 @@ uintptr_t PageFrameAllocator::alloc_frames(size_t count) noexcept {
         }
     }
 
-    pfa_print("[PFA ERROR] Out of physical memory frames!\r\n");
+    Kernel::Log::warn("pfa", "Out of physical memory frames!");
     return 0U;
 }
 
 void PageFrameAllocator::free_frame(uintptr_t paddr) noexcept {
     if ((paddr & (page_size() - 1U)) != 0U) {
-        pfa_print("[PFA PANIC] Unaligned physical frame address passed to free_frame: ");
-        pfa_print_hex64(paddr);
-        pfa_print("\r\n");
+        Kernel::Log::error("pfa", "Unaligned physical frame address passed to free_frame: {:x}",
+                           Kernel::Log::hex(paddr));
         return;
     }
 
     if (m_pages == nullptr || paddr < m_ram_start || paddr >= m_ram_end) {
-        pfa_print("[PFA PANIC] Out of bounds address passed to free_frame: ");
-        pfa_print_hex64(paddr);
-        pfa_print("\r\n");
+        Kernel::Log::error("pfa", "Out of bounds address passed to free_frame: {:x}",
+                           Kernel::Log::hex(paddr));
         return;
     }
 
@@ -405,9 +379,8 @@ void PageFrameAllocator::free_frame(uintptr_t paddr) noexcept {
     }
 
     if (m_pages[idx].is_free() || m_pages[idx].ref_count() == 0U) {
-        pfa_print("[PFA WARNING] Double-free detected at physical address: ");
-        pfa_print_hex64(paddr);
-        pfa_print("\r\n");
+        Kernel::Log::warn("pfa", "Double-free detected at physical address: {:x}",
+                          Kernel::Log::hex(paddr));
         return;
     }
 

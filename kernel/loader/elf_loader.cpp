@@ -148,8 +148,9 @@ bool map_elf_segment(MM::AddressSpace& address_space, const Elf64Segment& seg, u
             }
 
             if (!address_space.map_user_page(page_vaddr, page_paddr, page_flags)) {
+                const bool oom = (Kernel::MM::pfa_free_pages_count() == 0U);
                 Kernel::MM::free_frame(page_paddr);
-                out_error = ElfLoaderError::PageMappingFailed;
+                out_error = oom ? ElfLoaderError::OutOfMemory : ElfLoaderError::PageMappingFailed;
                 return false;
             }
         }
