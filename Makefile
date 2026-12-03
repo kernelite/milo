@@ -63,6 +63,7 @@ HOST_COV_LDFLAGS  := --coverage -L/usr/local/lib -lsnitch
 HOST_ONLY_TEST_SRCS := \
     tests/host/mocks/host_hal.cpp \
 	tests/host/af_unix_test.cpp \
+    tests/host/distro_abi_test.cpp \
     tests/host/socket_syscall_test.cpp \
     tests/host/gicv2_test.cpp \
     tests/host/pl011_uart_test.cpp \
