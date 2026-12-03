@@ -201,6 +201,30 @@ TEST_CASE("devfs mounts /dev/console and /dev/null over VFS", "[devfs]") {
     REQUIRE(vfs_read(null_file, buf, sizeof(buf)) == 0);
     REQUIRE(vfs_lseek(null_file, 123, SeekWhence::kSet) == 0);
     REQUIRE(vfs_close(null_file) == kOk);
+
+    File* zero_file = nullptr;
+    REQUIRE(vfs_open("/dev/zero", kOpenReadWrite, 0U, &zero_file) == kOk);
+    std::memset(buf, 0x5AU, sizeof(buf));
+    REQUIRE(vfs_read(zero_file, buf, sizeof(buf)) == static_cast<int64_t>(sizeof(buf)));
+    for (const char ch : buf) {
+        CHECK(ch == 0);
+    }
+    REQUIRE(vfs_write(zero_file, "ok", 2U) == 2);
+    REQUIRE(vfs_close(zero_file) == kOk);
+
+    File* full_file = nullptr;
+    REQUIRE(vfs_open("/dev/full", kOpenReadWrite, 0U, &full_file) == kOk);
+    REQUIRE(vfs_write(full_file, "fail", 4U) == kEnospc);
+    REQUIRE(vfs_close(full_file) == kOk);
+
+    File* urandom_file = nullptr;
+    REQUIRE(vfs_open("/dev/urandom", kOpenReadOnly, 0U, &urandom_file) == kOk);
+    uint8_t rbuf1[16]{};
+    uint8_t rbuf2[16]{};
+    REQUIRE(vfs_read(urandom_file, rbuf1, sizeof(rbuf1)) == static_cast<int64_t>(sizeof(rbuf1)));
+    REQUIRE(vfs_read(urandom_file, rbuf2, sizeof(rbuf2)) == static_cast<int64_t>(sizeof(rbuf2)));
+    CHECK(std::memcmp(rbuf1, rbuf2, sizeof(rbuf1)) != 0);
+    REQUIRE(vfs_close(urandom_file) == kOk);
 }
 
 TEST_CASE("VFS-backed IPC pipes transfer ring buffer data and propagate EOF", "[ipc][pipe]") {

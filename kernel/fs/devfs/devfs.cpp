@@ -901,6 +901,42 @@ int64_t devnull_lseek(File* /*file*/, int64_t /*offset*/, SeekWhence /*whence*/)
     return 0;
 }
 
+int64_t devzero_read(File* /*file*/, void* buf, size_t count, uint64_t* /*offset*/) noexcept {
+    if (count > 0U && buf == nullptr) {
+        return kEinval;
+    }
+    if (count > 0U) {
+        std::memset(buf, 0, count);
+    }
+    return static_cast<int64_t>(count);
+}
+
+int64_t devfull_write(File* /*file*/, const void* /*buf*/, size_t /*count*/,
+                      uint64_t* /*offset*/) noexcept {
+    return kEnospc;
+}
+
+int64_t devrandom_read(File* /*file*/, void* buf, size_t count, uint64_t* /*offset*/) noexcept {
+    if (count > 0U && buf == nullptr) {
+        return kEinval;
+    }
+    static uint64_t state = 0xD1B54A32D192ED03ULL;
+    state ^= HAL::Platform::timer_counter_ticks() + 0x9E3779B97F4A7C15ULL;
+    auto* out = static_cast<uint8_t*>(buf);
+    size_t idx = 0U;
+    while (idx < count) {
+        state ^= (state << 13U);
+        state ^= (state >> 7U);
+        state ^= (state << 17U);
+        uint64_t word = state;
+        for (size_t b = 0U; b < sizeof(word) && idx < count; ++b) {
+            out[idx++] = static_cast<uint8_t>(word & 0xFFU);
+            word >>= 8U;
+        }
+    }
+    return static_cast<int64_t>(count);
+}
+
 int32_t devfs_readdir(File* file, DirEntryInfo* out_entry) noexcept {
     if (file == nullptr || file->get_dentry() == nullptr || out_entry == nullptr) {
         return kEinval;
@@ -957,6 +993,45 @@ const FileOperations kConsoleFileOps{
 
 const FileOperations kDevNullFileOps{
     .read = devnull_read,
+    .write = devnull_write,
+    .open = nullptr,
+    .release = nullptr,
+    .lseek = devnull_lseek,
+    .ioctl = nullptr,
+    .fsync = nullptr,
+    .readdir = nullptr,
+    .poll = nullptr,
+    .mmap = nullptr,
+};
+
+const FileOperations kDevZeroFileOps{
+    .read = devzero_read,
+    .write = devnull_write,
+    .open = nullptr,
+    .release = nullptr,
+    .lseek = devnull_lseek,
+    .ioctl = nullptr,
+    .fsync = nullptr,
+    .readdir = nullptr,
+    .poll = nullptr,
+    .mmap = nullptr,
+};
+
+const FileOperations kDevFullFileOps{
+    .read = devzero_read,
+    .write = devfull_write,
+    .open = nullptr,
+    .release = nullptr,
+    .lseek = devnull_lseek,
+    .ioctl = nullptr,
+    .fsync = nullptr,
+    .readdir = nullptr,
+    .poll = nullptr,
+    .mmap = nullptr,
+};
+
+const FileOperations kDevRandomFileOps{
+    .read = devrandom_read,
     .write = devnull_write,
     .open = nullptr,
     .release = nullptr,
@@ -1183,6 +1258,22 @@ int32_t devfs_init_and_mount() noexcept {
         return reg_res;
     }
     reg_res = devfs_register_chrdev("null", 0666U, 0x0103ULL, &kDevNullFileOps);
+    if (reg_res != kOk) {
+        return reg_res;
+    }
+    reg_res = devfs_register_chrdev("zero", 0666U, 0x0105ULL, &kDevZeroFileOps);
+    if (reg_res != kOk) {
+        return reg_res;
+    }
+    reg_res = devfs_register_chrdev("full", 0666U, 0x0107ULL, &kDevFullFileOps);
+    if (reg_res != kOk) {
+        return reg_res;
+    }
+    reg_res = devfs_register_chrdev("random", 0666U, 0x0108ULL, &kDevRandomFileOps);
+    if (reg_res != kOk) {
+        return reg_res;
+    }
+    reg_res = devfs_register_chrdev("urandom", 0666U, 0x0109ULL, &kDevRandomFileOps);
     if (reg_res != kOk) {
         return reg_res;
     }
