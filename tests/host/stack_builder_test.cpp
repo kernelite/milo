@@ -170,10 +170,13 @@ TEST_CASE("UserStackBuilder constructs System V AArch64 ABI stack layout", "[sta
         CHECK(std::strcmp(read_stack_cstr(stack, envp0_ptr), "PATH=/bin:/usr/bin") == 0);
         CHECK(std::strcmp(read_stack_cstr(stack, envp1_ptr), "HOME=/root") == 0);
 
-        // Verify auxv entries including patched Kernel::Loader::AT_RANDOM and
-        // Kernel::Loader::AT_NULL terminator
+        // Verify auxv entries including patched AT_RANDOM, AT_EXECFN, AT_HWCAP, AT_CLKTCK,
+        // and AT_NULL terminator
         const uintptr_t auxv_base = envp_base + 24U;
         bool saw_at_random = false;
+        bool saw_at_execfn = false;
+        bool saw_at_hwcap = false;
+        bool saw_at_clktck = false;
         bool saw_at_null = false;
         for (size_t idx = 0U; idx <= auxv_count; ++idx) {
             const uintptr_t entry_vaddr = auxv_base + (idx * sizeof(Kernel::Loader::Elf64_auxv_t));
@@ -184,6 +187,15 @@ TEST_CASE("UserStackBuilder constructs System V AArch64 ABI stack layout", "[sta
                 CHECK(a_val == loaded.entry_point);
             } else if (a_type == Kernel::Loader::AT_PAGESZ) {
                 CHECK(a_val == HostTest::SIM_PAGE_SIZE);
+            } else if (a_type == Kernel::Loader::AT_HWCAP) {
+                saw_at_hwcap = true;
+                CHECK(a_val == 0x3ULL);
+            } else if (a_type == Kernel::Loader::AT_CLKTCK) {
+                saw_at_clktck = true;
+                CHECK(a_val == 100ULL);
+            } else if (a_type == Kernel::Loader::AT_EXECFN) {
+                saw_at_execfn = true;
+                CHECK(a_val == argv0_ptr);
             } else if (a_type == Kernel::Loader::AT_RANDOM) {
                 saw_at_random = true;
                 CHECK(a_val >= stack.virt_base);
@@ -193,6 +205,9 @@ TEST_CASE("UserStackBuilder constructs System V AArch64 ABI stack layout", "[sta
                 CHECK(a_val == 0ULL);
             }
         }
+        CHECK(saw_at_hwcap);
+        CHECK(saw_at_clktck);
+        CHECK(saw_at_execfn);
         CHECK(saw_at_random);
         CHECK(saw_at_null);
     }

@@ -570,23 +570,26 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
     const size_t auxv_count = Kernel::Process::populate_standard_auxv(
         loaded, auxv, Kernel::Process::INTERP_AUXV_COUNT, at_base);
 
+    auto release_new_stack = [&]() noexcept {
+        for (size_t i = 0U; i < new_stack.num_pages; ++i) {
+            (void)loaded.address_space.unmap_user_page(new_stack.virt_base + (i * page_size));
+        }
+        if (new_stack.phys_base != 0U && new_stack.num_pages > 0U) {
+            Kernel::MM::free_frames(new_stack.phys_base, new_stack.num_pages);
+        }
+    };
+
     auto abi_res = Kernel::Process::UserStackBuilder::build_abi_layout(
         new_stack, argc, argv_kptrs, envp_kptrs, auxv, auxv_count);
     if (!abi_res.is_ok()) {
-        if (!loaded.address_space.is_valid() && new_stack.phys_base != 0U &&
-            new_stack.num_pages > 0U) {
-            Kernel::MM::free_frames(new_stack.phys_base, new_stack.num_pages);
-        }
+        release_new_stack();
         loaded.address_space.destroy();
         Kernel::MM::free_frame(scratch_paddr);
         return ERR_E2BIG;
     }
 
     if (!proc->fds().is_initialized() && !proc->fds().init(Kernel::Process::INITIAL_FD_CAPACITY)) {
-        if (!loaded.address_space.is_valid() && new_stack.phys_base != 0U &&
-            new_stack.num_pages > 0U) {
-            Kernel::MM::free_frames(new_stack.phys_base, new_stack.num_pages);
-        }
+        release_new_stack();
         loaded.address_space.destroy();
         Kernel::MM::free_frame(scratch_paddr);
         return ERR_ENOMEM;
@@ -610,8 +613,8 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
     proc->set_brk_current(new_brk);
     proc->set_mmap_next_vaddr(platform.user_mmap_base);
 
-    Kernel::Process::init_user_cpu_context(ctx, initial_pc, proc->user_stack().final_sp_el0,
-                                           proc->user_stack().argc, proc->user_stack().argv_vaddr);
+    Kernel::Process::init_user_cpu_context(ctx, initial_pc, proc->user_stack().final_sp_el0, 0ULL,
+                                           0ULL);
 
     Kernel::Log::debug(kSysProcTag, "sys_execve ok pid={} bin={} pc={:x} base={:x} sp={:x}",
                        proc->pid(), exec_binary_path, Kernel::Log::hex(initial_pc),

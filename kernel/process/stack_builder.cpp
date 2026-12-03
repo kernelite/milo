@@ -67,14 +67,19 @@ size_t populate_standard_auxv(const Loader::LoadedElf& loaded,
     }
 
     const uint64_t page_size = HAL::get_platform_info().page_size;
+    constexpr uint64_t HWCAP_FP_ASIMD = 0x3ULL; // HWCAP_FP | HWCAP_ASIMD (CPACR_EL1.FPEN = 0b11)
+    constexpr uint64_t USER_HZ = 100ULL;        // Matches 100 Hz kernel tick
     size_t idx = 0U;
+    out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_HWCAP, {HWCAP_FP_ASIMD}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_PAGESZ, {page_size}};
+    out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_CLKTCK, {USER_HZ}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_PHDR, {loaded.phdr_vaddr}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_PHENT, {loaded.phentsize}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_PHNUM, {loaded.phnum}};
     if (at_base != 0U) {
         out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_BASE, {at_base}};
     }
+    out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_FLAGS, {0ULL}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_ENTRY, {loaded.entry_point}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_UID, {0ULL}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_EUID, {0ULL}};
@@ -82,6 +87,8 @@ size_t populate_standard_auxv(const Loader::LoadedElf& loaded,
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_EGID, {0ULL}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_SECURE, {0ULL}};
     out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_RANDOM,
+                                                   {0ULL}}; // Patched by build_abi_layout()
+    out_auxv[idx++] = Kernel::Loader::Elf64_auxv_t{Kernel::Loader::AT_EXECFN,
                                                    {0ULL}}; // Patched by build_abi_layout()
     return idx;
 }
@@ -91,7 +98,8 @@ UserStackBuilder::create_and_map(MM::AddressSpace& address_space, uintptr_t virt
                                  size_t stack_size) noexcept {
     const size_t page_size = HAL::get_platform_info().page_size;
 
-    if (stack_size == 0U || (stack_size % page_size) != 0U) {
+    if (stack_size == 0U || (stack_size % page_size) != 0U || (virt_top % page_size) != 0U ||
+        virt_top < stack_size) {
         return StackBuilderError::InvalidAlignment;
     }
 
@@ -116,6 +124,9 @@ UserStackBuilder::create_and_map(MM::AddressSpace& address_space, uintptr_t virt
         const uintptr_t page_paddr = phys_base + (i * page_size);
 
         if (!address_space.map_user_page(page_vaddr, page_paddr, flags)) {
+            for (size_t j = 0U; j < i; ++j) {
+                (void)address_space.unmap_user_page(virt_base + (j * page_size));
+            }
             Kernel::MM::free_frames(phys_base, num_pages);
             return StackBuilderError::MappingFailed;
         }
@@ -159,7 +170,7 @@ Result<uintptr_t, StackBuilderError> UserStackBuilder::build_abi_layout(
     uintptr_t curr_vaddr = stack.virt_top;
 
     auto check_overflow = [&](size_t bytes) -> bool {
-        return (curr_vaddr >= stack.virt_base + bytes);
+        return (curr_vaddr >= stack.virt_base) && (bytes <= curr_vaddr - stack.virt_base);
     };
 
     auto push_bytes = [&](const void* data, size_t len) -> bool {
@@ -237,6 +248,9 @@ Result<uintptr_t, StackBuilderError> UserStackBuilder::build_abi_layout(
             Kernel::Loader::Elf64_auxv_t entry = auxv[i - 1U];
             if (entry.a_type == Kernel::Loader::AT_RANDOM && entry.a_un.a_val == 0ULL) {
                 entry.a_un.a_val = at_random_vaddr;
+            } else if (entry.a_type == Kernel::Loader::AT_EXECFN && entry.a_un.a_val == 0ULL &&
+                       argc > 0) {
+                entry.a_un.a_val = argv_vaddrs[0];
             }
             if (!push_bytes(&entry, sizeof(Kernel::Loader::Elf64_auxv_t))) {
                 return StackBuilderError::BufferOverflow;

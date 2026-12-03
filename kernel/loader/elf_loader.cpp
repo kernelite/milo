@@ -15,11 +15,56 @@ constexpr size_t MAX_TRACKED_SEGMENTS = 32U;
 constexpr uintptr_t PIE_DEFAULT_LOAD_BIAS = 0x0000000000400000ULL;
 constexpr uintptr_t INTERP_DEFAULT_BASE = 0x0000000028000000ULL;
 constexpr uintptr_t INTERP_SEARCH_STEP = 0x0000000000200000ULL; // 2 MiB alignment
+constexpr uintptr_t RESERVED_KERNEL_RAM_START = 0x0000000040000000ULL;
+constexpr uintptr_t RESERVED_KERNEL_RAM_END = 0x0000000080000000ULL;
 
-struct SegmentAllocationRecord {
-    uintptr_t paddr_base{0U};
-    size_t num_pages{0U};
+struct SegmentMapRecord {
+    uintptr_t start_page{0U};
+    uintptr_t end_page{0U};
 };
+
+void rollback_mapped_segments(MM::AddressSpace& address_space, const SegmentMapRecord* records,
+                              size_t count, size_t page_size) noexcept {
+    for (size_t s = 0U; s < count; ++s) {
+        for (uintptr_t v = records[s].start_page; v < records[s].end_page; v += page_size) {
+            uintptr_t paddr = 0U;
+            HAL::PageFlags flags = HAL::PageFlags::None;
+            if (address_space.query_user_page(v, paddr, flags)) {
+                (void)address_space.unmap_user_page(v);
+                Kernel::MM::free_frame(paddr);
+            }
+        }
+    }
+}
+
+void copy_segment_slice_to_page(uint8_t* page_kva, uintptr_t page_vaddr, size_t page_size,
+                                uint64_t seg_vaddr, const Elf64Segment& seg,
+                                bool already_zeroed) noexcept {
+    const uint64_t page_end = static_cast<uint64_t>(page_vaddr) + page_size;
+    const uint64_t file_end = seg_vaddr + seg.filesz;
+    const uint64_t mem_end = seg_vaddr + seg.memsz;
+
+    if (!already_zeroed && mem_end > page_vaddr && seg_vaddr < page_end) {
+        const uint64_t z_start = (seg_vaddr > page_vaddr) ? seg_vaddr : page_vaddr;
+        const uint64_t z_end = (mem_end < page_end) ? mem_end : page_end;
+        const size_t z_off = static_cast<size_t>(z_start - page_vaddr);
+        const size_t z_len = static_cast<size_t>(z_end - z_start);
+        for (size_t i = 0U; i < z_len; ++i) {
+            page_kva[z_off + i] = 0U;
+        }
+    }
+
+    if (seg.filesz > 0U && seg.data != nullptr && file_end > page_vaddr && seg_vaddr < page_end) {
+        const uint64_t c_start = (seg_vaddr > page_vaddr) ? seg_vaddr : page_vaddr;
+        const uint64_t c_end = (file_end < page_end) ? file_end : page_end;
+        const size_t dst_off = static_cast<size_t>(c_start - page_vaddr);
+        const size_t src_off = static_cast<size_t>(c_start - seg_vaddr);
+        const size_t c_len = static_cast<size_t>(c_end - c_start);
+        for (size_t i = 0U; i < c_len; ++i) {
+            page_kva[dst_off + i] = seg.data[src_off + i];
+        }
+    }
+}
 
 constexpr HAL::PageFlags translate_segment_flags(uint32_t p_flags) noexcept {
     HAL::PageFlags flags = HAL::PageFlags::User;
@@ -33,6 +78,86 @@ constexpr HAL::PageFlags translate_segment_flags(uint32_t p_flags) noexcept {
         flags = flags | HAL::PageFlags::Execute;
     }
     return flags;
+}
+
+bool map_elf_segment(MM::AddressSpace& address_space, const Elf64Segment& seg, uintptr_t load_bias,
+                     size_t page_size, SegmentMapRecord* records, size_t& tracked_count,
+                     uintptr_t& max_vaddr, ElfLoaderError& out_error) noexcept {
+    if (seg.memsz == 0U) {
+        return true;
+    }
+
+    const uint64_t page_mask = page_size - 1U;
+    if (seg.vaddr > UINT64_MAX - load_bias || (seg.vaddr + load_bias) > UINT64_MAX - seg.memsz ||
+        (seg.vaddr + load_bias + seg.memsz) > UINT64_MAX - page_mask) {
+        out_error = ElfLoaderError::ArithmeticOverflow;
+        return false;
+    }
+
+    const uint64_t seg_vaddr = seg.vaddr + load_bias;
+    const uint64_t start_page = seg_vaddr & ~page_mask;
+    const uint64_t end_page = (seg_vaddr + seg.memsz + page_mask) & ~page_mask;
+
+    if (end_page > max_vaddr) {
+        max_vaddr = static_cast<uintptr_t>(end_page);
+    }
+
+    if (tracked_count >= MAX_TRACKED_SEGMENTS) {
+        out_error = ElfLoaderError::OutOfMemory;
+        return false;
+    }
+
+    SegmentMapRecord& rec = records[tracked_count++];
+    rec.start_page = static_cast<uintptr_t>(start_page);
+    rec.end_page = static_cast<uintptr_t>(start_page);
+
+    const HAL::PageFlags page_flags = translate_segment_flags(seg.flags);
+    for (uint64_t page_va = start_page; page_va < end_page; page_va += page_size) {
+        const auto page_vaddr = static_cast<uintptr_t>(page_va);
+        uintptr_t existing_paddr = 0U;
+        HAL::PageFlags existing_flags = HAL::PageFlags::None;
+
+        if (address_space.query_user_page(page_vaddr, existing_paddr, existing_flags)) {
+            const uintptr_t kva = MM::phys_to_virt(existing_paddr);
+            copy_segment_slice_to_page(reinterpret_cast<uint8_t*>(kva), page_vaddr, page_size,
+                                       seg_vaddr, seg, false);
+            HAL::get_cpu().flush_dcache_range(kva, page_size);
+            if ((seg.flags & PF_X) != 0U) {
+                HAL::get_cpu().invalidate_icache();
+            }
+            if (!address_space.protect_user_page(page_vaddr, existing_flags | page_flags)) {
+                out_error = ElfLoaderError::PageMappingFailed;
+                return false;
+            }
+        } else {
+            const uintptr_t page_paddr = Kernel::MM::alloc_frame();
+            if (page_paddr == 0U) {
+                out_error = ElfLoaderError::OutOfMemory;
+                return false;
+            }
+
+            const uintptr_t kva = MM::phys_to_virt(page_paddr);
+            auto* const page_kva = reinterpret_cast<uint8_t*>(kva);
+            for (size_t i = 0U; i < page_size; ++i) {
+                page_kva[i] = 0U;
+            }
+            copy_segment_slice_to_page(page_kva, page_vaddr, page_size, seg_vaddr, seg, true);
+            HAL::get_cpu().flush_dcache_range(kva, page_size);
+            if ((seg.flags & PF_X) != 0U) {
+                HAL::get_cpu().invalidate_icache();
+            }
+
+            if (!address_space.map_user_page(page_vaddr, page_paddr, page_flags)) {
+                Kernel::MM::free_frame(page_paddr);
+                out_error = ElfLoaderError::PageMappingFailed;
+                return false;
+            }
+        }
+
+        rec.end_page = page_vaddr + page_size;
+    }
+
+    return true;
 }
 
 bool is_range_free_in_space(const MM::AddressSpace& address_space, uintptr_t start_vaddr,
@@ -123,9 +248,15 @@ bool find_non_overlapping_interp_base(const MM::AddressSpace& address_space, uin
             break;
         }
         const uint64_t cand_start = static_cast<uint64_t>(cand) + min_seg_vaddr;
+        if (span_len > UINT64_MAX - cand_start) {
+            break;
+        }
         const uint64_t cand_end = cand_start + span_len;
         if (cand_end > static_cast<uint64_t>(va_limit)) {
             break;
+        }
+        if (cand_end > RESERVED_KERNEL_RAM_START && cand_start < RESERVED_KERNEL_RAM_END) {
+            continue;
         }
         if (is_range_free_in_space(address_space, static_cast<uintptr_t>(cand_start),
                                    static_cast<uintptr_t>(cand_end), page_size)) {
@@ -182,7 +313,7 @@ Result<LoadedElf, ElfLoaderError> load_elf(const uint8_t* elf_data, size_t elf_s
     const size_t page_size = HAL::get_platform_info().page_size;
     const uintptr_t load_bias = elf.is_position_independent() ? PIE_DEFAULT_LOAD_BIAS : 0U;
 
-    SegmentAllocationRecord tracked_allocations[MAX_TRACKED_SEGMENTS];
+    SegmentMapRecord tracked_segments[MAX_TRACKED_SEGMENTS];
     size_t tracked_count = 0U;
     uintptr_t max_vaddr = 0U;
     uintptr_t phdr_vaddr = 0U;
@@ -190,7 +321,9 @@ Result<LoadedElf, ElfLoaderError> load_elf(const uint8_t* elf_data, size_t elf_s
     const auto& ehdr = elf.header();
     elf.for_each_segment([&](const Elf64Segment& seg) -> bool {
         if (seg.type == PT_PHDR) {
-            phdr_vaddr = static_cast<uintptr_t>(seg.vaddr) + load_bias;
+            if (seg.vaddr <= UINT64_MAX - load_bias) {
+                phdr_vaddr = static_cast<uintptr_t>(seg.vaddr) + load_bias;
+            }
             return false;
         }
         return true;
@@ -199,8 +332,10 @@ Result<LoadedElf, ElfLoaderError> load_elf(const uint8_t* elf_data, size_t elf_s
     if (phdr_vaddr == 0U) {
         elf.for_each_load_segment([&](const Elf64Segment& seg) -> bool {
             if (ehdr.e_phoff >= seg.offset && ehdr.e_phoff < (seg.offset + seg.filesz)) {
-                phdr_vaddr = static_cast<uintptr_t>(seg.vaddr) + load_bias +
-                             static_cast<uintptr_t>(ehdr.e_phoff - seg.offset);
+                if (seg.vaddr <= UINT64_MAX - load_bias) {
+                    phdr_vaddr = static_cast<uintptr_t>(seg.vaddr) + load_bias +
+                                 static_cast<uintptr_t>(ehdr.e_phoff - seg.offset);
+                }
                 return false;
             }
             return true;
@@ -208,10 +343,7 @@ Result<LoadedElf, ElfLoaderError> load_elf(const uint8_t* elf_data, size_t elf_s
     }
 
     auto rollback_and_abort = [&](ElfLoaderError err) -> Result<LoadedElf, ElfLoaderError> {
-        for (size_t i = 0U; i < tracked_count; ++i) {
-            Kernel::MM::free_frames(tracked_allocations[i].paddr_base,
-                                    tracked_allocations[i].num_pages);
-        }
+        rollback_mapped_segments(address_space, tracked_segments, tracked_count, page_size);
         address_space.destroy();
         return err;
     };
@@ -220,87 +352,11 @@ Result<LoadedElf, ElfLoaderError> load_elf(const uint8_t* elf_data, size_t elf_s
     ElfLoaderError failure_reason = ElfLoaderError::Success;
 
     elf.for_each_load_segment([&](const Elf64Segment& seg) -> bool {
-        if (seg.memsz == 0U) {
-            return true;
-        }
-
-        if (seg.vaddr > UINT64_MAX - load_bias ||
-            (seg.vaddr + load_bias) > UINT64_MAX - seg.memsz) {
+        if (!map_elf_segment(address_space, seg, load_bias, page_size, tracked_segments,
+                             tracked_count, max_vaddr, failure_reason)) {
             pipeline_failed = true;
-            failure_reason = ElfLoaderError::ArithmeticOverflow;
             return false;
         }
-
-        const uint64_t seg_vaddr = seg.vaddr + load_bias;
-        const uint64_t page_mask = page_size - 1U;
-        const uint64_t start_page = seg_vaddr & ~page_mask;
-        const uint64_t end_page = (seg_vaddr + seg.memsz + page_mask) & ~page_mask;
-        const size_t num_pages = static_cast<size_t>((end_page - start_page) / page_size);
-
-        if (end_page > max_vaddr) {
-            max_vaddr = static_cast<uintptr_t>(end_page);
-        }
-
-        if (tracked_count >= MAX_TRACKED_SEGMENTS) {
-            pipeline_failed = true;
-            failure_reason = ElfLoaderError::OutOfMemory;
-            return false;
-        }
-
-        const uintptr_t paddr_base = Kernel::MM::alloc_frames(num_pages);
-        if (paddr_base == 0U) {
-            pipeline_failed = true;
-            failure_reason = ElfLoaderError::OutOfMemory;
-            return false;
-        }
-
-        tracked_allocations[tracked_count++] = SegmentAllocationRecord{
-            .paddr_base = paddr_base,
-            .num_pages = num_pages,
-        };
-
-        const uintptr_t higher_half_vaddr = MM::phys_to_virt(paddr_base);
-        auto* const dest_base = reinterpret_cast<uint8_t*>(higher_half_vaddr);
-
-        for (size_t i = 0U; i < num_pages * page_size; ++i) {
-            dest_base[i] = 0U;
-        }
-
-        const uint64_t page_offset = seg_vaddr & page_mask;
-        uint8_t* const payload_dest = dest_base + page_offset;
-
-        if (seg.filesz > 0U && seg.data != nullptr) {
-            for (size_t i = 0U; i < seg.filesz; ++i) {
-                payload_dest[i] = seg.data[i];
-            }
-        }
-
-        if (seg.memsz > seg.filesz) {
-            uint8_t* const bss_dest = payload_dest + seg.filesz;
-            const size_t bss_len = static_cast<size_t>(seg.memsz - seg.filesz);
-            for (size_t i = 0U; i < bss_len; ++i) {
-                bss_dest[i] = 0U;
-            }
-        }
-
-        HAL::get_cpu().flush_dcache_range(higher_half_vaddr, num_pages * page_size);
-
-        if ((seg.flags & PF_X) != 0U) {
-            HAL::get_cpu().invalidate_icache();
-        }
-
-        const HAL::PageFlags page_flags = translate_segment_flags(seg.flags);
-        for (size_t i = 0U; i < num_pages; ++i) {
-            const uintptr_t page_vaddr = start_page + (i * page_size);
-            const uintptr_t page_paddr = paddr_base + (i * page_size);
-
-            if (!address_space.map_user_page(page_vaddr, page_paddr, page_flags)) {
-                pipeline_failed = true;
-                failure_reason = ElfLoaderError::PageMappingFailed;
-                return false;
-            }
-        }
-
         return true;
     });
 
@@ -350,7 +406,8 @@ Result<LoadedInterpreter, ElfLoaderError> load_elf_interpreter(const uint8_t* el
         if (seg.memsz == 0U) {
             return true;
         }
-        if (seg.vaddr > UINT64_MAX - seg.memsz) {
+        if (seg.vaddr > UINT64_MAX - seg.memsz ||
+            (seg.vaddr + seg.memsz) > UINT64_MAX - page_mask) {
             span_overflow = true;
             return false;
         }
@@ -379,100 +436,23 @@ Result<LoadedInterpreter, ElfLoaderError> load_elf_interpreter(const uint8_t* el
         return ElfLoaderError::OutOfMemory;
     }
 
-    SegmentAllocationRecord tracked_allocations[MAX_TRACKED_SEGMENTS];
+    SegmentMapRecord tracked_segments[MAX_TRACKED_SEGMENTS];
     size_t tracked_count = 0U;
+    uintptr_t interp_max_vaddr = 0U;
     bool pipeline_failed = false;
     ElfLoaderError failure_reason = ElfLoaderError::Success;
 
-    auto rollback_interp = [&]() noexcept {
-        for (size_t i = 0U; i < tracked_count; ++i) {
-            Kernel::MM::free_frames(tracked_allocations[i].paddr_base,
-                                    tracked_allocations[i].num_pages);
-        }
-    };
-
     elf.for_each_load_segment([&](const Elf64Segment& seg) -> bool {
-        if (seg.memsz == 0U) {
-            return true;
-        }
-
-        if (seg.vaddr > UINT64_MAX - load_bias ||
-            (seg.vaddr + load_bias) > UINT64_MAX - seg.memsz) {
+        if (!map_elf_segment(address_space, seg, load_bias, page_size, tracked_segments,
+                             tracked_count, interp_max_vaddr, failure_reason)) {
             pipeline_failed = true;
-            failure_reason = ElfLoaderError::ArithmeticOverflow;
             return false;
         }
-
-        const uint64_t seg_vaddr = seg.vaddr + load_bias;
-        const uint64_t start_page = seg_vaddr & ~page_mask;
-        const uint64_t end_page = (seg_vaddr + seg.memsz + page_mask) & ~page_mask;
-        const size_t num_pages = static_cast<size_t>((end_page - start_page) / page_size);
-
-        if (tracked_count >= MAX_TRACKED_SEGMENTS) {
-            pipeline_failed = true;
-            failure_reason = ElfLoaderError::OutOfMemory;
-            return false;
-        }
-
-        const uintptr_t paddr_base = Kernel::MM::alloc_frames(num_pages);
-        if (paddr_base == 0U) {
-            pipeline_failed = true;
-            failure_reason = ElfLoaderError::OutOfMemory;
-            return false;
-        }
-
-        tracked_allocations[tracked_count++] = SegmentAllocationRecord{
-            .paddr_base = paddr_base,
-            .num_pages = num_pages,
-        };
-
-        const uintptr_t higher_half_vaddr = MM::phys_to_virt(paddr_base);
-        auto* const dest_base = reinterpret_cast<uint8_t*>(higher_half_vaddr);
-
-        for (size_t i = 0U; i < num_pages * page_size; ++i) {
-            dest_base[i] = 0U;
-        }
-
-        const uint64_t page_offset = seg_vaddr & page_mask;
-        uint8_t* const payload_dest = dest_base + page_offset;
-
-        if (seg.filesz > 0U && seg.data != nullptr) {
-            for (size_t i = 0U; i < seg.filesz; ++i) {
-                payload_dest[i] = seg.data[i];
-            }
-        }
-
-        if (seg.memsz > seg.filesz) {
-            uint8_t* const bss_dest = payload_dest + seg.filesz;
-            const size_t bss_len = static_cast<size_t>(seg.memsz - seg.filesz);
-            for (size_t i = 0U; i < bss_len; ++i) {
-                bss_dest[i] = 0U;
-            }
-        }
-
-        HAL::get_cpu().flush_dcache_range(higher_half_vaddr, num_pages * page_size);
-
-        if ((seg.flags & PF_X) != 0U) {
-            HAL::get_cpu().invalidate_icache();
-        }
-
-        const HAL::PageFlags page_flags = translate_segment_flags(seg.flags);
-        for (size_t i = 0U; i < num_pages; ++i) {
-            const uintptr_t page_vaddr = start_page + (i * page_size);
-            const uintptr_t page_paddr = paddr_base + (i * page_size);
-
-            if (!address_space.map_user_page(page_vaddr, page_paddr, page_flags)) {
-                pipeline_failed = true;
-                failure_reason = ElfLoaderError::PageMappingFailed;
-                return false;
-            }
-        }
-
         return true;
     });
 
     if (pipeline_failed) {
-        rollback_interp();
+        rollback_mapped_segments(address_space, tracked_segments, tracked_count, page_size);
         return failure_reason;
     }
 
