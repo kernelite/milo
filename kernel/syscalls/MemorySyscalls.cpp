@@ -215,9 +215,23 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
             (arena_top - static_cast<uintptr_t>(length)) >= MMAP_ARENA_FLOOR) {
             const uintptr_t candidate_start = arena_top - static_cast<uintptr_t>(length);
             if (candidate_start > proc->brk_current()) {
-                map_start = candidate_start;
-                map_end = arena_top;
-                used_arena_bump = true;
+                bool bump_free = true;
+                for (uintptr_t page = candidate_start; page < arena_top; page += page_size) {
+                    uintptr_t tmp_pa = 0U;
+                    HAL::PageFlags tmp_fl = HAL::PageFlags::None;
+                    uint64_t tmp_pte = 0ULL;
+                    if (proc->address_space().find_vma(page) != nullptr ||
+                        proc->address_space().query_user_page(page, tmp_pa, tmp_fl) ||
+                        proc->address_space().query_pte_flags(page, tmp_pte)) {
+                        bump_free = false;
+                        break;
+                    }
+                }
+                if (bump_free) {
+                    map_start = candidate_start;
+                    map_end = arena_top;
+                    used_arena_bump = true;
+                }
             }
         }
     }
@@ -365,12 +379,17 @@ int64_t sys_mprotect(uintptr_t addr, uint64_t length, uint64_t prot) noexcept {
     for (uintptr_t page_vaddr = addr; page_vaddr < end_addr; page_vaddr += page_size) {
         uintptr_t mapped_paddr = 0U;
         HAL::PageFlags mapped_flags = HAL::PageFlags::None;
+        HAL::PageFlags dz_flags = HAL::PageFlags::None;
         if (proc->address_space().query_user_page(page_vaddr, mapped_paddr, mapped_flags)) {
             const HAL::PageFlags final_flags =
                 page_flags |
                 (HAL::has_flag(mapped_flags, HAL::PageFlags::Shared) ? HAL::PageFlags::Shared
                                                                      : HAL::PageFlags::None);
             (void)proc->address_space().protect_user_page(page_vaddr, final_flags);
+        } else if (proc->address_space().query_demand_zero_page(page_vaddr, dz_flags)) {
+            const HAL::PageFlags final_dz =
+                (page_flags == HAL::PageFlags::None) ? HAL::PageFlags::User : page_flags;
+            (void)proc->address_space().map_demand_zero(page_vaddr, final_dz);
         }
     }
 

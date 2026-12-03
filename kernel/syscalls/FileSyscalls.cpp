@@ -1039,6 +1039,9 @@ int64_t sys_fcntl(uint64_t raw_fd, uint64_t cmd, uint64_t arg) noexcept {
     }
 
     case F_SETFL:
+        if (desc->file() == nullptr) {
+            return ERR_EBADF;
+        }
         if ((arg & O_NONBLOCK) != 0ULL) {
             desc->file()->set_flags(desc->file()->get_flags() | Kernel::FS::kOpenNonBlock);
         } else {

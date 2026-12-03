@@ -256,6 +256,10 @@ void deliver_pending_signals(HAL::CpuContext& ctx) noexcept {
     }
 
     // Custom EL0 signal handler: build linux_rt_sigframe on user stack
+    if (act.handler >= MM::user_addr_space_limit()) {
+        exit_current_process(128 + static_cast<int64_t>(SIG_KILL));
+    }
+
     auto& cpu = HAL::get_cpu();
     const uintptr_t old_sp = cpu.get_user_stack_pointer(ctx);
     if (old_sp <= sizeof(linux_rt_sigframe) + 64U) {
@@ -294,7 +298,12 @@ void deliver_pending_signals(HAL::CpuContext& ctx) noexcept {
                                       ? static_cast<uintptr_t>(act.restorer)
                                       : tramp_vaddr;
 
-    proc->signals().block(act.mask | (1ULL << (sig - 1U)));
+    const uint64_t block_self =
+        ((act.flags & Kernel::UAPI::SA_NODEFER) != 0ULL) ? 0ULL : (1ULL << (sig - 1U));
+    proc->signals().block(act.mask | block_self);
+    if ((act.flags & Kernel::UAPI::SA_RESETHAND) != 0ULL) {
+        (void)proc->signals().set_action(sig, SigAction{});
+    }
 
     cpu.set_user_stack_pointer(ctx, frame_vaddr);
     cpu.set_user_pc(ctx, static_cast<uintptr_t>(act.handler));
@@ -312,12 +321,16 @@ int64_t restore_signal_frame(HAL::CpuContext& ctx) noexcept {
 
     auto& cpu = HAL::get_cpu();
     const uintptr_t frame_vaddr = cpu.get_user_stack_pointer(ctx);
+    if ((frame_vaddr & 0xFULL) != 0U) {
+        exit_current_process(128 + static_cast<int64_t>(SIG_KILL));
+    }
     linux_rt_sigframe frame{};
     if (MM::copy_from_user(proc->address_space(), &frame, frame_vaddr, sizeof(frame)) < 0) {
         exit_current_process(128 + static_cast<int64_t>(SIG_KILL));
     }
 
-    if (frame.magic != Kernel::UAPI::RT_SIGFRAME_MAGIC) {
+    if (frame.magic != Kernel::UAPI::RT_SIGFRAME_MAGIC ||
+        frame.elr_el1 >= MM::user_addr_space_limit()) {
         exit_current_process(128 + static_cast<int64_t>(SIG_KILL));
     }
 

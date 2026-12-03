@@ -13,6 +13,8 @@
 #undef SIG_SETMASK
 #undef SIG_DFL
 #undef SIG_IGN
+#undef SA_NODEFER
+#undef SA_RESETHAND
 #endif
 
 namespace Kernel::UAPI {
@@ -39,6 +41,8 @@ inline constexpr uint64_t SIGCHLD_NUM = 17ULL;
 inline constexpr uint64_t SIG_DFL = 0ULL;
 inline constexpr uint64_t SIG_IGN = 1ULL;
 inline constexpr uint64_t SA_FLAG_RESTORER = 0x04000000ULL;
+inline constexpr uint64_t SA_NODEFER = 0x40000000ULL;
+inline constexpr uint64_t SA_RESETHAND = 0x80000000ULL;
 
 // rt_sigprocmask() how selectors & signal bitmasks
 inline constexpr uint64_t SIG_BLOCK = 0ULL;
