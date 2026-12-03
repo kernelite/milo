@@ -3,6 +3,17 @@
   "build": {
     "dockerfile": "Dockerfile"
   },
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "remoteEnv": {
+    "GH_TOKEN": "${localEnv:GH_TOKEN}",
+    "GITHUB_TOKEN": "${localEnv:GITHUB_TOKEN}"
+  },
+  "mounts": [
+    "source=milo-gh-config,target=/home/vscode/.config/gh,type=volume"
+  ],
+  "postStartCommand": "sudo chown -R vscode:vscode /home/vscode/.config/gh",
   "runArgs": [
     "--security-opt=seccomp=unconfined",
     "--security-opt=apparmor=unconfined"
@@ -17,7 +28,8 @@
         "ms-vscode.cpptools-extension-pack",
         "Arm.armls",
         "zixuanwang.linkerscript",
-        "ms-python.python","ms-azuretools.vscode-docker",
+        "ms-python.python",
+        "ms-azuretools.vscode-docker",
         "github.vscode-github-actions",
         "redhat.vscode-yaml"
       ],
