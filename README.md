@@ -116,7 +116,12 @@ To allow Antigravity's Linux Terminal Sandbox to create unprivileged user and mo
 * Ensure the host kernel allows unprivileged user namespaces (`sysctl user.max_user_namespaces` > 0, and `sysctl kernel.unprivileged_userns_clone=1` on distributions that expose it).
 * On Ubuntu 24.04+ hosts with `kernel.apparmor_restrict_unprivileged_userns=1`, keep `--security-opt=apparmor=unconfined` enabled in `runArgs` (and rebuild/reopen the devcontainer after changing `devcontainer.json`).
 
----
+### GitHub CLI (`gh`) in the Devcontainer
+
+The devcontainer installs the GitHub CLI (`gh`) via the `github-cli` feature and persists `/home/vscode/.config/gh` across rebuilds using the `milo-gh-config` Docker volume, while forwarding `GH_TOKEN` and `GITHUB_TOKEN` from the host environment if set.
+
+* **Interactive login (persisted across rebuilds):** Run `gh auth login` inside the devcontainer and follow the prompts. Credentials are stored in `milo-gh-config` and survive container rebuilds.
+* **Environment token (fine-grained PAT or agent workflows):** Export `GH_TOKEN` or `GITHUB_TOKEN` on the host before starting or rebuilding the container using a fine-grained personal access token scoped to `kernelite/milo` with only the permissions needed (such as Issues, Pull Requests, and Actions read/write). Never commit tokens or secret files to the repository.
 
 ## 🚀 Building, Testing & Running
 
