@@ -35,14 +35,20 @@ SRCS_C   := user/hello_musl.c user/hello_dyn.c user/fb_test.c user/evdev_smoke.c
             user/unix_echo_server.c user/unix_echo_client.c user/unix_sock_smoke.c \
             user/test_milo.c
 
-# Include architecture and core modules
+# Include architecture, core modules, and modular DDK drivers
+MILO_DDK_DIR := .
 include arch/$(ARCH)/arch.mk
 include kernel/kernel.mk
+include drivers/ddk.mk
+
+DRIVER_SRCS := drivers/dummy/DummyDriver.cpp
+DRIVER_OBJS := $(patsubst %.cpp, $(BUILD_DIR)/%.o, $(DRIVER_SRCS))
+DRIVER_DEPS := $(DRIVER_OBJS:.o=.d)
 
 # Map sources to build output objects
 OBJS := $(patsubst %.cpp, $(BUILD_DIR)/%.o, $(SRCS_CXX)) \
         $(patsubst %.s, $(BUILD_DIR)/%.o, $(SRCS_ASM))
-DEPS := $(OBJS:.o=.d)
+DEPS := $(OBJS:.o=.d) $(DRIVER_DEPS)
 
 # --- Host Unit Testing Toolchain (snitch & gcovr pre-installed in devcontainer) ---
 HOST_CXX       ?= g++
@@ -54,7 +60,7 @@ HOST_CXXFLAGS := -std=c++20 -O1 -g -Wall -Wextra -Werror -Wpedantic \
 				 -Wshadow -Wconversion -Wsign-conversion -Wnull-dereference \
                  -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP
 HOST_LDFLAGS  := -fsanitize=address,undefined -L/usr/local/lib -lsnitch
-HOST_INCLUDES := -Ikernel -Iarch/$(ARCH) -Itests/host
+HOST_INCLUDES := -Iinclude -Ikernel -Iarch/$(ARCH) -Itests/host
 
 HOST_COV_CXXFLAGS := -std=c++20 -O0 -g --coverage -Wall -Wextra -Werror -Wpedantic \
 					 -Wshadow -Wconversion -Wsign-conversion -Wnull-dereference \
@@ -65,6 +71,8 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/mocks/host_hal.cpp \
 	tests/host/af_unix_test.cpp \
     tests/host/distro_abi_test.cpp \
+    tests/host/ddk_dummy_test.cpp \
+    drivers/dummy/DummyDriver.cpp \
     tests/host/socket_syscall_test.cpp \
     tests/host/gicv2_test.cpp \
     tests/host/pl011_uart_test.cpp \
@@ -91,6 +99,7 @@ HOST_ONLY_TEST_SRCS := \
 
 HOST_KERNEL_SRCS := \
     kernel/core/log.cpp \
+    kernel/ddk/KernelPlatformServices.cpp \
     kernel/boot/fdt.cpp \
     kernel/drivers/irq/gicv2.cpp \
     kernel/drivers/uart/pl011.cpp \
@@ -142,16 +151,24 @@ HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
 .PHONY: all clean distclean clean-tests run debug gdb lint format format-check lint-report license-check quality \
-        test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-hooks loc
+        test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-hooks loc export-ddk
 
 all: $(BUILD_DIR)/$(TARGET) $(INITRD)
+
+DDK_EXPORT_DIR := $(BUILD_DIR)/ddk
+export-ddk:
+	@rm -rf $(DDK_EXPORT_DIR)
+	@mkdir -p $(DDK_EXPORT_DIR)/include/ddk
+	@cp -r include/ddk/. $(DDK_EXPORT_DIR)/include/ddk/
+	@cp drivers/ddk.mk $(DDK_EXPORT_DIR)/ddk.mk
+	@echo "[DDK] Exported standalone SDK to $(DDK_EXPORT_DIR)/"
 
 arch/memory_config.hpp: arch/$(ARCH)/memory_config.hpp
 	@mkdir -p arch
 	cp $< $@
 
 # Link as ELF executable first
-$(BUILD_DIR)/kernel.elf: $(OBJS)
+$(BUILD_DIR)/kernel.elf: $(OBJS) $(DRIVER_OBJS)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) -o $@ $^
 
@@ -159,9 +176,14 @@ $(BUILD_DIR)/kernel.elf: $(OBJS)
 $(BUILD_DIR)/$(TARGET): $(BUILD_DIR)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
 
+# Modular DDK drivers compile strictly with -I$(MILO_DDK_DIR)/include (no -Ikernel or -Iarch)
+$(BUILD_DIR)/drivers/%.o: drivers/%.cpp
+	@mkdir -p $(dir $@)
+	$(DDK_CXX) $(DDK_CXXFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/%.o: %.cpp arch/memory_config.hpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -Ikernel -Iarch/$(ARCH) -c $< -o $@
+	$(CXX) $(CXXFLAGS) -Iinclude -Ikernel -Iarch/$(ARCH) -c $< -o $@
 
 $(BUILD_DIR)/%.o: %.s
 	@mkdir -p $(dir $@)
@@ -397,7 +419,7 @@ setup-bash: $(BASH_CPIO)
 -include $(HOST_COV_DEPS)
 
 clean:
-	rm -rf $(BUILD_DIR)/kernel $(BUILD_DIR)/arch \
+	rm -rf $(BUILD_DIR)/kernel $(BUILD_DIR)/arch $(BUILD_DIR)/drivers $(DDK_EXPORT_DIR) \
 	       $(BUILD_DIR)/$(TARGET) $(BUILD_DIR)/kernel.elf \
 	       $(HOST_BUILD_DIR) $(HOST_COV_DIR) $(REPORTS_DIR) \
 	       $(BUSYBOX_ROOTFS_DIR) $(BASH_ROOTFS_DIR) arch/memory_config.hpp
@@ -446,7 +468,7 @@ gdb: $(BUILD_DIR)/kernel.elf
 	$(GDB) $(BUILD_DIR)/kernel.elf -ex "target remote localhost:1234" -ex "layout split"
 
 # Find all project source/header files for formatting/linting targets
-HDRS := $(shell find kernel arch tests -name '*.hpp' -o -name '*.h' 2>/dev/null)
+HDRS := $(shell find include kernel arch tests drivers -name '*.hpp' -o -name '*.h' 2>/dev/null)
 TEST_FORMAT_SRCS := $(shell find tests -name '*.cpp' 2>/dev/null)
 
 # --- Compilation Database Generation (incremental, without clean rebuilds) ---
@@ -455,7 +477,7 @@ compile_commands.json: Makefile kernel/kernel.mk arch/$(ARCH)/arch.mk arch/memor
 	@python3 scripts/generate_compile_commands.py \
 		--cxx "$(CXX)" \
 		--cxxflags "$(CXXFLAGS)" \
-		--kernel-includes "-Ikernel -Iarch/$(ARCH)" \
+		--kernel-includes "-Iinclude -Ikernel -Iarch/$(ARCH)" \
 		--build-dir "$(BUILD_DIR)" \
 		--kernel-srcs $(SRCS_CXX) \
 		--host-cxx "$(HOST_CXX)" \
@@ -472,11 +494,11 @@ lint: compile_commands.json
 
 format:
 	@echo "[FORMAT] Formatting sources with clang-format..."
-	clang-format -i $(SRCS_CXX) $(TEST_FORMAT_SRCS) $(SRCS_C) $(HDRS)
+	clang-format -i $(SRCS_CXX) $(DRIVER_SRCS) $(TEST_FORMAT_SRCS) $(SRCS_C) $(HDRS)
 
 format-check:
 	@echo "[FORMAT-CHECK] Checking source formatting..."
-	clang-format --dry-run --Werror $(SRCS_CXX) $(TEST_FORMAT_SRCS) $(SRCS_C) $(HDRS)
+	clang-format --dry-run --Werror $(SRCS_CXX) $(DRIVER_SRCS) $(TEST_FORMAT_SRCS) $(SRCS_C) $(HDRS)
 
 lint-report: compile_commands.json
 	@python3 scripts/generate_quality_report.py -j $(NPROC)
