@@ -66,7 +66,12 @@ int64_t sys_chdir(uintptr_t user_path) noexcept {
         return ERR_ENOTDIR;
     }
 
-    build_dentry_path(target, proc->mutable_cwd(), Kernel::Process::MAX_PATH_LEN);
+    char normalized[Kernel::Process::MAX_PATH_LEN]{};
+    if (normalize_vfs_path(proc->cwd(), raw_path, normalized, sizeof(normalized))) {
+        cstr_copy(proc->mutable_cwd(), normalized, Kernel::Process::MAX_PATH_LEN);
+    } else {
+        build_dentry_path(target, proc->mutable_cwd(), Kernel::Process::MAX_PATH_LEN);
+    }
     target->release();
     return 0;
 }

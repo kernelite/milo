@@ -349,3 +349,203 @@ TEST_CASE("Socket syscalls support stream/dgram transfer, sendmsg/recvmsg, socko
     const size_t final_slabs = Kernel::MM::heap_get_stats().slab_pages;
     CHECK((final_free + final_slabs) == (baseline_free + baseline_slabs));
 }
+
+TEST_CASE("Socket syscalls cover accept, dgram addr, sockopt, shutdown, and iovec error paths",
+          "[syscalls][af_unix][errors]") {
+    init_socket_syscall_env();
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+    const size_t baseline_slabs = Kernel::MM::heap_get_stats().slab_pages;
+
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+
+    auto* const prev_proc = Kernel::Process::Process::current();
+    Kernel::Process::Process::set_current(proc);
+
+    constexpr uintptr_t USER_PAGE = 0x28000000ULL;
+    const uintptr_t user_paddr = Kernel::MM::alloc_frame();
+    REQUIRE(user_paddr != 0U);
+    REQUIRE(proc->address_space().map_user_page(USER_PAGE, user_paddr,
+                                                HAL::PageFlags::User | HAL::PageFlags::Read |
+                                                    HAL::PageFlags::Write));
+
+    // socketpair error paths
+    CHECK(sys_socketpair(AF_UNIX, SOCK_STREAM, 0, USER_PAGE + 0x4000U) == ERR_EFAULT);
+    CHECK(sys_socketpair(999, SOCK_STREAM, 0, USER_PAGE) == ERR_EAFNOSUPPORT);
+
+    // Non-blocking stream + accept / accept4 / getsockname / getpeername / shutdown
+    const auto nb_stream =
+        static_cast<int32_t>(static_cast<uint32_t>(SOCK_STREAM) | kSockNonblockFlag);
+    const int64_t srv = sys_socket(AF_UNIX, nb_stream, 0);
+    const int64_t cli = sys_socket(AF_UNIX, nb_stream, 0);
+    REQUIRE(srv >= 0);
+    REQUIRE(cli >= 0);
+
+    const linux_sockaddr_un sun = make_sun("/tmp/sc_err.sock");
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE, &sun, sizeof(sun)) == 0);
+    REQUIRE(sys_bind(static_cast<uint64_t>(srv), USER_PAGE, sizeof(sun)) == 0);
+    REQUIRE(sys_listen(static_cast<uint64_t>(srv), 2) == 0);
+
+    // accept4 with invalid flags and EAGAIN on non-blocking
+    CHECK(sys_accept4(static_cast<uint64_t>(srv), 0U, 0U, 0x1234) == ERR_EINVAL);
+    const int64_t nb_srv = sys_socket(
+        AF_UNIX, static_cast<int32_t>(static_cast<uint32_t>(SOCK_STREAM) | kSockNonblockFlag), 0);
+    REQUIRE(nb_srv >= 0);
+    const linux_sockaddr_un nb_sun = make_sun("/tmp/sc_nb_err.sock");
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x80U, &nb_sun,
+                                     sizeof(nb_sun)) == 0);
+    REQUIRE(sys_bind(static_cast<uint64_t>(nb_srv), USER_PAGE + 0x80U, sizeof(nb_sun)) == 0);
+    REQUIRE(sys_listen(static_cast<uint64_t>(nb_srv), 2) == 0);
+    CHECK(sys_accept4(static_cast<uint64_t>(nb_srv), 0U, 0U, 0) == ERR_EAGAIN);
+
+    // Connect + accept(3-arg) with null addr
+    REQUIRE(sys_connect(static_cast<uint64_t>(cli), USER_PAGE, sizeof(sun)) == 0);
+    const int64_t acc = sys_accept(static_cast<uint64_t>(srv), 0U, 0U);
+    REQUIRE(acc >= 0);
+
+    // getsockname & getpeername (valid + bad pointers)
+    const linux_socklen_t cap = sizeof(linux_sockaddr_un);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x180U, &cap,
+                                     sizeof(cap)) == 0);
+    CHECK(sys_getsockname(static_cast<uint64_t>(srv), USER_PAGE + 0x100U, USER_PAGE + 0x180U) == 0);
+    CHECK(sys_getpeername(static_cast<uint64_t>(cli), USER_PAGE + 0x100U, USER_PAGE + 0x180U) == 0);
+    CHECK(sys_getsockname(static_cast<uint64_t>(srv), USER_PAGE + 0x4000U, USER_PAGE + 0x180U) ==
+          ERR_EFAULT);
+    CHECK(sys_getpeername(static_cast<uint64_t>(srv), USER_PAGE + 0x100U, USER_PAGE + 0x180U) ==
+          ERR_ENOTCONN);
+
+    // getsockopt kSoRcvBuf & error paths
+    int32_t opt_out = 0;
+    linux_socklen_t opt_len = sizeof(opt_out);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x240U, &opt_len,
+                                     sizeof(opt_len)) == 0);
+    CHECK(sys_getsockopt(static_cast<uint64_t>(cli), kSolSocket, kSoRcvBuf, USER_PAGE + 0x200U,
+                         USER_PAGE + 0x240U) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), &opt_out, USER_PAGE + 0x200U,
+                                       sizeof(opt_out)) == 0);
+    CHECK(opt_out > 0);
+
+    CHECK(sys_getsockopt(static_cast<uint64_t>(cli), 999, kSoType, USER_PAGE + 0x200U,
+                         USER_PAGE + 0x240U) == ERR_ENOPROTOOPT);
+    CHECK(sys_getsockopt(static_cast<uint64_t>(cli), kSolSocket, 999, USER_PAGE + 0x200U,
+                         USER_PAGE + 0x240U) == ERR_ENOPROTOOPT);
+    CHECK(sys_setsockopt(static_cast<uint64_t>(cli), 999, kSoRcvBuf, USER_PAGE + 0x200U,
+                         sizeof(int32_t)) == ERR_ENOPROTOOPT);
+    CHECK(sys_setsockopt(static_cast<uint64_t>(cli), kSolSocket, 999, USER_PAGE + 0x200U,
+                         sizeof(int32_t)) == ERR_ENOPROTOOPT);
+    CHECK(sys_setsockopt(static_cast<uint64_t>(cli), kSolSocket, kSoRcvBuf, USER_PAGE + 0x200U,
+                         1U) == ERR_EINVAL);
+
+    // shutdown edge cases
+    CHECK(sys_shutdown(999U, SHUT_RD) == ERR_EBADF);
+    CHECK(sys_shutdown(0U, SHUT_RD) == ERR_ENOTSOCK);
+    CHECK(sys_shutdown(static_cast<uint64_t>(cli), 99) == ERR_EINVAL);
+    CHECK(sys_shutdown(static_cast<uint64_t>(cli), SHUT_WR) == 0);
+    CHECK(sys_recvfrom(static_cast<uint64_t>(acc), USER_PAGE + 0x300U, 16ULL, MSG_DONTWAIT, 0U,
+                       0U) == 0); // EOF after peer SHUT_WR
+
+    // Unconnected SOCK_DGRAM sendto/recvfrom with dest_addr/src_addr & MSG_DONTWAIT
+    const auto nb_dgram =
+        static_cast<int32_t>(static_cast<uint32_t>(SOCK_DGRAM) | kSockNonblockFlag);
+    const int64_t dg_srv = sys_socket(AF_UNIX, nb_dgram, 0);
+    const int64_t dg_cli = sys_socket(AF_UNIX, nb_dgram, 0);
+    REQUIRE(dg_srv >= 0);
+    REQUIRE(dg_cli >= 0);
+    const linux_sockaddr_un dg_sun = make_sun("/tmp/sc_dg_err.sock");
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x300U, &dg_sun,
+                                     sizeof(dg_sun)) == 0);
+    REQUIRE(sys_bind(static_cast<uint64_t>(dg_srv), USER_PAGE + 0x300U, sizeof(dg_sun)) == 0);
+
+    // Empty recvfrom with MSG_DONTWAIT -> EAGAIN
+    CHECK(sys_recvfrom(static_cast<uint64_t>(dg_srv), USER_PAGE + 0x380U, 16ULL, MSG_DONTWAIT, 0U,
+                       0U) == ERR_EAGAIN);
+
+    // sendto with dest_addr + recvfrom with src_addr
+    static constexpr char kDgPayload[] = "dg";
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x360U, kDgPayload, 2U) ==
+            0);
+    CHECK(sys_sendto(static_cast<uint64_t>(dg_cli), USER_PAGE + 0x360U, 2ULL, 0, USER_PAGE + 0x300U,
+                     sizeof(dg_sun)) == 2);
+    CHECK(sys_recvfrom(static_cast<uint64_t>(dg_srv), USER_PAGE + 0x380U, 16ULL, MSG_DONTWAIT,
+                       USER_PAGE + 0x100U, USER_PAGE + 0x180U) == 2);
+
+    // sendto / recvfrom error paths: bad buf, len == 0
+    CHECK(sys_sendto(static_cast<uint64_t>(dg_cli), USER_PAGE + 0x4000U, 4ULL, 0, 0U, 0ULL) ==
+          ERR_EFAULT);
+    CHECK(sys_recvfrom(static_cast<uint64_t>(dg_srv), USER_PAGE + 0x4000U, 4ULL, MSG_DONTWAIT, 0U,
+                       0U) == ERR_EFAULT);
+    CHECK(sys_sendto(static_cast<uint64_t>(dg_cli), USER_PAGE + 0x360U, 0ULL, 0, USER_PAGE + 0x300U,
+                     sizeof(dg_sun)) == 0);
+    CHECK(sys_recvfrom(static_cast<uint64_t>(dg_srv), USER_PAGE + 0x380U, 16ULL, MSG_DONTWAIT, 0U,
+                       0U) == 0);
+
+    // sendmsg / recvmsg error paths: bad msg ptr, iovlen == 0, multi-iovec with msg_name
+    CHECK(sys_sendmsg(static_cast<uint64_t>(dg_cli), USER_PAGE + 0x4000U, 0) == ERR_EFAULT);
+    CHECK(sys_recvmsg(static_cast<uint64_t>(dg_srv), USER_PAGE + 0x4000U, MSG_DONTWAIT) ==
+          ERR_EFAULT);
+
+    const linux_iovec multi_iov[2]{
+        {.iov_base = USER_PAGE + 0x360U, .iov_len = 1U},
+        {.iov_base = USER_PAGE + 0x361U, .iov_len = 1U},
+    };
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x500U, multi_iov,
+                                     sizeof(multi_iov)) == 0);
+    const linux_msghdr dg_tx_msg{
+        .msg_name = reinterpret_cast<void*>(USER_PAGE + 0x300U),
+        .msg_namelen = sizeof(dg_sun),
+        ._pad0 = 0U,
+        .msg_iov = reinterpret_cast<void*>(USER_PAGE + 0x500U),
+        .msg_iovlen = 2U,
+        .msg_control = nullptr,
+        .msg_controllen = 0U,
+        .msg_flags = 0,
+        ._pad1 = 0U,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x540U, &dg_tx_msg,
+                                     sizeof(dg_tx_msg)) == 0);
+    CHECK(sys_sendmsg(static_cast<uint64_t>(dg_cli), USER_PAGE + 0x540U, 0) == 2);
+
+    const linux_msghdr dg_rx_msg{
+        .msg_name = reinterpret_cast<void*>(USER_PAGE + 0x100U),
+        .msg_namelen = sizeof(linux_sockaddr_un),
+        ._pad0 = 0U,
+        .msg_iov = reinterpret_cast<void*>(USER_PAGE + 0x500U),
+        .msg_iovlen = 2U,
+        .msg_control = nullptr,
+        .msg_controllen = 0U,
+        .msg_flags = 0,
+        ._pad1 = 0U,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 0x580U, &dg_rx_msg,
+                                     sizeof(dg_rx_msg)) == 0);
+    CHECK(sys_recvmsg(static_cast<uint64_t>(dg_srv), USER_PAGE + 0x580U, MSG_DONTWAIT) == 1);
+    CHECK(sys_recvmsg(static_cast<uint64_t>(dg_srv), USER_PAGE + 0x580U, MSG_DONTWAIT) == 1);
+    CHECK(sys_recvmsg(static_cast<uint64_t>(dg_srv), USER_PAGE + 0x580U, MSG_DONTWAIT) ==
+          ERR_EAGAIN);
+
+    (void)sys_close(static_cast<uint64_t>(dg_cli));
+    (void)sys_close(static_cast<uint64_t>(dg_srv));
+    (void)sys_close(static_cast<uint64_t>(acc));
+    (void)sys_close(static_cast<uint64_t>(cli));
+    (void)sys_close(static_cast<uint64_t>(srv));
+    (void)sys_close(static_cast<uint64_t>(nb_srv));
+    (void)vfs_unlink("/tmp/sc_err.sock");
+    (void)vfs_unlink("/tmp/sc_nb_err.sock");
+    (void)vfs_unlink("/tmp/sc_dg_err.sock");
+
+    (void)proc->address_space().unmap_user_page(USER_PAGE);
+    if (Kernel::MM::page_ref_count(user_paddr) > 1U) {
+        Kernel::MM::page_put(user_paddr);
+    }
+    Kernel::MM::free_frame(user_paddr);
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    vfs_reset();
+
+    const size_t final_free = Kernel::MM::pfa_free_pages_count();
+    const size_t final_slabs = Kernel::MM::heap_get_stats().slab_pages;
+    CHECK((final_free + final_slabs) == (baseline_free + baseline_slabs));
+}

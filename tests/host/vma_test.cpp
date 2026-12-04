@@ -783,3 +783,121 @@ TEST_CASE("File-backed VMA page cache faulting, MAP_PRIVATE CoW isolation, and s
     Kernel::FS::page_cache_reset();
     Kernel::FS::vfs_reset();
 }
+
+TEST_CASE("MemorySyscalls brk, mmap, munmap, mprotect edge cases and null-current guards",
+          "[vma][syscalls][mm]") {
+    init_vma_test_env();
+
+    // Null current process guards
+    auto* const prev_proc = Kernel::Process::Process::current();
+    Kernel::Process::Process::set_current(nullptr);
+    CHECK(Kernel::Syscalls::sys_brk(0x400000U) == 0);
+    CHECK(
+        Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::Syscalls::PROT_READ,
+                                   Kernel::Syscalls::MAP_PRIVATE | Kernel::Syscalls::MAP_ANONYMOUS,
+                                   static_cast<uint64_t>(-1), 0U) == Kernel::Syscalls::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_munmap(0x40000000U, 4096U) == Kernel::Syscalls::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mprotect(0x40000000U, 4096U, Kernel::Syscalls::PROT_READ) ==
+          Kernel::Syscalls::ERR_EINVAL);
+
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    Kernel::Process::Process::set_current(proc);
+
+    // sys_brk growth, ceiling, and shrink
+    proc->set_brk_start(0x400000U);
+    proc->set_brk_current(0x400000U);
+    proc->set_mmap_next_vaddr(0x40000000U);
+    CHECK(Kernel::Syscalls::sys_brk(0U) == 0x400000);
+    CHECK(Kernel::Syscalls::sys_brk(0x300000U) == 0x400000);
+    CHECK(Kernel::Syscalls::sys_brk(0x50000000U) == 0x400000); // > brk_ceiling
+    CHECK(Kernel::Syscalls::sys_brk(0x403000U) == 0x403000);
+    CHECK(Kernel::Syscalls::sys_brk(0x401000U) == 0x401000); // shrink unmaps pages
+
+    // sys_mmap validation & error paths
+    CHECK(
+        Kernel::Syscalls::sys_mmap(0U, 0U, Kernel::Syscalls::PROT_READ,
+                                   Kernel::Syscalls::MAP_PRIVATE | Kernel::Syscalls::MAP_ANONYMOUS,
+                                   static_cast<uint64_t>(-1), 0U) == Kernel::Syscalls::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mmap(
+              0U, 4096U, 0x99U, Kernel::Syscalls::MAP_PRIVATE | Kernel::Syscalls::MAP_ANONYMOUS,
+              static_cast<uint64_t>(-1), 0U) == Kernel::Syscalls::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::Syscalls::PROT_READ,
+                                     Kernel::Syscalls::MAP_SHARED | Kernel::Syscalls::MAP_PRIVATE |
+                                         Kernel::Syscalls::MAP_ANONYMOUS,
+                                     static_cast<uint64_t>(-1),
+                                     0U) == Kernel::Syscalls::ERR_EINVAL);
+    // Non-anon with negative fd / huge fd / bad fd
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::Syscalls::PROT_READ,
+                                     Kernel::Syscalls::MAP_PRIVATE, static_cast<uint64_t>(-1),
+                                     0U) == Kernel::Syscalls::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::Syscalls::PROT_READ,
+                                     Kernel::Syscalls::MAP_PRIVATE, 0x100000000ULL,
+                                     0U) == Kernel::Syscalls::ERR_EBADF);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::Syscalls::PROT_READ,
+                                     Kernel::Syscalls::MAP_PRIVATE, 99U,
+                                     0U) == Kernel::Syscalls::ERR_EBADF);
+
+    // Read-only fd 0 with PROT_WRITE | MAP_SHARED -> EACCES
+    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::Syscalls::PROT_WRITE,
+                                     Kernel::Syscalls::MAP_SHARED, 0U,
+                                     0U) == Kernel::Syscalls::ERR_EACCES);
+
+    // MAP_FIXED out of valid arena -> ENOMEM
+    CHECK(
+        Kernel::Syscalls::sys_mmap(0x10000U, 4096U, Kernel::Syscalls::PROT_READ,
+                                   Kernel::Syscalls::MAP_PRIVATE | Kernel::Syscalls::MAP_ANONYMOUS |
+                                       Kernel::Syscalls::MAP_FIXED,
+                                   static_cast<uint64_t>(-1), 0U) == Kernel::Syscalls::ERR_ENOMEM);
+
+    // High arena fallback when lower arena is exhausted (mmap_next_vaddr == MMAP_ARENA_FLOOR)
+    proc->set_mmap_next_vaddr(Kernel::Syscalls::MMAP_ARENA_FLOOR);
+    const int64_t high_map = Kernel::Syscalls::sys_mmap(
+        0U, 8192U, Kernel::Syscalls::PROT_READ | Kernel::Syscalls::PROT_WRITE,
+        Kernel::Syscalls::MAP_PRIVATE | Kernel::Syscalls::MAP_ANONYMOUS, static_cast<uint64_t>(-1),
+        0U);
+    REQUIRE(high_map >= 0x80000000LL);
+    // Demand-zero page + mprotect(PROT_NONE) + mprotect(PROT_EXEC)
+    REQUIRE(proc->address_space().map_demand_zero(static_cast<uintptr_t>(high_map),
+                                                  HAL::PageFlags::User | HAL::PageFlags::Read |
+                                                      HAL::PageFlags::Write));
+    CHECK(Kernel::Syscalls::sys_mprotect(static_cast<uintptr_t>(high_map), 4096U,
+                                         Kernel::Syscalls::PROT_NONE) == 0);
+    CHECK(Kernel::Syscalls::sys_mprotect(static_cast<uintptr_t>(high_map), 4096U,
+                                         Kernel::Syscalls::PROT_READ |
+                                             Kernel::Syscalls::PROT_EXEC) == 0);
+    CHECK(Kernel::Syscalls::sys_munmap(static_cast<uintptr_t>(high_map), 8192U) == 0);
+
+    // sys_munmap & sys_mprotect error branches
+    CHECK(Kernel::Syscalls::sys_munmap(0x1000U, 4096U) == Kernel::Syscalls::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_munmap(0x40000001U, 4096U) == Kernel::Syscalls::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mprotect(0x40000001U, 4096U, Kernel::Syscalls::PROT_READ) ==
+          Kernel::Syscalls::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mprotect(0x40000000U, 4096U, 0x99U) ==
+          Kernel::Syscalls::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_mprotect(0x40000000U, 0U, Kernel::Syscalls::PROT_READ) == 0);
+    CHECK(Kernel::Syscalls::sys_mprotect(0x40000000U, UINT64_MAX, Kernel::Syscalls::PROT_READ) ==
+          Kernel::Syscalls::ERR_ENOMEM);
+    CHECK(Kernel::Syscalls::sys_mprotect(Kernel::MM::user_addr_space_limit(), 4096U,
+                                         Kernel::Syscalls::PROT_READ) ==
+          Kernel::Syscalls::ERR_ENOMEM);
+
+    // AddressSpace clone_from with MAP_SHARED VMA
+    const int64_t shared_map = Kernel::Syscalls::sys_mmap(
+        0x30000000U, 4096U, Kernel::Syscalls::PROT_READ | Kernel::Syscalls::PROT_WRITE,
+        Kernel::Syscalls::MAP_SHARED | Kernel::Syscalls::MAP_ANONYMOUS |
+            Kernel::Syscalls::MAP_FIXED,
+        static_cast<uint64_t>(-1), 0U);
+    REQUIRE(shared_map == 0x30000000LL);
+    auto child_as = proc->address_space().clone();
+    REQUIRE(child_as.is_ok());
+    child_as.value().destroy();
+
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    Kernel::FS::page_cache_reset();
+    Kernel::FS::vfs_reset();
+}
