@@ -226,7 +226,7 @@ void deliver_pending_signals(HAL::CpuContext& ctx) noexcept {
         exit_current_process(128 + static_cast<int64_t>(sig));
     }
 
-    const SigAction& act = proc->signals().action(sig);
+    const SigAction act = proc->signals().action(sig);
     if (act.handler == KERNEL_SIG_IGN) {
         proc->signals().restore_saved_mask_if_any();
         return;

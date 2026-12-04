@@ -175,55 +175,45 @@ class HostCpuControl final : public HAL::CpuControl {
     }
 
     void set_user_stack_pointer(HAL::CpuContext& ctx, uintptr_t user_sp) const noexcept override {
-        (void)ctx;
-        (void)user_sp;
+        ctx.opaque[31] = static_cast<uint64_t>(user_sp);
     }
 
     void set_user_tls_pointer(HAL::CpuContext& ctx, uintptr_t tls) const noexcept override {
-        (void)ctx;
-        (void)tls;
+        ctx.opaque[34] = static_cast<uint64_t>(tls);
     }
 
     uintptr_t get_user_tls_pointer(const HAL::CpuContext& ctx) const noexcept override {
-        (void)ctx;
-        return 0U;
+        return static_cast<uintptr_t>(ctx.opaque[34]);
     }
 
     uint64_t get_reg(const HAL::CpuContext& ctx, size_t index) const noexcept override {
-        (void)ctx;
-        (void)index;
-        return 0ULL;
+        return (index < 31U) ? ctx.opaque[index] : 0ULL;
     }
 
     void set_reg(HAL::CpuContext& ctx, size_t index, uint64_t value) const noexcept override {
-        (void)ctx;
-        (void)index;
-        (void)value;
+        if (index < 31U) {
+            ctx.opaque[index] = value;
+        }
     }
 
     uintptr_t get_user_stack_pointer(const HAL::CpuContext& ctx) const noexcept override {
-        (void)ctx;
-        return 0U;
+        return static_cast<uintptr_t>(ctx.opaque[31]);
     }
 
     uintptr_t get_user_pc(const HAL::CpuContext& ctx) const noexcept override {
-        (void)ctx;
-        return 0U;
+        return static_cast<uintptr_t>(ctx.opaque[32]);
     }
 
     void set_user_pc(HAL::CpuContext& ctx, uintptr_t program_counter) const noexcept override {
-        (void)ctx;
-        (void)program_counter;
+        ctx.opaque[32] = static_cast<uint64_t>(program_counter);
     }
 
     uint64_t get_user_pstate(const HAL::CpuContext& ctx) const noexcept override {
-        (void)ctx;
-        return 0ULL;
+        return ctx.opaque[33];
     }
 
     void set_user_pstate(HAL::CpuContext& ctx, uint64_t pstate) const noexcept override {
-        (void)ctx;
-        (void)pstate;
+        ctx.opaque[33] = pstate;
     }
 
     uint64_t sanitize_user_pstate(uint64_t pstate) const noexcept override { return pstate; }
