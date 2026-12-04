@@ -26,6 +26,7 @@ KERNEL_CORE_SRCS := \
     kernel/fs/rootfs/rootfs.cpp \
     kernel/fs/tmpfs/tmpfs.cpp \
     kernel/input/InputQueue.cpp \
+    kernel/ipc/EventLoop.cpp \
     kernel/ipc/Pipe.cpp \
     kernel/loader/elf64.cpp \
     kernel/loader/elf_loader.cpp \
@@ -40,6 +41,8 @@ KERNEL_CORE_SRCS := \
     kernel/process/scheduler.cpp \
     kernel/process/stack_builder.cpp \
     kernel/process/wait_queue.cpp \
+    kernel/sync/Futex.cpp \
+    kernel/syscalls/EventSyscalls.cpp \
     kernel/syscalls/FileSyscalls.cpp \
     kernel/syscalls/MemorySyscalls.cpp \
     kernel/syscalls/SocketSyscalls.cpp \

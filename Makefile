@@ -36,7 +36,7 @@ SRCS_CXX :=
 SRCS_ASM :=
 SRCS_C   := user/hello_musl.c user/hello_dyn.c user/fb_test.c user/evdev_smoke.c \
             user/unix_echo_server.c user/unix_echo_client.c user/unix_sock_smoke.c \
-            user/test_milo.c
+            user/test_milo.c user/wl_compositor.c user/wl_client.c
 
 # Include architecture, core modules, and modular DDK drivers
 MILO_DDK_DIR := .
@@ -169,6 +169,8 @@ UNIX_SRV_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/unix_echo_server)
 UNIX_CLI_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/unix_echo_client)
 UNIX_SMOKE_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/unix_sock_smoke)
 TEST_MILO_USER_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/test_milo)
+WL_COMPOSITOR_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/wl_compositor)
+WL_CLIENT_BIN      := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/wl_client)
 MUSL_LDSO_LIB := $(wildcard $(MUSL_SYSROOT)/lib/libc.so)
 LINUX_VER := 6.6.63
 
@@ -221,6 +223,14 @@ $(BUILD_DIR)/user/test_milo: user/test_milo.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -O2 -Wall -Wextra $< -o $@
 
+$(BUILD_DIR)/user/wl_compositor: user/wl_compositor.c user/wl_proto.h
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -O2 -Wall -Wextra -Werror $< -o $@
+
+$(BUILD_DIR)/user/wl_client: user/wl_client.c user/wl_proto.h
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -O2 -Wall -Wextra -Werror -pthread $< -o $@
+
 # --- BusyBox Initrd (initrds/busybox.cpio) ---
 BUSYBOX_VER := 1.36.1
 BUSYBOX_BIN := $(BUILD_DIR)/busybox-$(BUSYBOX_VER)/busybox
@@ -236,7 +246,7 @@ $(BUSYBOX_BIN):
 		sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config && \
 		$(MAKE) -j$$(nproc) CROSS_COMPILE=aarch64-linux-musl- CC="$(MUSL_CC)"
 
-$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(wildcard $(BUSYBOX_BIN))
+$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(wildcard $(BUSYBOX_BIN))
 	@rm -rf $(BUSYBOX_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(BUSYBOX_ROOTFS_DIR)/bin $(BUSYBOX_ROOTFS_DIR)/lib $(BUSYBOX_ROOTFS_DIR)/dev $(BUSYBOX_ROOTFS_DIR)/proc $(BUSYBOX_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BUSYBOX_ROOTFS_DIR)/init.txt
@@ -264,6 +274,12 @@ $(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_U
 	fi
 	@if [ -f "$(BUILD_DIR)/user/test_milo" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/test_milo $(BUSYBOX_ROOTFS_DIR)/bin/test_milo; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/wl_compositor" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/wl_compositor $(BUSYBOX_ROOTFS_DIR)/bin/wl_compositor; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/wl_client" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/wl_client $(BUSYBOX_ROOTFS_DIR)/bin/wl_client; \
 	fi
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
 		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BUSYBOX_ROOTFS_DIR)/lib/libc.so && \
@@ -307,7 +323,7 @@ $(BASH_BIN):
 		$(MAKE) -j$$(nproc) && \
 		aarch64-linux-musl-strip bash
 
-$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(BASH_BIN)
+$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(BASH_BIN)
 	@rm -rf $(BASH_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(BASH_ROOTFS_DIR)/bin $(BASH_ROOTFS_DIR)/lib $(BASH_ROOTFS_DIR)/dev $(BASH_ROOTFS_DIR)/proc $(BASH_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BASH_ROOTFS_DIR)/init.txt
@@ -336,6 +352,12 @@ $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER
 	@if [ -f "$(BUILD_DIR)/user/test_milo" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/test_milo $(BASH_ROOTFS_DIR)/bin/test_milo; \
 	fi
+	@if [ -f "$(BUILD_DIR)/user/wl_compositor" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/wl_compositor $(BASH_ROOTFS_DIR)/bin/wl_compositor; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/wl_client" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/wl_client $(BASH_ROOTFS_DIR)/bin/wl_client; \
+	fi
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
 		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BASH_ROOTFS_DIR)/lib/libc.so && \
 		ln -sf libc.so $(BASH_ROOTFS_DIR)/lib/ld-musl-aarch64.so.1 && \
@@ -347,12 +369,12 @@ $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER
 setup-bash: $(BASH_CPIO)
 
 # --- Precompiled Debian arm64 GNU Bash Initrd (initrds/debian-bash.cpio) ---
-$(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) scripts/setup_debian_bash.sh
+$(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/setup_debian_bash.sh
 	@rm -rf $(DEBIAN_BASH_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(DEBIAN_BASH_ROOTFS_DIR)/bin $(DEBIAN_BASH_ROOTFS_DIR)/lib $(DEBIAN_BASH_ROOTFS_DIR)/dev $(DEBIAN_BASH_ROOTFS_DIR)/proc $(DEBIAN_BASH_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(DEBIAN_BASH_ROOTFS_DIR)/init.txt
 	@install -m 0755 $(BUILD_DIR)/user/hello $(DEBIAN_BASH_ROOTFS_DIR)/bin/hello
-	@for bin in hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo; do \
+	@for bin in hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo wl_compositor wl_client; do \
 		if [ -f "$(BUILD_DIR)/user/$$bin" ]; then \
 			install -m 0755 "$(BUILD_DIR)/user/$$bin" "$(DEBIAN_BASH_ROOTFS_DIR)/bin/$$bin"; \
 		fi; \
@@ -421,7 +443,7 @@ gdb: $(BUILD_DIR)/kernel.elf
 	$(GDB) $(BUILD_DIR)/kernel.elf -ex "target remote localhost:1234" -ex "layout split"
 
 # Find all project source/header files for formatting/linting targets
-HDRS := $(shell find include kernel arch tests drivers -name '*.hpp' -o -name '*.h' 2>/dev/null)
+HDRS := $(shell find include kernel arch tests drivers user -name '*.hpp' -o -name '*.h' 2>/dev/null)
 TEST_FORMAT_SRCS := $(HOST_TEST_CASE_SRCS)
 
 # --- Compilation Database Generation (incremental, without clean rebuilds) ---

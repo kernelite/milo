@@ -45,11 +45,17 @@
 #undef DT_LNK
 #undef DT_SOCK
 #undef UIO_MAXIOV
+#undef MFD_CLOEXEC
+#undef MFD_ALLOW_SEALING
 #endif
 
 namespace Kernel::UAPI {
 
 inline constexpr size_t UIO_MAXIOV = 1024U;
+
+// memfd_create() flags
+inline constexpr uint32_t MFD_CLOEXEC = 0x0001U;
+inline constexpr uint32_t MFD_ALLOW_SEALING = 0x0002U;
 
 // *at() directory descriptor & lookup flags
 inline constexpr int32_t AT_FDCWD = -100;

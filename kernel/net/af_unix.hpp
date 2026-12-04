@@ -20,6 +20,14 @@ inline constexpr size_t kUnixMaxBacklog = 16U;
 inline constexpr size_t kUnixMaxDgrams = 64U;
 inline constexpr size_t kUnixMaxDgramPayload = 2048U;
 inline constexpr size_t kUnixMaxBoundSockets = 64U;
+inline constexpr size_t kUnixMaxRightsPerMsg = 16U;
+inline constexpr size_t kUnixMaxRightsBatches = 16U;
+
+struct UnixRightsBatch {
+    Kernel::FS::File* files[kUnixMaxRightsPerMsg]{};
+    size_t count{0U};
+    uint64_t byte_pos{0ULL};
+};
 
 enum class UnixSocketState : uint8_t {
     Unbound = 0U,
@@ -33,6 +41,7 @@ struct UnixDgramMessage {
     linux_sockaddr_un sender_addr{};
     size_t len{0U};
     uint8_t data[kUnixMaxDgramPayload]{};
+    UnixRightsBatch rights{};
 };
 
 class UnixSocket final {
@@ -69,15 +78,22 @@ class UnixSocket final {
     void close_endpoint() noexcept;
 
     [[nodiscard]] int64_t stream_read(void* dst, size_t count, bool nonblock) noexcept;
+    [[nodiscard]] int64_t stream_read_with_rights(void* dst, size_t count, bool nonblock,
+                                                  UnixRightsBatch* out_rights) noexcept;
     [[nodiscard]] int64_t stream_write(const void* src, size_t count, bool nonblock,
                                        bool nosignal) noexcept;
+    [[nodiscard]] int64_t stream_write_with_rights(const void* src, size_t count, bool nonblock,
+                                                   bool nosignal,
+                                                   UnixRightsBatch* in_rights) noexcept;
 
     [[nodiscard]] int64_t dgram_sendto(const void* src, size_t len,
                                        const linux_sockaddr_un* dest_addr, bool has_dest,
                                        bool nonblock, bool nosignal,
-                                       Kernel::FS::Dentry* cwd = nullptr) noexcept;
+                                       Kernel::FS::Dentry* cwd = nullptr,
+                                       UnixRightsBatch* in_rights = nullptr) noexcept;
     [[nodiscard]] int64_t dgram_recvfrom(void* dst, size_t max_len, linux_sockaddr_un* out_src_addr,
-                                         bool nonblock) noexcept;
+                                         bool nonblock,
+                                         UnixRightsBatch* out_rights = nullptr) noexcept;
 
     [[nodiscard]] int16_t poll(int16_t events) const noexcept;
 
@@ -100,11 +116,17 @@ class UnixSocket final {
         size_t head{0U};
         size_t tail{0U};
         size_t count{0U};
+        uint64_t total_written{0ULL};
+        uint64_t total_read{0ULL};
         bool peer_closed{false};
         bool write_shutdown{false};
         bool heap_allocated{false};
         uint32_t refs{0U};
         uint8_t buf[kUnixStreamBufSize]{};
+        UnixRightsBatch rights_queue[kUnixMaxRightsBatches]{};
+        size_t rights_head{0U};
+        size_t rights_tail{0U};
+        size_t rights_count{0U};
     };
 
     struct DgramQueue {

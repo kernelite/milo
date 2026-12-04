@@ -11,7 +11,7 @@
 namespace Kernel::FS {
 
 inline constexpr size_t kTmpfsMaxInodes = 256U;
-inline constexpr size_t kTmpfsMaxPagesPerFile = 256U; // 1 MiB per file (256 * 4 KiB)
+inline constexpr size_t kTmpfsMaxPagesPerFile = 1024U; // 4 MiB per file (1024 * 4 KiB)
 
 void tmpfs_reset() noexcept;
 
@@ -20,5 +20,8 @@ void tmpfs_reset() noexcept;
 
 // Creates a tmpfs instance and mounts it at `/tmp`.
 [[nodiscard]] int32_t tmpfs_init_and_mount() noexcept;
+
+// Creates an anonymous tmpfs-backed regular File (for memfd_create).
+[[nodiscard]] int32_t tmpfs_create_anon_file(uint32_t open_flags, File** out_file) noexcept;
 
 } // namespace Kernel::FS

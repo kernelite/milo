@@ -228,6 +228,7 @@ void run_all_tests() noexcept {
     cmd_test_net();
     cmd_test_af_unix();
     cmd_test_unix_socket();
+    cmd_test_wayland();
     // Quiesce timer PPI and return to deterministic masked boot context before block IRQ test
     HAL::Platform::disable_timer_irq();
     HAL::get_cpu().disable_interrupts();
@@ -619,6 +620,7 @@ void print_help() noexcept {
         "  test blk           - Test Virtio-MMIO block device async I/O & IRQ wakeup\r\n"
         "  test af_unix       - Test AF_UNIX sockets, VFS S_IFSOCK mknod, stream/dgram & poll\r\n"
         "  test unix_sock     - Test EL0 AF_UNIX socket syscalls & echo server/client\r\n"
+        "  test wayland       - Test Wayland compositor + wl_shm client on /dev/fb0 & evdev\r\n"
         "  test ddk           - Test modular DDK DummyDriver & KernelPlatformServices\r\n"
         "  test all [-v]      - Run entire verification test suite (-v for verbose)\r\n"
         "  logs [flags]       - Dump captured kernel logs (--json, --tail N, --level L, "
@@ -682,6 +684,7 @@ bool dispatch_test_suite(const char* buf, bool verbose) noexcept {
         {"test net", cmd_test_net},
         {"test af_unix", cmd_test_af_unix},
         {"test unix_sock", cmd_test_unix_socket},
+        {"test wayland", cmd_test_wayland},
         {"test blk", cmd_test_blk},
         {"test stack_abi", cmd_test_stack_and_abi},
         {"test distro_abi", cmd_test_distro_abi},

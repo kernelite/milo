@@ -254,7 +254,17 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     if (Kernel::FS::rootfs_mount_from_initrd(g_initrd_loc) == Kernel::FS::kOk &&
         Kernel::FS::devfs_init_and_mount() == Kernel::FS::kOk &&
         Kernel::FS::tmpfs_init_and_mount() == Kernel::FS::kOk) {
-        Kernel::Log::info("kernel", "VFS rootfs (/), devfs (/dev), and tmpfs (/tmp) mounted.");
+        Kernel::FS::Superblock* shm_sb = nullptr;
+        if (Kernel::FS::tmpfs_create_sb(&shm_sb) == Kernel::FS::kOk && shm_sb != nullptr) {
+            if (Kernel::FS::vfs_mount("/dev/shm", shm_sb) != Kernel::FS::kOk) {
+                if (Kernel::FS::Dentry* const root = shm_sb->get_root(); root != nullptr) {
+                    root->release();
+                }
+                Kernel::FS::vfs_free_superblock(shm_sb);
+            }
+        }
+        Kernel::Log::info("kernel",
+                          "VFS rootfs (/), devfs (/dev), tmpfs (/tmp, /dev/shm) mounted.");
     } else {
         Kernel::Log::warn("kernel", "VFS initialization failed.");
     }

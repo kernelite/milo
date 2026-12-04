@@ -6,6 +6,7 @@
 #include "hal/cpu.hpp"
 #include "hal/platform.hpp"
 #include "mm/AddressSpace.hpp"
+#include "mm/heap.hpp"
 #include "mm/pfa.hpp"
 
 #include <cstring>
@@ -24,6 +25,9 @@ class TmpfsNode final {
     TmpfsNode(TmpfsNode&&) = delete;
     TmpfsNode& operator=(TmpfsNode&&) = delete;
 
+    static constexpr size_t kDirectPages = 32U;
+    static constexpr size_t kIndirectPages = kTmpfsMaxPagesPerFile - kDirectPages;
+
     [[nodiscard]] bool is_active() const noexcept { return m_active; }
 
     void activate() noexcept {
@@ -36,41 +40,82 @@ class TmpfsNode final {
         m_active = false;
     }
 
+    void reset_for_reinit() noexcept {
+        for (size_t idx = 0U; idx < kDirectPages; ++idx) {
+            m_direct[idx] = 0U;
+        }
+        m_indirect = nullptr;
+        m_active = false;
+    }
+
     [[nodiscard]] uintptr_t page_at(size_t page_idx) const noexcept {
-        return (page_idx < kTmpfsMaxPagesPerFile) ? m_pages[page_idx] : 0U;
+        if (page_idx < kDirectPages) {
+            return m_direct[page_idx];
+        }
+        if (m_indirect != nullptr && page_idx < kTmpfsMaxPagesPerFile) {
+            return m_indirect[page_idx - kDirectPages];
+        }
+        return 0U;
     }
 
     [[nodiscard]] uintptr_t ensure_page(size_t page_idx, size_t page_size) noexcept {
         if (page_idx >= kTmpfsMaxPagesPerFile) {
             return 0U;
         }
-        if (m_pages[page_idx] == 0U) {
+        uintptr_t* slot = nullptr;
+        if (page_idx < kDirectPages) {
+            slot = &m_direct[page_idx];
+        } else {
+            if (m_indirect == nullptr) {
+                m_indirect = static_cast<uintptr_t*>(
+                    Kernel::MM::kzalloc(kIndirectPages * sizeof(uintptr_t), alignof(uintptr_t)));
+                if (m_indirect == nullptr) {
+                    return 0U;
+                }
+            }
+            slot = &m_indirect[page_idx - kDirectPages];
+        }
+        if (*slot == 0U) {
             const uintptr_t frame = Kernel::MM::alloc_frame();
             if (frame == 0U) {
                 return 0U;
             }
             auto* const page_kva = reinterpret_cast<void*>(Kernel::MM::phys_to_virt(frame));
             std::memset(page_kva, 0, page_size);
-            m_pages[page_idx] = frame;
+            *slot = frame;
         }
-        return m_pages[page_idx];
+        return *slot;
     }
 
     void truncate_pages(uint64_t new_size, size_t page_size) noexcept {
         const auto keep_pages = static_cast<size_t>((new_size + page_size - 1U) / page_size);
-        for (size_t page_idx = keep_pages; page_idx < kTmpfsMaxPagesPerFile; ++page_idx) {
-            if (m_pages[page_idx] != 0U) {
-                Kernel::MM::free_frame(m_pages[page_idx]);
-                m_pages[page_idx] = 0U;
+        for (size_t page_idx = keep_pages; page_idx < kDirectPages; ++page_idx) {
+            if (m_direct[page_idx] != 0U) {
+                Kernel::MM::page_put(m_direct[page_idx]);
+                m_direct[page_idx] = 0U;
+            }
+        }
+        if (m_indirect != nullptr) {
+            const size_t start = (keep_pages > kDirectPages) ? (keep_pages - kDirectPages) : 0U;
+            for (size_t idx = start; idx < kIndirectPages; ++idx) {
+                if (m_indirect[idx] != 0U) {
+                    Kernel::MM::page_put(m_indirect[idx]);
+                    m_indirect[idx] = 0U;
+                }
+            }
+            if (keep_pages <= kDirectPages) {
+                Kernel::MM::kfree(m_indirect);
+                m_indirect = nullptr;
             }
         }
 
         const auto tail_off = static_cast<size_t>(new_size % page_size);
         if (tail_off != 0U) {
             const auto tail_idx = static_cast<size_t>(new_size / page_size);
-            if (tail_idx < kTmpfsMaxPagesPerFile && m_pages[tail_idx] != 0U) {
+            const uintptr_t tail_pa = page_at(tail_idx);
+            if (tail_pa != 0U) {
                 auto* const page_kva =
-                    reinterpret_cast<uint8_t*>(Kernel::MM::phys_to_virt(m_pages[tail_idx]));
+                    reinterpret_cast<uint8_t*>(Kernel::MM::phys_to_virt(tail_pa));
                 std::memset(page_kva + tail_off, 0, page_size - tail_off);
             }
         }
@@ -78,20 +123,32 @@ class TmpfsNode final {
 
   private:
     void release_all_pages() noexcept {
-        for (uintptr_t& paddr : m_pages) {
-            if (paddr != 0U) {
-                Kernel::MM::free_frame(paddr);
-                paddr = 0U;
+        for (size_t idx = 0U; idx < kDirectPages; ++idx) {
+            if (m_direct[idx] != 0U) {
+                Kernel::MM::page_put(m_direct[idx]);
+                m_direct[idx] = 0U;
             }
+        }
+        if (m_indirect != nullptr) {
+            for (size_t idx = 0U; idx < kIndirectPages; ++idx) {
+                if (m_indirect[idx] != 0U) {
+                    Kernel::MM::page_put(m_indirect[idx]);
+                    m_indirect[idx] = 0U;
+                }
+            }
+            Kernel::MM::kfree(m_indirect);
+            m_indirect = nullptr;
         }
     }
 
-    uintptr_t m_pages[kTmpfsMaxPagesPerFile]{};
+    uintptr_t m_direct[kDirectPages]{};
+    uintptr_t* m_indirect{nullptr};
     bool m_active{false};
 };
 
 TmpfsNode g_tmpfs_nodes[kTmpfsMaxInodes]{};
 Superblock* g_tmpfs_sb = nullptr;
+Superblock g_memfd_fallback_sb{};
 uint64_t g_next_tmpfs_ino = 2ULL;
 
 [[nodiscard]] uint64_t current_time_ns() noexcept {
@@ -482,6 +539,29 @@ int32_t tmpfs_rename(Inode* old_dir, Dentry* old_dentry, Inode* new_dir,
     return kOk;
 }
 
+int32_t tmpfs_get_page(Inode* inode, uint64_t page_offset, size_t page_size,
+                       uintptr_t& out_paddr) noexcept {
+    out_paddr = 0U;
+    if (inode == nullptr || page_size == 0U || inode->is_dir()) {
+        return kEinval;
+    }
+    auto* const node = static_cast<TmpfsNode*>(inode->get_fs_private());
+    if (node == nullptr) {
+        return kEio;
+    }
+    const auto page_idx = static_cast<size_t>(page_offset / page_size);
+    if (page_idx >= kTmpfsMaxPagesPerFile) {
+        return kEnospc;
+    }
+    const uintptr_t frame = node->ensure_page(page_idx, page_size);
+    if (frame == 0U) {
+        return kEnomem;
+    }
+    Kernel::MM::page_get(frame);
+    out_paddr = frame;
+    return kOk;
+}
+
 const SuperblockOperations kTmpfsSbOps{
     .sync_fs = nullptr,
     .alloc_inode = nullptr,
@@ -498,6 +578,7 @@ const InodeOperations kTmpfsInodeOps{
     .truncate = tmpfs_truncate,
     .readlink = nullptr,
     .mknod = tmpfs_mknod,
+    .get_page = tmpfs_get_page,
 };
 
 const FileOperations kTmpfsFileOps{
@@ -516,7 +597,7 @@ const FileOperations kTmpfsFileOps{
 
 void tmpfs_reset() noexcept {
     for (auto& slot : g_tmpfs_nodes) {
-        slot.reset();
+        slot.reset_for_reinit();
     }
     g_tmpfs_sb = nullptr;
     g_next_tmpfs_ino = 2ULL;
@@ -586,6 +667,56 @@ int32_t tmpfs_init_and_mount() noexcept {
     }
 
     g_tmpfs_sb = superblock;
+    return kOk;
+}
+
+int32_t tmpfs_create_anon_file(uint32_t open_flags, File** out_file) noexcept {
+    if (out_file == nullptr) {
+        return kEinval;
+    }
+    *out_file = nullptr;
+
+    TmpfsNode* const node = alloc_tmpfs_node();
+    if (node == nullptr) {
+        return kEnomem;
+    }
+
+    Superblock* sb = g_tmpfs_sb;
+    if (sb == nullptr) {
+        g_memfd_fallback_sb.set_fs_type("tmpfs");
+        g_memfd_fallback_sb.set_block_size(4096U);
+        g_memfd_fallback_sb.set_flags(0U);
+        g_memfd_fallback_sb.set_ops(&kTmpfsSbOps);
+        g_memfd_fallback_sb.set_active(true);
+        sb = &g_memfd_fallback_sb;
+    }
+
+    auto inode = RefPtr<Inode>::adopt(vfs_alloc_inode(sb));
+    if (!inode) {
+        node->reset();
+        return kEnomem;
+    }
+
+    const uint64_t now_ns = current_time_ns();
+    inode->set_ino(g_next_tmpfs_ino++);
+    inode->set_mode(kModeReg | 0600U);
+    inode->set_nlink(0U);
+    inode->set_size(0U);
+    inode->set_atime_ns(now_ns);
+    inode->set_mtime_ns(now_ns);
+    inode->set_ctime_ns(now_ns);
+    inode->set_i_ops(&kTmpfsInodeOps);
+    inode->set_f_ops(&kTmpfsFileOps);
+    inode->set_fs_private(node);
+
+    File* const file = vfs_alloc_file();
+    if (file == nullptr) {
+        return kEnomem;
+    }
+    file->set_inode(inode.detach());
+    file->set_flags(open_flags);
+    file->set_f_ops(&kTmpfsFileOps);
+    *out_file = file;
     return kOk;
 }
 

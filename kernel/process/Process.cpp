@@ -9,6 +9,7 @@
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
 #include "process/scheduler.hpp"
+#include "sync/Futex.hpp"
 #include "sync/IrqGuard.hpp"
 
 #include <new>
@@ -76,8 +77,6 @@ bool has_any_non_zombie_process() noexcept {
 
 namespace Kernel::Process {
 
-Process::~Process() noexcept = default;
-
 bool Process::setsid() noexcept {
     if (m_pgid == m_pid) {
         return false;
@@ -144,14 +143,14 @@ void Process::accumulate_child_ticks(const Process& child) noexcept {
 
 // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
 void Process::attach_elf(Loader::LoadedElf&& loaded) noexcept {
-    m_address_space = static_cast<MM::AddressSpace&&>(loaded.address_space);
+    m_shared->address_space = static_cast<MM::AddressSpace&&>(loaded.address_space);
     m_entry_point = loaded.entry_point;
     if (loaded.max_vaddr != 0U) {
-        m_brk_start = loaded.max_vaddr;
-        m_brk_current = loaded.max_vaddr;
+        m_shared->brk_start = loaded.max_vaddr;
+        m_shared->brk_current = loaded.max_vaddr;
     }
-    if (m_mmap_next_vaddr == 0U) {
-        m_mmap_next_vaddr = HAL::get_platform_info().user_mmap_base;
+    if (m_shared->mmap_next_vaddr == 0U) {
+        m_shared->mmap_next_vaddr = HAL::get_platform_info().user_mmap_base;
     }
 }
 
@@ -172,7 +171,7 @@ void Process::prepare_kstack() noexcept {
 }
 
 int64_t Process::execute() noexcept {
-    if (!m_address_space.is_valid()) {
+    if (m_shared == nullptr || !m_shared->address_space.is_valid()) {
         Kernel::Log::warn(kProcTag, "execute rejected invalid address space pid={}", m_pid);
         return -1;
     }
@@ -210,15 +209,29 @@ Process* Process::create(uint32_t ppid) noexcept {
     }
     auto* const proc = new (raw_proc) Process{};
 
+    void* const raw_shared = MM::kzalloc(sizeof(SharedProcessState), alignof(SharedProcessState));
+    if (raw_shared == nullptr) {
+        proc->~Process();
+        MM::kfree(proc);
+        return nullptr;
+    }
+    proc->m_shared = new (raw_shared) SharedProcessState{};
+
     const uintptr_t kstack_pa = Kernel::MM::alloc_frames(KERNEL_STACK_PAGES);
     if (kstack_pa == 0U) {
+        proc->m_shared->~SharedProcessState();
+        MM::kfree(proc->m_shared);
+        proc->m_shared = nullptr;
         proc->~Process();
         MM::kfree(proc);
         return nullptr;
     }
 
-    if (!proc->m_fds.init(INITIAL_FD_CAPACITY)) {
+    if (!proc->m_shared->fds.init(INITIAL_FD_CAPACITY)) {
         Kernel::MM::free_frames(kstack_pa, KERNEL_STACK_PAGES);
+        proc->m_shared->~SharedProcessState();
+        MM::kfree(proc->m_shared);
+        proc->m_shared = nullptr;
         proc->~Process();
         MM::kfree(proc);
         return nullptr;
@@ -232,6 +245,8 @@ Process* Process::create(uint32_t ppid) noexcept {
         g_next_pid = 1U;
     }
     proc->m_pid = g_next_pid++;
+    proc->m_tgid = proc->m_pid;
+    proc->m_is_thread = false;
     proc->m_ppid = ppid;
     proc->m_pgid = (ppid == 0U) ? proc->m_pid : 0U;
     proc->m_sid = (ppid == 0U) ? proc->m_pid : 0U;
@@ -261,15 +276,18 @@ Process* Process::create(uint32_t ppid) noexcept {
         if (stderr_file != nullptr) {
             (void)Kernel::FS::vfs_close(stderr_file);
         }
-        proc->m_fds.destroy();
+        proc->m_shared->fds.destroy();
         Kernel::MM::free_frames(kstack_pa, KERNEL_STACK_PAGES);
+        proc->m_shared->~SharedProcessState();
+        MM::kfree(proc->m_shared);
+        proc->m_shared = nullptr;
         proc->~Process();
         MM::kfree(proc);
         return nullptr;
     }
-    (void)proc->m_fds.install(0U, stdin_file, 0U);
-    (void)proc->m_fds.install(1U, stdout_file, 0U);
-    (void)proc->m_fds.install(2U, stderr_file, 0U);
+    (void)proc->m_shared->fds.install(0U, stdin_file, 0U);
+    (void)proc->m_shared->fds.install(1U, stdout_file, 0U);
+    (void)proc->m_shared->fds.install(2U, stderr_file, 0U);
 
     proc->m_global_prev = g_process_list_tail;
     proc->m_global_next = nullptr;
@@ -283,7 +301,79 @@ Process* Process::create(uint32_t ppid) noexcept {
     return proc;
 }
 
+Process* Process::create_thread(Process& parent) noexcept {
+    const Sync::IrqGuard irq_guard;
+
+    if (parent.m_shared == nullptr || active_count() >= default_rlimit_nproc()) {
+        return nullptr;
+    }
+
+    void* const raw_proc = MM::kzalloc(sizeof(Process), alignof(Process));
+    if (raw_proc == nullptr) {
+        return nullptr;
+    }
+    auto* const thread = new (raw_proc) Process{};
+
+    const uintptr_t kstack_pa = Kernel::MM::alloc_frames(KERNEL_STACK_PAGES);
+    if (kstack_pa == 0U) {
+        thread->~Process();
+        MM::kfree(thread);
+        return nullptr;
+    }
+
+    const size_t page_size = HAL::get_platform_info().page_size;
+    thread->m_kstack_paddr = kstack_pa;
+    thread->m_kstack_top = MM::phys_to_virt(kstack_pa) + (KERNEL_STACK_PAGES * page_size);
+
+    parent.m_shared->refs.fetch_add(1U, std::memory_order_acq_rel);
+    thread->m_shared = parent.m_shared;
+
+    if (g_next_pid == 0U) {
+        g_next_pid = 1U;
+    }
+    thread->m_pid = g_next_pid++;
+    thread->m_tgid = parent.m_tgid;
+    thread->m_is_thread = true;
+    thread->m_ppid = parent.m_ppid;
+    thread->m_pgid = parent.m_pgid;
+    thread->m_sid = parent.m_sid;
+    thread->m_umask = parent.m_umask;
+    thread->m_rlim_nofile_cur = parent.m_rlim_nofile_cur;
+    thread->m_rlim_nofile_max = parent.m_rlim_nofile_max;
+    thread->m_rlim_nproc_cur = parent.m_rlim_nproc_cur;
+    thread->m_rlim_nproc_max = parent.m_rlim_nproc_max;
+    thread->m_entry_point = parent.m_entry_point;
+    thread->m_state = ProcessState::Ready;
+    thread->set_cwd(parent.cwd());
+    thread->set_exe_path(parent.exe_path());
+
+    thread->m_global_prev = g_process_list_tail;
+    thread->m_global_next = nullptr;
+    if (g_process_list_tail != nullptr) {
+        g_process_list_tail->m_global_next = thread;
+    } else {
+        g_process_list_head = thread;
+    }
+    g_process_list_tail = thread;
+
+    return thread;
+}
+
 void Process::destroy(Process& proc) noexcept {
+    // When destroying a thread-group leader, reap any remaining sibling threads in that group
+    // first.
+    if (!proc.m_is_thread && proc.m_tgid != 0U) {
+        Process* sibling = g_process_list_head;
+        while (sibling != nullptr) {
+            Process* const next = sibling->m_global_next;
+            if (sibling != &proc && sibling->m_is_thread && sibling->m_tgid == proc.m_tgid) {
+                destroy(*sibling);
+            }
+            sibling = next;
+        }
+    }
+
+    SharedProcessState* shared_to_free = nullptr;
     {
         const Sync::IrqGuard irq_guard;
 
@@ -313,16 +403,21 @@ void Process::destroy(Process& proc) noexcept {
 
         record_reaped_ticks(proc.m_pid, proc.m_utime + proc.m_stime);
 
-        // Idempotent teardown of dynamic fd_table, user stack, address space, kstack, and PCB
-        proc.m_fds.destroy();
+        SharedProcessState* const shared = proc.m_shared;
+        proc.m_shared = nullptr;
+        const bool is_last_owner =
+            (shared != nullptr) && (shared->refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U);
 
-        if (!proc.m_address_space.is_valid() && proc.m_user_stack.phys_base != 0U &&
-            proc.m_user_stack.num_pages > 0U) {
-            Kernel::MM::free_frames(proc.m_user_stack.phys_base, proc.m_user_stack.num_pages);
+        if (is_last_owner) {
+            shared->fds.destroy();
+            if (!shared->address_space.is_valid() && proc.m_user_stack.phys_base != 0U &&
+                proc.m_user_stack.num_pages > 0U) {
+                Kernel::MM::free_frames(proc.m_user_stack.phys_base, proc.m_user_stack.num_pages);
+            }
+            shared->address_space.destroy();
+            shared_to_free = shared;
         }
         proc.m_user_stack = UserStack{};
-
-        proc.m_address_space.destroy();
 
         if (proc.m_kstack_paddr != 0U) {
             Kernel::MM::free_frames(proc.m_kstack_paddr, KERNEL_STACK_PAGES);
@@ -331,6 +426,10 @@ void Process::destroy(Process& proc) noexcept {
         }
     }
 
+    if (shared_to_free != nullptr) {
+        shared_to_free->~SharedProcessState();
+        MM::kfree(shared_to_free);
+    }
     proc.~Process();
     MM::kfree(&proc);
 }
@@ -384,6 +483,48 @@ void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_
     HAL::get_cpu().init_user_context(ctx, entry_point, sp_el0, argc, argv_vaddr);
 }
 
+[[noreturn]] void exit_current_thread(int64_t exit_code) noexcept {
+    auto& cpu = HAL::get_cpu();
+    cpu.disable_interrupts();
+
+    auto* const proc = Process::current();
+    if (proc == nullptr) {
+        while (true) {
+            cpu.halt();
+        }
+    }
+
+    if (proc->clear_child_tid() != 0U) {
+        const uintptr_t tid_ptr = proc->clear_child_tid();
+        const uint32_t zero_tid = 0U;
+        (void)MM::copy_to_user(proc->address_space(), tid_ptr, &zero_tid, sizeof(zero_tid));
+        (void)Sync::futex_wake_in_as(proc->address_space(), tid_ptr, 1U);
+        proc->set_clear_child_tid(0U);
+    }
+
+    bool has_live_sibling = false;
+    for (Process* p = Process::list_head(); p != nullptr; p = p->next_global()) {
+        if (p != proc && p->tgid() == proc->tgid() && p->state() != ProcessState::Unused &&
+            p->state() != ProcessState::Zombie) {
+            has_live_sibling = true;
+            break;
+        }
+    }
+
+    if (has_live_sibling) {
+        proc->set_exit_status(exit_code);
+        proc->set_state(ProcessState::Zombie);
+        record_reaped_ticks(proc->pid(), proc->utime() + proc->stime());
+        Scheduler::remove(proc);
+        Scheduler::schedule();
+        while (true) {
+            cpu.halt();
+        }
+    }
+
+    exit_current_process(exit_code);
+}
+
 [[noreturn]] void exit_current_process(int64_t exit_code) noexcept {
     auto& cpu = HAL::get_cpu();
     cpu.disable_interrupts();
@@ -403,32 +544,50 @@ void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_
         }
     }
 
-    Kernel::Log::debug(kProcTag, "exit_current_process pid={} ppid={} code={}", proc->pid(),
-                       proc->ppid(), exit_code);
+    Kernel::Log::debug(kProcTag, "exit_current_process pid={} tgid={} ppid={} code={}", proc->pid(),
+                       proc->tgid(), proc->ppid(), exit_code);
+
+    // Terminate all sibling threads in the same thread group
+    const uint32_t group_tgid = proc->tgid();
+    for (Process* sibling = Process::list_head(); sibling != nullptr;
+         sibling = sibling->next_global()) {
+        if (sibling != proc && sibling->tgid() == group_tgid &&
+            sibling->state() != ProcessState::Unused) {
+            if (!sibling->is_thread()) {
+                sibling->set_exit_status(exit_code);
+            }
+            sibling->set_state(ProcessState::Zombie);
+            Scheduler::remove(sibling);
+            if (sibling->active_wait_queue() != nullptr) {
+                sibling->active_wait_queue()->remove(sibling);
+            }
+        }
+    }
 
     proc->set_exit_status(exit_code);
     proc->set_state(ProcessState::Zombie);
     record_reaped_ticks(proc->pid(), proc->utime() + proc->stime());
 
+    if (proc->clear_child_tid() != 0U) {
+        const uintptr_t tid_ptr = proc->clear_child_tid();
+        const uint32_t zero_tid = 0U;
+        (void)MM::copy_to_user(proc->address_space(), tid_ptr, &zero_tid, sizeof(zero_tid));
+        (void)Sync::futex_wake_in_as(proc->address_space(), tid_ptr, 1U);
+        proc->set_clear_child_tid(0U);
+    }
+
     // Close all open descriptors & free fd_table immediately so downstream
     // pipe readers receive EOF before the parent calls wait4()
     proc->fds().destroy();
 
-    if (proc->clear_child_tid() != 0U) {
-        const uint32_t zero_tid = 0U;
-        MM::copy_to_user(proc->address_space(), proc->clear_child_tid(), &zero_tid,
-                         sizeof(zero_tid));
-        proc->set_clear_child_tid(0U);
-    }
-
     // Reparent any orphaned children to PID 1
-    auto* const init_proc = (proc->pid() != 1U) ? Process::find_by_pid(1U) : nullptr;
+    auto* const init_proc = (group_tgid != 1U) ? Process::find_by_pid(1U) : nullptr;
     const uint32_t adopt_pid = (init_proc != nullptr) ? 1U : 0U;
     bool adopted_zombie = false;
 
     for (auto* child = Process::list_head(); child != nullptr; child = child->next_global()) {
-        if (child != proc && child->state() != ProcessState::Unused &&
-            child->ppid() == proc->pid()) {
+        if (child != proc && !child->is_thread() && child->state() != ProcessState::Unused &&
+            child->ppid() == group_tgid) {
             child->set_ppid(adopt_pid);
             if (child->state() == ProcessState::Zombie) {
                 adopted_zombie = true;

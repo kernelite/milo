@@ -17,7 +17,17 @@
 #undef CLONE_PARENT_SETTID
 #undef CLONE_CHILD_CLEARTID
 #undef CLONE_CHILD_SETTID
+#undef CLONE_SETTLS
+#undef CLONE_SYSVSEM
+#undef CLONE_DETACHED
 #undef CSIGNAL_MASK
+#undef FUTEX_WAIT
+#undef FUTEX_WAKE
+#undef FUTEX_WAIT_BITSET
+#undef FUTEX_WAKE_BITSET
+#undef FUTEX_PRIVATE_FLAG
+#undef FUTEX_CLOCK_REALTIME
+#undef FUTEX_CMD_MASK
 #undef PROT_NONE
 #undef PROT_READ
 #undef PROT_WRITE
@@ -48,10 +58,22 @@ inline constexpr uint64_t CLONE_FILES = 0x00000400ULL;
 inline constexpr uint64_t CLONE_SIGHAND = 0x00000800ULL;
 inline constexpr uint64_t CLONE_VFORK = 0x00004000ULL;
 inline constexpr uint64_t CLONE_THREAD = 0x00010000ULL;
+inline constexpr uint64_t CLONE_SYSVSEM = 0x00040000ULL;
+inline constexpr uint64_t CLONE_SETTLS = 0x00080000ULL;
 inline constexpr uint64_t CLONE_PARENT_SETTID = 0x00100000ULL;
 inline constexpr uint64_t CLONE_CHILD_CLEARTID = 0x00200000ULL;
+inline constexpr uint64_t CLONE_DETACHED = 0x00400000ULL;
 inline constexpr uint64_t CLONE_CHILD_SETTID = 0x01000000ULL;
 inline constexpr uint64_t CSIGNAL_MASK = 0x000000FFULL;
+
+// Linux futex() operations & flags
+inline constexpr uint32_t FUTEX_WAIT = 0U;
+inline constexpr uint32_t FUTEX_WAKE = 1U;
+inline constexpr uint32_t FUTEX_WAIT_BITSET = 9U;
+inline constexpr uint32_t FUTEX_WAKE_BITSET = 10U;
+inline constexpr uint32_t FUTEX_PRIVATE_FLAG = 128U;
+inline constexpr uint32_t FUTEX_CLOCK_REALTIME = 256U;
+inline constexpr uint32_t FUTEX_CMD_MASK = ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
 
 // Linux wait4() options
 inline constexpr uint64_t WAIT_WNOHANG = 0x00000001ULL;

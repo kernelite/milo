@@ -43,6 +43,17 @@ bool has_signal_interrupt() noexcept {
     return cur != nullptr && Kernel::Process::has_unblocked_pending_signal(*cur);
 }
 
+void release_rights_batch(UnixRightsBatch& batch) noexcept {
+    for (size_t idx = 0U; idx < batch.count && idx < kUnixMaxRightsPerMsg; ++idx) {
+        if (batch.files[idx] != nullptr) {
+            (void)Kernel::FS::vfs_close(batch.files[idx]);
+            batch.files[idx] = nullptr;
+        }
+    }
+    batch.count = 0U;
+    batch.byte_pos = 0ULL;
+}
+
 void emit_sigpipe_if_needed(bool nosignal) noexcept {
     if (nosignal) {
         return;
@@ -136,8 +147,25 @@ void UnixSocket::retain() noexcept {
 void UnixSocket::release() noexcept {
     if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
         if (m_owns_rings) {
+            while (m_owned_ring_a.rights_count > 0U) {
+                release_rights_batch(m_owned_ring_a.rights_queue[m_owned_ring_a.rights_head]);
+                m_owned_ring_a.rights_head =
+                    (m_owned_ring_a.rights_head + 1U) % kUnixMaxRightsBatches;
+                --m_owned_ring_a.rights_count;
+            }
+            while (m_owned_ring_b.rights_count > 0U) {
+                release_rights_batch(m_owned_ring_b.rights_queue[m_owned_ring_b.rights_head]);
+                m_owned_ring_b.rights_head =
+                    (m_owned_ring_b.rights_head + 1U) % kUnixMaxRightsBatches;
+                --m_owned_ring_b.rights_count;
+            }
             m_owned_ring_a.~StreamRing();
             m_owned_ring_b.~StreamRing();
+        }
+        while (m_dgram.count > 0U) {
+            release_rights_batch(m_dgram.slots[m_dgram.head].rights);
+            m_dgram.head = (m_dgram.head + 1U) % kUnixMaxDgrams;
+            --m_dgram.count;
         }
         delete this;
     }
@@ -579,11 +607,36 @@ void UnixSocket::close_endpoint() noexcept {
     if (peer_to_release != nullptr) {
         peer_to_release->release();
     }
-    delete ring_a_to_delete;
-    delete ring_b_to_delete;
+    if (ring_a_to_delete != nullptr) {
+        while (ring_a_to_delete->rights_count > 0U) {
+            release_rights_batch(ring_a_to_delete->rights_queue[ring_a_to_delete->rights_head]);
+            ring_a_to_delete->rights_head =
+                (ring_a_to_delete->rights_head + 1U) % kUnixMaxRightsBatches;
+            --ring_a_to_delete->rights_count;
+        }
+        delete ring_a_to_delete;
+    }
+    if (ring_b_to_delete != nullptr) {
+        while (ring_b_to_delete->rights_count > 0U) {
+            release_rights_batch(ring_b_to_delete->rights_queue[ring_b_to_delete->rights_head]);
+            ring_b_to_delete->rights_head =
+                (ring_b_to_delete->rights_head + 1U) % kUnixMaxRightsBatches;
+            --ring_b_to_delete->rights_count;
+        }
+        delete ring_b_to_delete;
+    }
 }
 
 int64_t UnixSocket::stream_read(void* dst, size_t count, bool nonblock) noexcept {
+    return stream_read_with_rights(dst, count, nonblock, nullptr);
+}
+
+int64_t UnixSocket::stream_read_with_rights(void* dst, size_t count, bool nonblock,
+                                            UnixRightsBatch* out_rights) noexcept {
+    if (out_rights != nullptr) {
+        out_rights->count = 0U;
+        out_rights->byte_pos = 0ULL;
+    }
     if (m_type != Kernel::UAPI::SOCK_STREAM) {
         return Kernel::FS::kEopnotsupp;
     }
@@ -597,6 +650,11 @@ int64_t UnixSocket::stream_read(void* dst, size_t count, bool nonblock) noexcept
     auto* const out = static_cast<uint8_t*>(dst);
 
     while (true) {
+        UnixRightsBatch dropped_rights{};
+        bool have_dropped_rights = false;
+        int64_t read_ret = 0;
+        bool should_return = false;
+
         {
             const Sync::IrqGuard irq_guard;
             if (m_state == UnixSocketState::Unbound || m_state == UnixSocketState::Bound ||
@@ -607,27 +665,70 @@ int64_t UnixSocket::stream_read(void* dst, size_t count, bool nonblock) noexcept
                 return 0;
             }
             if (m_rx_ring->count > 0U) {
-                const size_t to_read = (count < m_rx_ring->count) ? count : m_rx_ring->count;
+                size_t to_read = (count < m_rx_ring->count) ? count : m_rx_ring->count;
+                const uint64_t read_start_pos = m_rx_ring->total_read;
+
+                // Respect rights batch boundaries so each message receives its exact SCM_RIGHTS
+                if (m_rx_ring->rights_count > 0U) {
+                    const UnixRightsBatch& head_batch =
+                        m_rx_ring->rights_queue[m_rx_ring->rights_head];
+                    if (head_batch.byte_pos > read_start_pos) {
+                        const uint64_t until_rights = head_batch.byte_pos - read_start_pos;
+                        if (until_rights < static_cast<uint64_t>(to_read)) {
+                            to_read = static_cast<size_t>(until_rights);
+                        }
+                    } else {
+                        // Pop this rights batch since our read begins at/after its byte_pos
+                        if (m_rx_ring->rights_count > 1U) {
+                            const size_t next_idx =
+                                (m_rx_ring->rights_head + 1U) % kUnixMaxRightsBatches;
+                            const uint64_t next_pos = m_rx_ring->rights_queue[next_idx].byte_pos;
+                            if (next_pos > read_start_pos) {
+                                const uint64_t until_next = next_pos - read_start_pos;
+                                if (until_next < static_cast<uint64_t>(to_read)) {
+                                    to_read = static_cast<size_t>(until_next);
+                                }
+                            }
+                        }
+                        if (out_rights != nullptr) {
+                            *out_rights = head_batch;
+                        } else {
+                            dropped_rights = head_batch;
+                            have_dropped_rights = true;
+                        }
+                        m_rx_ring->rights_queue[m_rx_ring->rights_head] = UnixRightsBatch{};
+                        m_rx_ring->rights_head =
+                            (m_rx_ring->rights_head + 1U) % kUnixMaxRightsBatches;
+                        --m_rx_ring->rights_count;
+                    }
+                }
+
                 for (size_t idx = 0U; idx < to_read; ++idx) {
                     out[idx] = m_rx_ring->buf[m_rx_ring->head];
                     m_rx_ring->head = (m_rx_ring->head + 1U) % kUnixStreamBufSize;
                 }
                 m_rx_ring->count -= to_read;
+                m_rx_ring->total_read += to_read;
                 if (m_peer != nullptr) {
                     m_peer->m_write_wq.wake_all();
                 }
-                return static_cast<int64_t>(to_read);
-            }
-            if (m_rx_ring->peer_closed || m_rx_ring->write_shutdown ||
-                m_state == UnixSocketState::Closed) {
+                read_ret = static_cast<int64_t>(to_read);
+                should_return = true;
+            } else if (m_rx_ring->peer_closed || m_rx_ring->write_shutdown ||
+                       m_state == UnixSocketState::Closed) {
                 return 0; // EOF
-            }
-            if (nonblock) {
+            } else if (nonblock) {
                 return Kernel::FS::kEagain;
-            }
-            if (has_signal_interrupt()) {
+            } else if (has_signal_interrupt()) {
                 return Kernel::FS::kEintr;
             }
+        }
+
+        if (have_dropped_rights) {
+            release_rights_batch(dropped_rights);
+        }
+        if (should_return) {
+            return read_ret;
         }
         m_read_wq.sleep();
     }
@@ -635,6 +736,11 @@ int64_t UnixSocket::stream_read(void* dst, size_t count, bool nonblock) noexcept
 
 int64_t UnixSocket::stream_write(const void* src, size_t count, bool nonblock,
                                  bool nosignal) noexcept {
+    return stream_write_with_rights(src, count, nonblock, nosignal, nullptr);
+}
+
+int64_t UnixSocket::stream_write_with_rights(const void* src, size_t count, bool nonblock,
+                                             bool nosignal, UnixRightsBatch* in_rights) noexcept {
     if (m_type != Kernel::UAPI::SOCK_STREAM) {
         return Kernel::FS::kEopnotsupp;
     }
@@ -647,6 +753,7 @@ int64_t UnixSocket::stream_write(const void* src, size_t count, bool nonblock,
 
     const auto* const in = static_cast<const uint8_t*>(src);
     size_t total_written = 0U;
+    bool rights_pending = (in_rights != nullptr && in_rights->count > 0U);
 
     while (total_written < count) {
         {
@@ -664,7 +771,18 @@ int64_t UnixSocket::stream_write(const void* src, size_t count, bool nonblock,
                 return Kernel::FS::kEpipe;
             }
 
-            if (m_tx_ring->count < kUnixStreamBufSize) {
+            const bool rights_space_ok =
+                (!rights_pending || m_tx_ring->rights_count < kUnixMaxRightsBatches);
+            if (m_tx_ring->count < kUnixStreamBufSize && rights_space_ok) {
+                if (rights_pending) {
+                    in_rights->byte_pos = m_tx_ring->total_written;
+                    m_tx_ring->rights_queue[m_tx_ring->rights_tail] = *in_rights;
+                    m_tx_ring->rights_tail = (m_tx_ring->rights_tail + 1U) % kUnixMaxRightsBatches;
+                    ++m_tx_ring->rights_count;
+                    *in_rights = UnixRightsBatch{};
+                    rights_pending = false;
+                }
+
                 const size_t space = kUnixStreamBufSize - m_tx_ring->count;
                 const size_t rem = count - total_written;
                 const size_t batch = (rem < space) ? rem : space;
@@ -674,6 +792,7 @@ int64_t UnixSocket::stream_write(const void* src, size_t count, bool nonblock,
                     m_tx_ring->tail = (m_tx_ring->tail + 1U) % kUnixStreamBufSize;
                 }
                 m_tx_ring->count += batch;
+                m_tx_ring->total_written += batch;
                 total_written += batch;
                 if (m_peer != nullptr) {
                     m_peer->m_read_wq.wake_all();
@@ -700,7 +819,7 @@ int64_t UnixSocket::stream_write(const void* src, size_t count, bool nonblock,
 
 int64_t UnixSocket::dgram_sendto(const void* src, size_t len, const linux_sockaddr_un* dest_addr,
                                  bool has_dest, bool nonblock, bool nosignal,
-                                 Kernel::FS::Dentry* cwd) noexcept {
+                                 Kernel::FS::Dentry* cwd, UnixRightsBatch* in_rights) noexcept {
     if (m_type != Kernel::UAPI::SOCK_DGRAM) {
         return Kernel::FS::kEopnotsupp;
     }
@@ -766,6 +885,12 @@ int64_t UnixSocket::dgram_sendto(const void* src, size_t len, const linux_sockad
                 if (len > 0U) {
                     std::memcpy(slot.data, src, len);
                 }
+                if (in_rights != nullptr && in_rights->count > 0U) {
+                    slot.rights = *in_rights;
+                    *in_rights = UnixRightsBatch{};
+                } else {
+                    slot.rights = UnixRightsBatch{};
+                }
                 dest_sock->m_dgram.tail = (dest_sock->m_dgram.tail + 1U) % kUnixMaxDgrams;
                 ++dest_sock->m_dgram.count;
                 dest_sock->m_read_wq.wake_all();
@@ -783,7 +908,11 @@ int64_t UnixSocket::dgram_sendto(const void* src, size_t len, const linux_sockad
 }
 
 int64_t UnixSocket::dgram_recvfrom(void* dst, size_t max_len, linux_sockaddr_un* out_src_addr,
-                                   bool nonblock) noexcept {
+                                   bool nonblock, UnixRightsBatch* out_rights) noexcept {
+    if (out_rights != nullptr) {
+        out_rights->count = 0U;
+        out_rights->byte_pos = 0ULL;
+    }
     if (m_type != Kernel::UAPI::SOCK_DGRAM) {
         return Kernel::FS::kEopnotsupp;
     }
@@ -792,6 +921,10 @@ int64_t UnixSocket::dgram_recvfrom(void* dst, size_t max_len, linux_sockaddr_un*
     }
 
     while (true) {
+        UnixRightsBatch dropped_rights{};
+        bool have_dropped_rights = false;
+        int64_t recv_ret = 0;
+        bool should_return = false;
         {
             const Sync::IrqGuard irq_guard;
             if (m_dgram.count > 0U) {
@@ -805,23 +938,35 @@ int64_t UnixSocket::dgram_recvfrom(void* dst, size_t max_len, linux_sockaddr_un*
                 if (out_src_addr != nullptr) {
                     *out_src_addr = slot.sender_addr;
                 }
+                if (slot.rights.count > 0U) {
+                    if (out_rights != nullptr) {
+                        *out_rights = slot.rights;
+                    } else {
+                        dropped_rights = slot.rights;
+                        have_dropped_rights = true;
+                    }
+                    slot.rights = UnixRightsBatch{};
+                }
                 const size_t msg_len = slot.len;
                 slot.len = 0U;
                 m_dgram.head = (m_dgram.head + 1U) % kUnixMaxDgrams;
                 --m_dgram.count;
                 m_write_wq.wake_all();
-                return static_cast<int64_t>(msg_len);
-            }
-
-            if (m_dgram.read_shutdown || (m_dgram.closed && m_dgram.count == 0U)) {
+                recv_ret = static_cast<int64_t>(msg_len);
+                should_return = true;
+            } else if (m_dgram.read_shutdown || (m_dgram.closed && m_dgram.count == 0U)) {
                 return 0;
-            }
-            if (nonblock) {
+            } else if (nonblock) {
                 return Kernel::FS::kEagain;
-            }
-            if (has_signal_interrupt()) {
+            } else if (has_signal_interrupt()) {
                 return Kernel::FS::kEintr;
             }
+        }
+        if (have_dropped_rights) {
+            release_rights_batch(dropped_rights);
+        }
+        if (should_return) {
+            return recv_ret;
         }
         m_read_wq.sleep();
     }

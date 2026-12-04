@@ -75,7 +75,7 @@ void AddressSpace::clear_vmas() noexcept {
         const uintptr_t page_mask = page_size - 1U;
 
         for (size_t idx = 0U; idx < m_vma_count; ++idx) {
-            if (m_vmas[idx].inode != nullptr && m_vmas[idx].inode->is_chr() &&
+            if (m_vmas[idx].inode != nullptr &&
                 (m_vmas[idx].map_flags & Kernel::UAPI::MAP_SHARED) != 0ULL) {
                 for (uintptr_t page_vaddr = m_vmas[idx].start_vaddr;
                      page_vaddr < m_vmas[idx].end_vaddr; page_vaddr += page_size) {
@@ -462,8 +462,13 @@ bool AddressSpace::resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vadd
         vma->file_offset + static_cast<uint64_t>(aligned_vaddr - vma->start_vaddr);
 
     uintptr_t cached_paddr = 0U;
-    const int32_t pc_rc = Kernel::FS::PageCache::instance().get_or_load_page(
-        vma->inode, page_offset, page_size, cached_paddr);
+    int32_t pc_rc = Kernel::FS::kEinval;
+    if (vma->inode->get_i_ops() != nullptr && vma->inode->get_i_ops()->get_page != nullptr) {
+        pc_rc = vma->inode->get_i_ops()->get_page(vma->inode, page_offset, page_size, cached_paddr);
+    } else {
+        pc_rc = Kernel::FS::PageCache::instance().get_or_load_page(vma->inode, page_offset,
+                                                                   page_size, cached_paddr);
+    }
     if (pc_rc != Kernel::FS::kOk || cached_paddr == 0U) {
         return false;
     }
