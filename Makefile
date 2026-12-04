@@ -76,6 +76,8 @@ HOST_ONLY_TEST_SRCS := \
     tests/host/file_syscalls_test.cpp \
     tests/host/syscall_helpers_test.cpp \
     tests/host/process_subsystem_test.cpp \
+    tests/host/cpio_duration_test.cpp \
+    tests/host/virtio_blk_test.cpp \
     drivers/dummy/DummyDriver.cpp \
     tests/host/socket_syscall_test.cpp \
     tests/host/gicv2_test.cpp \

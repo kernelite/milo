@@ -59,9 +59,9 @@ struct RecordedRequest {
 class SimulatedVirtioBlkBackend {
   public:
     explicit SimulatedVirtioBlkBackend(uint64_t capacity_sectors, uint16_t max_queue_size = 64U)
-        : m_storage(static_cast<size_t>(capacity_sectors) * 512U, 0U),
+        : m_mmio_paddr(Kernel::MM::alloc_frame()),
+          m_storage(static_cast<size_t>(capacity_sectors) * 512U, 0U),
           m_capacity_sectors(capacity_sectors) {
-        m_mmio_paddr = Kernel::MM::alloc_frame();
         REQUIRE(m_mmio_paddr != 0U);
         m_mmio_regs = reinterpret_cast<volatile uint8_t*>(Kernel::MM::phys_to_virt(m_mmio_paddr));
         std::memset(const_cast<uint8_t*>(m_mmio_regs), 0, Arch::AArch64::PAGE_SIZE);
@@ -81,6 +81,11 @@ class SimulatedVirtioBlkBackend {
         }
     }
 
+    SimulatedVirtioBlkBackend(const SimulatedVirtioBlkBackend&) = delete;
+    SimulatedVirtioBlkBackend& operator=(const SimulatedVirtioBlkBackend&) = delete;
+    SimulatedVirtioBlkBackend(SimulatedVirtioBlkBackend&&) = delete;
+    SimulatedVirtioBlkBackend& operator=(SimulatedVirtioBlkBackend&&) = delete;
+
     void attach(VirtioBlkDevice& dev) noexcept {
         dev.set_host_notify_callback(&SimulatedVirtioBlkBackend::on_notify, this);
     }
@@ -94,6 +99,7 @@ class SimulatedVirtioBlkBackend {
     }
 
     void set_forced_status(uint8_t status) noexcept { m_forced_status = status; }
+    void set_deferred_irq(bool deferred) noexcept { m_deferred_irq = deferred; }
     [[nodiscard]] const std::vector<RecordedRequest>& history() const noexcept { return m_history; }
     [[nodiscard]] const std::vector<uint8_t>& storage() const noexcept { return m_storage; }
 
@@ -182,18 +188,22 @@ class SimulatedVirtioBlkBackend {
         }
 
         write_reg32(MMIO_INTERRUPT_STATUS, VIRTIO_MMIO_INT_VRING);
-        driver.handle_irq();
-        CHECK(read_reg32(MMIO_INTERRUPT_STATUS) == 0U);
+        if (!m_deferred_irq) {
+            driver.handle_irq();
+            CHECK((read_reg32(0x064U) & VIRTIO_MMIO_INT_VRING) != 0U);
+            write_reg32(MMIO_INTERRUPT_STATUS, 0U);
+        }
     }
 
     uintptr_t m_mmio_paddr{0U};
     volatile uint8_t* m_mmio_regs{nullptr};
-    std::vector<uint8_t> m_storage{};
+    std::vector<uint8_t> m_storage;
     uint64_t m_capacity_sectors{0ULL};
     uint16_t m_last_avail_idx{0U};
     uint16_t m_used_idx{0U};
     uint8_t m_forced_status{VIRTIO_BLK_S_OK};
-    std::vector<RecordedRequest> m_history{};
+    bool m_deferred_irq{false};
+    std::vector<RecordedRequest> m_history;
 };
 
 } // namespace
@@ -245,9 +255,9 @@ TEST_CASE("VirtioBlkDevice 3-descriptor chains, LBA offsets, and error translati
         CHECK(wr.desc1_flags == VRING_DESC_F_NEXT); // WRITE clear for writes
         CHECK(wr.desc2_flags == VRING_DESC_F_WRITE);
 
-        CHECK(std::memcmp(backend.storage().data() + 4U * 512U, tx.data(), 1024U) == 0);
-        CHECK(backend.storage()[3U * 512U + 511U] == 0U);
-        CHECK(backend.storage()[6U * 512U] == 0U);
+        CHECK(std::memcmp(backend.storage().data() + (size_t{4U} * 512U), tx.data(), 1024U) == 0);
+        CHECK(backend.storage()[(size_t{3U} * 512U) + 511U] == 0U);
+        CHECK(backend.storage()[size_t{6U} * 512U] == 0U);
 
         std::array<uint8_t, 1024> rx{};
         REQUIRE(blk.read_sectors(4ULL, 2U, rx.data()) == 0);
@@ -284,5 +294,105 @@ TEST_CASE("VirtioBlkDevice 3-descriptor chains, LBA offsets, and error translati
         CHECK(blk.queue().num_free() == blk.queue().queue_size());
 
         blk.shutdown();
+    }
+
+    SECTION("exercises bind_from_bus, init/bind errors, multi-chunk I/O, and IRQ edge cases") {
+        // Uninitialized operations fail with -EINVAL
+        VirtioBlkDevice uninit_blk{};
+        std::array<uint8_t, 512> scratch{};
+        CHECK(uninit_blk.read_sectors(0ULL, 1U, scratch.data()) == -EINVAL);
+        CHECK(uninit_blk.write_sectors(0ULL, 1U, scratch.data()) == -EINVAL);
+        CHECK(uninit_blk.flush() == -EINVAL);
+        uninit_blk.handle_irq(); // null/uninitialized slot
+        VirtioBlkDevice::irq_trampoline(0U, nullptr);
+
+        // init() fails on invalid magic
+        SimulatedVirtioBlkBackend bad_magic(/*capacity_sectors=*/8ULL);
+        bad_magic.write_reg32(MMIO_MAGIC_VALUE, 0U);
+        CHECK_FALSE(uninit_blk.init(bad_magic.mmio_paddr()));
+
+        // init() fails on zero capacity
+        SimulatedVirtioBlkBackend zero_cap(/*capacity_sectors=*/0ULL);
+        CHECK_FALSE(uninit_blk.init(zero_cap.mmio_paddr()));
+
+        // bind() fails on wrong device_id and zero queue size
+        VirtioMmioSlot slot{};
+        SimulatedVirtioBlkBackend wrong_dev(/*capacity_sectors=*/8ULL);
+        wrong_dev.write_reg32(MMIO_DEVICE_ID, VIRTIO_DEV_ID_NET);
+        REQUIRE(slot.probe_slot(VirtioMmioSlotConfig{
+            .slot_index = 0U,
+            .base_paddr = wrong_dev.mmio_paddr(),
+            .region_size = Arch::AArch64::PAGE_SIZE,
+            .spi_irq = 0U,
+        }));
+        CHECK_FALSE(VirtioBlkDevice::bind_from_bus(slot, nullptr));
+        CHECK_FALSE(VirtioBlkDevice::bind_from_bus(slot, &uninit_blk));
+
+        SimulatedVirtioBlkBackend zero_q(/*capacity_sectors=*/8ULL, /*max_queue_size=*/0U);
+        VirtioMmioSlot slot_zq{};
+        REQUIRE(slot_zq.probe_slot(VirtioMmioSlotConfig{
+            .slot_index = 1U,
+            .base_paddr = zero_q.mmio_paddr(),
+            .region_size = Arch::AArch64::PAGE_SIZE,
+            .spi_irq = 0U,
+        }));
+        CHECK_FALSE(uninit_blk.bind(slot_zq));
+
+        // Valid bind_from_bus, re-bind, re-init, multi-chunk (> MAX_SECTORS_PER_CHUNK), and
+        // deferred IRQ
+        SimulatedVirtioBlkBackend backend(/*capacity_sectors=*/16ULL);
+        backend.write_reg32(MMIO_DEVICE_FEATURES, 1U);
+        VirtioMmioSlot valid_slot{};
+        REQUIRE(valid_slot.probe_slot(VirtioMmioSlotConfig{
+            .slot_index = 2U,
+            .base_paddr = backend.mmio_paddr(),
+            .region_size = Arch::AArch64::PAGE_SIZE,
+            .spi_irq = 0U,
+        }));
+        REQUIRE(VirtioBlkDevice::bind_from_bus(valid_slot, &uninit_blk));
+
+        SimulatedVirtioBlkBackend backend2(/*capacity_sectors=*/16ULL);
+        backend2.write_reg32(MMIO_DEVICE_FEATURES, 1U);
+        VirtioMmioSlot valid_slot2{};
+        REQUIRE(valid_slot2.probe_slot(VirtioMmioSlotConfig{
+            .slot_index = 3U,
+            .base_paddr = backend2.mmio_paddr(),
+            .region_size = Arch::AArch64::PAGE_SIZE,
+            .spi_irq = 0U,
+        }));
+        REQUIRE(uninit_blk.bind(valid_slot2)); // re-bind shuts down cleanly
+
+        SimulatedVirtioBlkBackend backend3(/*capacity_sectors=*/16ULL);
+        backend3.write_reg32(MMIO_DEVICE_FEATURES, 1U);
+        REQUIRE(uninit_blk.init(backend3.mmio_paddr())); // re-init shuts down cleanly
+
+        backend3.attach(uninit_blk);
+        backend3.set_deferred_irq(true);
+
+        constexpr size_t kMultiCount = 8U; // > MAX_SECTORS_PER_CHUNK (7)
+        std::array<uint8_t, kMultiCount * 512U> multi_tx{};
+        for (size_t i = 0U; i < multi_tx.size(); ++i) {
+            multi_tx[i] = static_cast<uint8_t>(i & 0xFFU);
+        }
+        REQUIRE(uninit_blk.write_sectors(0ULL, kMultiCount, multi_tx.data()) == 0);
+
+        std::array<uint8_t, kMultiCount * 512U> multi_rx{};
+        REQUIRE(uninit_blk.read_sectors(0ULL, kMultiCount, multi_rx.data()) == 0);
+        CHECK(std::memcmp(multi_rx.data(), multi_tx.data(), multi_tx.size()) == 0);
+
+        // Flush OK & unknown status -> -EIO
+        CHECK(uninit_blk.flush() == 0);
+        backend3.set_forced_status(0x7FU);
+        CHECK(uninit_blk.write_sectors(0ULL, 1U, multi_tx.data()) == -EIO);
+        CHECK(uninit_blk.read_sectors(0ULL, 1U, multi_rx.data()) == -EIO);
+
+        // handle_irq with 0 and non-VRING status, plus irq_trampoline
+        backend3.write_reg32(MMIO_INTERRUPT_STATUS, 0U);
+        uninit_blk.handle_irq();
+        backend3.write_reg32(MMIO_INTERRUPT_STATUS, VIRTIO_MMIO_INT_CONFIG);
+        VirtioBlkDevice::irq_trampoline(0U, &uninit_blk);
+        CHECK((backend3.read_reg32(0x064U) & VIRTIO_MMIO_INT_CONFIG) != 0U);
+
+        uninit_blk.shutdown();
     }
 }
