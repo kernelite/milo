@@ -85,7 +85,7 @@ HOST_COV_OBJS := $(patsubst %.cpp, $(HOST_COV_DIR)/%.o, $(HOST_TEST_SRCS))
 HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
-.PHONY: all clean distclean clean-tests run debug gdb lint format format-check lint-report license-check quality \
+.PHONY: all clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
         test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-hooks loc export-ddk
 
 all: $(BUILD_DIR)/$(TARGET) $(INITRD)
@@ -404,21 +404,23 @@ distclean:
 	       dump-for-ai-*.txt dump-index.txt
 
 # QEMU Executable & Flags
-QEMU      ?= qemu-system-aarch64
-QEMUFLAGS := -M virt \
-             -cpu cortex-a57 \
-			 -m 256M \
-			 -nographic \
-			 -kernel $(BUILD_DIR)/$(TARGET) \
-             -initrd $(INITRD) \
-			 -global virtio-mmio.force-legacy=false \
-			 -drive file=disk.img,format=raw,if=none,id=hd0 \
-			 -device virtio-blk-device,drive=hd0 \
-			 -netdev user,id=net0 \
-			 -device virtio-net-device,netdev=net0 \
-			 -device virtio-gpu-device \
-			 -device virtio-keyboard-device \
-			 -device virtio-tablet-device
+QEMU             ?= qemu-system-aarch64
+QEMU_VNC_DISPLAY ?= 0.0.0.0:0
+QEMU_COMMON_FLAGS := -M virt \
+                     -cpu cortex-a57 \
+                     -m 256M \
+                     -kernel $(BUILD_DIR)/$(TARGET) \
+                     -initrd $(INITRD) \
+                     -global virtio-mmio.force-legacy=false \
+                     -drive file=disk.img,format=raw,if=none,id=hd0 \
+                     -device virtio-blk-device,drive=hd0 \
+                     -netdev user,id=net0 \
+                     -device virtio-net-device,netdev=net0 \
+                     -device virtio-gpu-device \
+                     -device virtio-keyboard-device \
+                     -device virtio-tablet-device
+QEMUFLAGS      := $(QEMU_COMMON_FLAGS) -nographic
+QEMU_VNC_FLAGS := $(QEMU_COMMON_FLAGS) -vnc $(QEMU_VNC_DISPLAY) -serial mon:stdio
 GDB       ?= gdb-multiarch
 
 DISK_IMG ?= disk.img
@@ -433,6 +435,10 @@ disk: $(DISK_IMG)
 
 run: $(BUILD_DIR)/$(TARGET) $(INITRD) $(DISK_IMG)
 	$(QEMU) $(QEMUFLAGS)
+
+run-vnc: $(BUILD_DIR)/$(TARGET) $(INITRD) $(DISK_IMG)
+	@echo "Starting QEMU with VNC on $(QEMU_VNC_DISPLAY) (connect VNC viewer to localhost:5900; press Ctrl-A X to exit)"
+	$(QEMU) $(QEMU_VNC_FLAGS)
 
 debug: $(BUILD_DIR)/$(TARGET) $(INITRD)
 	@echo "Starting QEMU in debug mode. Connect with: make gdb"

@@ -560,3 +560,34 @@ TEST_CASE("Wayland ABI: CLONE_THREAD SharedProcessState and sys_futex semantics"
     }
     CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
 }
+
+TEST_CASE("Wayland ABI: Root session leader teardown reaps zombie session children",
+          "[wayland][process][session]") {
+    init_wayland_host_env();
+
+    { ScopedUserProc warmup; }
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+    const size_t baseline_procs = Kernel::Process::Process::active_count();
+
+    {
+        ScopedUserProc leader;
+        REQUIRE(leader.proc->ppid() == 0U);
+        REQUIRE(leader.proc->sid() == leader.proc->pid());
+
+        // Spawn a background child in the same session and transition it to Zombie
+        auto* const bg_child = Kernel::Process::Process::create(leader.proc->pid());
+        REQUIRE(bg_child != nullptr);
+        bg_child->set_sid(leader.proc->sid());
+        bg_child->set_pgid(bg_child->pid());
+        auto bg_as = Kernel::MM::AddressSpace::create();
+        REQUIRE(bg_as.is_ok());
+        bg_child->address_space() = static_cast<Kernel::MM::AddressSpace&&>(bg_as.value());
+        bg_child->set_state(Kernel::Process::ProcessState::Zombie);
+
+        CHECK(Kernel::Process::Process::active_count() == baseline_procs + 2U);
+        // leader destructor calls Process::destroy(*leader.proc), which must reap bg_child too
+    }
+
+    CHECK(Kernel::Process::Process::active_count() == baseline_procs);
+    CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
+}

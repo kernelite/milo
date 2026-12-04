@@ -360,6 +360,10 @@ Process* Process::create_thread(Process& parent) noexcept {
 }
 
 void Process::destroy(Process& proc) noexcept {
+    const bool is_root_session_leader =
+        !proc.m_is_thread && proc.m_ppid == 0U && proc.m_sid != 0U && proc.m_sid == proc.m_pid;
+    const uint32_t session_id = proc.m_sid;
+
     // When destroying a thread-group leader, reap any remaining sibling threads in that group
     // first.
     if (!proc.m_is_thread && proc.m_tgid != 0U) {
@@ -432,6 +436,24 @@ void Process::destroy(Process& proc) noexcept {
     }
     proc.~Process();
     MM::kfree(&proc);
+
+    // When destroying a root session leader (e.g., interactive shell launched from kernel shell),
+    // reap any remaining zombie session children so background jobs never leak PCBs or frames.
+    if (is_root_session_leader) {
+        bool reaped = true;
+        while (reaped) {
+            reaped = false;
+            for (Process* other = g_process_list_head; other != nullptr;
+                 other = other->m_global_next) {
+                if (!other->m_is_thread && other->m_sid == session_id &&
+                    other->m_state == ProcessState::Zombie) {
+                    destroy(*other);
+                    reaped = true;
+                    break;
+                }
+            }
+        }
+    }
 }
 
 Process* Process::find_by_pid(uint32_t pid) noexcept {
@@ -591,6 +613,27 @@ void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_
             child->set_ppid(adopt_pid);
             if (child->state() == ProcessState::Zombie) {
                 adopted_zombie = true;
+            }
+        }
+    }
+
+    // If a root session leader exits with no PID 1 init daemon to adopt background jobs,
+    // hang up remaining session members so interactive shells return cleanly to the kernel shell.
+    if (!proc->is_thread() && proc->ppid() == 0U && proc->sid() == group_tgid &&
+        init_proc == nullptr) {
+        const uint64_t hup_bit = 1ULL << (SIG_HUP - 1U);
+        for (auto* member = Process::list_head(); member != nullptr;
+             member = member->next_global()) {
+            if (member != proc && member->tgid() != group_tgid && member->sid() == group_tgid &&
+                member->state() != ProcessState::Unused &&
+                member->state() != ProcessState::Zombie) {
+                if (member->state() == ProcessState::Stopped) {
+                    send_signal(*member, SIG_CONT);
+                }
+                const bool hup_ignored =
+                    (member->signals().action(SIG_HUP).handler == KERNEL_SIG_IGN);
+                const bool hup_blocked = (member->signals().blocked() & hup_bit) != 0ULL;
+                send_signal(*member, (hup_ignored || hup_blocked) ? SIG_KILL : SIG_HUP);
             }
         }
     }
