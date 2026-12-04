@@ -62,10 +62,10 @@ This guide covers debugging **Milo** in QEMU and GDB, interpreting faults and pa
 
 1. **Implement the driver (`kernel/drivers/...` or `kernel/input/`):** Follow freestanding C++20 rules (no exceptions/RTTI, `IrqGuard` around shared/IRQ state, `phys_to_virt` / `virt_to_phys` for MMIO and PFA DMA frames, `flush_dcache_range` around DMA buffers, and `GicV2::register_spi_handler` / `unregister_spi_handler` for SPIs).
 2. **Wire into platform & boot (`kernel/hal/targets/qemu_virt/platform_*.cpp`, `kernel/fs/devfs/devfs.cpp`, `kernel/main.cpp`):** Bind via `VirtioMmioBus::instance().bind_device` / `bind_all` (or FDT helpers in `kernel/boot/fdt.cpp`), expose VFS/devfs interfaces where appropriate, and call initialization during `kmain` bring-up.
-3. **Register build sources:** Add `.cpp` files to `SRCS_CXX` in `kernel/kernel.mk` and to `HOST_KERNEL_SRCS` in `Makefile` if the driver runs in `HOST_TEST`.
+3. **Register build sources:** Add `.cpp` files to `KERNEL_CORE_SRCS` in `kernel/kernel.mk` if the driver runs in `HOST_TEST` (automatically mirrored into `HOST_KERNEL_SRCS`), or to `KERNEL_TARGET_SRCS` if it is bare-metal/target-only.
 
 ### Adding a Host Unit Test (`docs/adr/0001-unit-testing-framework.md`, `Makefile`)
 
 1. **Create `tests/host/<feature>_test.cpp`:** Include `<snitch/snitch.hpp>` (linked against the pre-installed `-L/usr/local/lib -lsnitch` library with `-DSNITCH_WITH_EXCEPTIONS=0`), use `HostTest::reset_host_hal()` to reset simulated RAM/roots/mappings/console, and assert that `pfa_free_pages_count()` and heap stats return to baseline after teardown.
-2. **Add to `HOST_ONLY_TEST_SRCS` in `Makefile`:** Ensure the new test file is compiled into both `$(HOST_TEST_BIN)` and `$(HOST_COV_BIN)`.
+2. **Verify auto-discovery:** `Makefile` automatically discovers `tests/host/*.cpp` (and `tests/host/mocks/*.cpp`) via `HOST_TEST_CASE_SRCS` / `HOST_ONLY_TEST_SRCS`, wiring new tests into `$(HOST_TEST_BIN)`, `$(HOST_COV_BIN)`, `TEST_FORMAT_SRCS`, and `compile_commands.json` without manual edits.
 3. **Format, lint & run `make quality`:** Run `make compile_commands.json`, `make format`, and `make -j"$(nproc)" quality`.
