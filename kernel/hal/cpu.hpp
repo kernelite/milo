@@ -7,11 +7,11 @@
 
 namespace HAL {
 
-// Opaque 288-byte architecture trap/execution register frame.
+// Opaque 816-byte architecture trap/execution register frame (GPRs + sysregs + FP/SIMD).
 struct alignas(16) CpuContext {
-    uint64_t opaque[36];
+    uint64_t opaque[102];
 };
-static_assert(sizeof(CpuContext) == 288U, "CpuContext must be 288 bytes");
+static_assert(sizeof(CpuContext) == 816U, "CpuContext must be 816 bytes");
 
 // Opaque 112-byte EL1 callee-saved kernel thread context (x19..x30 + sp).
 struct alignas(16) KernelContext {

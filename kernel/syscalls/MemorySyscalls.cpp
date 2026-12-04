@@ -91,9 +91,11 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
     const uintptr_t stack_floor =
         platform.user_stack_top - Kernel::Process::DEFAULT_USER_STACK_SIZE;
 
-    if (length == 0U || (length & page_mask) != 0U) {
+    if (length == 0U || length > (UINT64_MAX - static_cast<uint64_t>(page_mask))) {
         return ERR_EINVAL;
     }
+    const uint64_t aligned_len =
+        (length + static_cast<uint64_t>(page_mask)) & ~static_cast<uint64_t>(page_mask);
     if ((prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0U) {
         return ERR_EINVAL;
     }
@@ -116,7 +118,7 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
         if ((offset & static_cast<uint64_t>(page_mask)) != 0ULL) {
             return ERR_EINVAL;
         }
-        if (offset > (UINT64_MAX - length)) {
+        if (offset > (UINT64_MAX - aligned_len)) {
             return ERR_EINVAL;
         }
         if (static_cast<int64_t>(raw_fd) < 0) {
@@ -175,11 +177,11 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
 
     if (is_fixed) {
         if (addr == 0U || (addr & page_mask) != 0U || addr >= va_limit ||
-            length > (va_limit - addr)) {
+            aligned_len > (va_limit - addr)) {
             return ERR_EINVAL;
         }
         map_start = addr;
-        map_end = addr + static_cast<uintptr_t>(length);
+        map_end = addr + static_cast<uintptr_t>(aligned_len);
         if (!is_valid_mmap_span(map_start, map_end)) {
             return ERR_ENOMEM;
         }
@@ -188,10 +190,10 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
             return ERR_ENOMEM;
         }
     } else if (addr != 0U && (addr & page_mask) == 0U && addr < va_limit &&
-               length <= (va_limit - addr) &&
-               is_valid_mmap_span(addr, addr + static_cast<uintptr_t>(length))) {
+               aligned_len <= (va_limit - addr) &&
+               is_valid_mmap_span(addr, addr + static_cast<uintptr_t>(aligned_len))) {
         bool hint_free = true;
-        for (uintptr_t page = addr; page < addr + static_cast<uintptr_t>(length);
+        for (uintptr_t page = addr; page < addr + static_cast<uintptr_t>(aligned_len);
              page += page_size) {
             uintptr_t tmp_pa = 0U;
             HAL::PageFlags tmp_fl = HAL::PageFlags::None;
@@ -205,15 +207,15 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
         }
         if (hint_free) {
             map_start = addr;
-            map_end = addr + static_cast<uintptr_t>(length);
+            map_end = addr + static_cast<uintptr_t>(aligned_len);
         }
     }
 
     if (map_start == 0U) {
         const uintptr_t arena_top = proc->mmap_next_vaddr();
-        if (length <= arena_top &&
-            (arena_top - static_cast<uintptr_t>(length)) >= MMAP_ARENA_FLOOR) {
-            const uintptr_t candidate_start = arena_top - static_cast<uintptr_t>(length);
+        if (aligned_len <= arena_top &&
+            (arena_top - static_cast<uintptr_t>(aligned_len)) >= MMAP_ARENA_FLOOR) {
+            const uintptr_t candidate_start = arena_top - static_cast<uintptr_t>(aligned_len);
             if (candidate_start > proc->brk_current()) {
                 bool bump_free = true;
                 for (uintptr_t page = candidate_start; page < arena_top; page += page_size) {
@@ -237,12 +239,12 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
     }
 
     if (map_start == 0U && va_limit > HIGH_MMAP_ARENA_FLOOR &&
-        length <= (va_limit - HIGH_MMAP_ARENA_FLOOR)) {
-        const uintptr_t max_start = va_limit - static_cast<uintptr_t>(length);
+        aligned_len <= (va_limit - HIGH_MMAP_ARENA_FLOOR)) {
+        const uintptr_t max_start = va_limit - static_cast<uintptr_t>(aligned_len);
         for (uintptr_t cand = HIGH_MMAP_ARENA_FLOOR; cand <= max_start;
              cand += HIGH_MMAP_SEARCH_STEP) {
             bool range_free = true;
-            for (uintptr_t probe = cand; probe < cand + static_cast<uintptr_t>(length);
+            for (uintptr_t probe = cand; probe < cand + static_cast<uintptr_t>(aligned_len);
                  probe += page_size) {
                 uintptr_t tmp_pa = 0U;
                 HAL::PageFlags tmp_fl = HAL::PageFlags::None;
@@ -257,7 +259,7 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
             }
             if (range_free) {
                 map_start = cand;
-                map_end = cand + static_cast<uintptr_t>(length);
+                map_end = cand + static_cast<uintptr_t>(aligned_len);
                 break;
             }
         }
@@ -284,7 +286,7 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
         backing_file->get_f_ops()->mmap != nullptr) {
         const int32_t mmap_rc =
             backing_file->get_f_ops()->mmap(backing_file, proc->address_space(), map_start,
-                                            static_cast<size_t>(length), page_flags, offset);
+                                            static_cast<size_t>(aligned_len), page_flags, offset);
         if (mmap_rc != 0) {
             (void)proc->address_space().unmap_vma_range(map_start, map_end);
             return mmap_rc;
@@ -312,14 +314,17 @@ int64_t sys_munmap(uintptr_t addr, uint64_t length) noexcept {
     const uintptr_t stack_floor =
         platform.user_stack_top - Kernel::Process::DEFAULT_USER_STACK_SIZE;
 
-    if ((addr & page_mask) != 0U || length == 0U || (length & page_mask) != 0U) {
+    if ((addr & page_mask) != 0U || length == 0U ||
+        length > (UINT64_MAX - static_cast<uint64_t>(page_mask))) {
         return ERR_EINVAL;
     }
-    if (addr >= va_limit || length > (va_limit - addr)) {
+    const uint64_t aligned_len =
+        (length + static_cast<uint64_t>(page_mask)) & ~static_cast<uint64_t>(page_mask);
+    if (addr >= va_limit || aligned_len > (va_limit - addr)) {
         return ERR_EINVAL;
     }
 
-    const uintptr_t end_addr = addr + static_cast<uintptr_t>(length);
+    const uintptr_t end_addr = addr + static_cast<uintptr_t>(aligned_len);
     const bool in_lower_arena = (addr >= MMAP_ARENA_FLOOR && end_addr <= stack_floor);
     const bool in_high_arena = (addr >= HIGH_MMAP_ARENA_FLOOR && end_addr <= va_limit);
     if (!in_lower_arena && !in_high_arena) {

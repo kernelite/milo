@@ -85,8 +85,8 @@ vector_table:
 .text
 .balign 4
 
-trap_sync_common:
-    sub     sp, sp, #288
+.macro save_trap_frame
+    sub     sp, sp, #816
     stp     x0,  x1,  [sp, #0]
     stp     x2,  x3,  [sp, #16]
     stp     x4,  x5,  [sp, #32]
@@ -112,6 +112,31 @@ trap_sync_common:
     str     x2, [sp, #264]
     mrs     x3, tpidr_el0
     str     x3, [sp, #272]
+    mrs     x0, fpcr
+    str     x0, [sp, #280]
+    mrs     x1, fpsr
+    str     x1, [sp, #288]
+
+    stp     q0,  q1,  [sp, #304]
+    stp     q2,  q3,  [sp, #336]
+    stp     q4,  q5,  [sp, #368]
+    stp     q6,  q7,  [sp, #400]
+    stp     q8,  q9,  [sp, #432]
+    stp     q10, q11, [sp, #464]
+    stp     q12, q13, [sp, #496]
+    stp     q14, q15, [sp, #528]
+    stp     q16, q17, [sp, #560]
+    stp     q18, q19, [sp, #592]
+    stp     q20, q21, [sp, #624]
+    stp     q22, q23, [sp, #656]
+    stp     q24, q25, [sp, #688]
+    stp     q26, q27, [sp, #720]
+    stp     q28, q29, [sp, #752]
+    stp     q30, q31, [sp, #784]
+.endm
+
+trap_sync_common:
+    save_trap_frame
 
     mov     x0, sp              // arg1: HAL::CpuContext* ctx
     mrs     x1, esr_el1         // arg2: uint64_t esr
@@ -120,38 +145,34 @@ trap_sync_common:
     b       user_trap_exit
 
 trap_irq_common:
-    sub     sp, sp, #288
-    stp     x0,  x1,  [sp, #0]
-    stp     x2,  x3,  [sp, #16]
-    stp     x4,  x5,  [sp, #32]
-    stp     x6,  x7,  [sp, #48]
-    stp     x8,  x9,  [sp, #64]
-    stp     x10, x11, [sp, #80]
-    stp     x12, x13, [sp, #96]
-    stp     x14, x15, [sp, #112]
-    stp     x16, x17, [sp, #128]
-    stp     x18, x19, [sp, #144]
-    stp     x20, x21, [sp, #160]
-    stp     x22, x23, [sp, #176]
-    stp     x24, x25, [sp, #192]
-    stp     x26, x27, [sp, #208]
-    stp     x28, x29, [sp, #224]
-    str     x30,      [sp, #240]
-
-    mrs     x0, sp_el0
-    str     x0, [sp, #248]
-    mrs     x1, elr_el1
-    str     x1, [sp, #256]
-    mrs     x2, spsr_el1
-    str     x2, [sp, #264]
-    mrs     x3, tpidr_el0
-    str     x3, [sp, #272]
+    save_trap_frame
 
     mov     x0, sp              // arg1: HAL::CpuContext* ctx
     bl      aarch64_handle_irq_exception
 
 .global user_trap_exit
 user_trap_exit:
+    ldp     q0,  q1,  [sp, #304]
+    ldp     q2,  q3,  [sp, #336]
+    ldp     q4,  q5,  [sp, #368]
+    ldp     q6,  q7,  [sp, #400]
+    ldp     q8,  q9,  [sp, #432]
+    ldp     q10, q11, [sp, #464]
+    ldp     q12, q13, [sp, #496]
+    ldp     q14, q15, [sp, #528]
+    ldp     q16, q17, [sp, #560]
+    ldp     q18, q19, [sp, #592]
+    ldp     q20, q21, [sp, #624]
+    ldp     q22, q23, [sp, #656]
+    ldp     q24, q25, [sp, #688]
+    ldp     q26, q27, [sp, #720]
+    ldp     q28, q29, [sp, #752]
+    ldp     q30, q31, [sp, #784]
+
+    ldr     x0, [sp, #280]
+    msr     fpcr, x0
+    ldr     x1, [sp, #288]
+    msr     fpsr, x1
     ldr     x0, [sp, #248]
     msr     sp_el0, x0
     ldr     x1, [sp, #256]
@@ -177,36 +198,11 @@ user_trap_exit:
     ldp     x26, x27, [sp, #208]
     ldp     x28, x29, [sp, #224]
     ldr     x30,      [sp, #240]
-    add     sp, sp, #288
+    add     sp, sp, #816
     eret
 
 trap_invalid_common:
-    sub     sp, sp, #288
-    stp     x0,  x1,  [sp, #0]
-    stp     x2,  x3,  [sp, #16]
-    stp     x4,  x5,  [sp, #32]
-    stp     x6,  x7,  [sp, #48]
-    stp     x8,  x9,  [sp, #64]
-    stp     x10, x11, [sp, #80]
-    stp     x12, x13, [sp, #96]
-    stp     x14, x15, [sp, #112]
-    stp     x16, x17, [sp, #128]
-    stp     x18, x19, [sp, #144]
-    stp     x20, x21, [sp, #160]
-    stp     x22, x23, [sp, #176]
-    stp     x24, x25, [sp, #192]
-    stp     x26, x27, [sp, #208]
-    stp     x28, x29, [sp, #224]
-    str     x30,      [sp, #240]
-
-    mrs     x0, sp_el0
-    str     x0, [sp, #248]
-    mrs     x1, elr_el1
-    str     x1, [sp, #256]
-    mrs     x2, spsr_el1
-    str     x2, [sp, #264]
-    mrs     x3, tpidr_el0
-    str     x3, [sp, #272]
+    save_trap_frame
 
     mov     x0, sp              // arg1: HAL::CpuContext* ctx
     mov     x1, x9              // arg2: uint64_t type
@@ -302,6 +298,27 @@ enter_user_context:
     msr     spsr_el1, x1
     ldr     x1, [x9, #272]
     msr     tpidr_el0, x1
+    ldr     x1, [x9, #280]
+    msr     fpcr, x1
+    ldr     x1, [x9, #288]
+    msr     fpsr, x1
+
+    ldp     q0,  q1,  [x9, #304]
+    ldp     q2,  q3,  [x9, #336]
+    ldp     q4,  q5,  [x9, #368]
+    ldp     q6,  q7,  [x9, #400]
+    ldp     q8,  q9,  [x9, #432]
+    ldp     q10, q11, [x9, #464]
+    ldp     q12, q13, [x9, #496]
+    ldp     q14, q15, [x9, #528]
+    ldp     q16, q17, [x9, #560]
+    ldp     q18, q19, [x9, #592]
+    ldp     q20, q21, [x9, #624]
+    ldp     q22, q23, [x9, #656]
+    ldp     q24, q25, [x9, #688]
+    ldp     q26, q27, [x9, #720]
+    ldp     q28, q29, [x9, #752]
+    ldp     q30, q31, [x9, #784]
 
     ldp     x0,  x1,  [x9, #0]
     ldp     x2,  x3,  [x9, #16]

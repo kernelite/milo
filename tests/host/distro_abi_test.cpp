@@ -227,6 +227,25 @@ TEST_CASE("Distro ABI: sign-extended ioctl, mmap/mprotect, signals, and devfs/VF
     CHECK(Kernel::Syscalls::sys_munmap(static_cast<uintptr_t>(bump_map), 16384ULL) == 0);
     CHECK(Kernel::Syscalls::sys_munmap(0x3FFDC000ULL, 4096ULL) == 0);
 
+    // Non-page-aligned mmap/munmap lengths round up to page_size (required by glibc ld.so)
+    constexpr uint64_t kUnalignedLen = 0x508C0ULL;
+    constexpr uint64_t kAlignedLen = 0x51000ULL;
+    const int64_t unaligned_map = Kernel::Syscalls::sys_mmap(
+        0U, kUnalignedLen, Kernel::UAPI::PROT_NONE,
+        Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS, static_cast<uint64_t>(-1), 0ULL);
+    REQUIRE(unaligned_map > 0);
+    const auto unaligned_addr = static_cast<uintptr_t>(unaligned_map);
+    const auto* const unaligned_vma = proc->address_space().find_vma(unaligned_addr);
+    REQUIRE(unaligned_vma != nullptr);
+    CHECK(unaligned_vma->start_vaddr == unaligned_addr);
+    CHECK(unaligned_vma->end_vaddr == unaligned_addr + static_cast<uintptr_t>(kAlignedLen));
+    CHECK(Kernel::Syscalls::sys_munmap(unaligned_addr, kUnalignedLen) == 0);
+    CHECK(proc->address_space().find_vma(unaligned_addr) == nullptr);
+    CHECK(Kernel::Syscalls::sys_mmap(0U, UINT64_MAX, Kernel::UAPI::PROT_READ,
+                                     Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS,
+                                     static_cast<uint64_t>(-1), 0ULL) == Kernel::UAPI::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_munmap(0x3FFDC000ULL, UINT64_MAX) == Kernel::UAPI::ERR_EINVAL);
+
     // 3. SignalTable unmaskability & SA_NODEFER / SA_RESETHAND
     CHECK_FALSE(
         proc->signals().set_action(Kernel::Process::SIG_KILL, Kernel::Process::SigAction{}));

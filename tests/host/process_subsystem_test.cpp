@@ -574,7 +574,7 @@ TEST_CASE("SignalTable masks, actions, wakeup, and frame delivery/restore", "[pr
     REQUIRE(cpu.get_user_pc(ctx) == 0x400123ULL);
     REQUIRE(cpu.get_reg(ctx, 5U) == 0x12345678ULL);
 
-    // Fallback trampoline restorer + SA_NODEFER
+    // Fallback W^X R+X trampoline page restorer + SA_NODEFER (glibc AArch64 without SA_RESTORER)
     SigAction tramp_act{
         .handler = 0x400700ULL,
         .flags = Kernel::UAPI::SA_NODEFER,
@@ -584,7 +584,28 @@ TEST_CASE("SignalTable masks, actions, wakeup, and frame delivery/restore", "[pr
     REQUIRE(child->signals().set_action(SIG_HUP, tramp_act));
     send_signal(*child, SIG_HUP);
     deliver_pending_signals(ctx);
+    const uintptr_t expected_tramp_vaddr = HAL::get_platform_info().user_stack_top;
     REQUIRE(cpu.get_user_pc(ctx) == 0x400700ULL);
+    REQUIRE(cpu.get_reg(ctx, 30U) == expected_tramp_vaddr);
+
+    uintptr_t tramp_paddr_first = 0U;
+    HAL::PageFlags tramp_flags = HAL::PageFlags::None;
+    REQUIRE(child->address_space().query_user_page(expected_tramp_vaddr, tramp_paddr_first,
+                                                   tramp_flags));
+    CHECK(HAL::has_flag(tramp_flags, HAL::PageFlags::User));
+    CHECK(HAL::has_flag(tramp_flags, HAL::PageFlags::Read));
+    CHECK(HAL::has_flag(tramp_flags, HAL::PageFlags::Execute));
+    CHECK_FALSE(HAL::has_flag(tramp_flags, HAL::PageFlags::Write));
+
+    // A second signal delivery reuses the same trampoline page without leaking frames
+    REQUIRE(restore_signal_frame(ctx) == 42);
+    send_signal(*child, SIG_HUP);
+    deliver_pending_signals(ctx);
+    uintptr_t tramp_paddr_second = 0U;
+    REQUIRE(child->address_space().query_user_page(expected_tramp_vaddr, tramp_paddr_second,
+                                                   tramp_flags));
+    CHECK(tramp_paddr_second == tramp_paddr_first);
+    REQUIRE(cpu.get_reg(ctx, 30U) == expected_tramp_vaddr);
 
     child->address_space().unmap_user_page(kUserPageBase);
     Kernel::MM::free_frame(stack_pa);

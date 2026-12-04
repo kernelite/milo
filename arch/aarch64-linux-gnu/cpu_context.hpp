@@ -13,7 +13,10 @@ struct alignas(16) AArch64CpuContext {
     uint64_t elr_el1;   // Exception Link Register (offset 256)
     uint64_t spsr_el1;  // Saved Program Status Register (offset 264)
     uint64_t tpidr_el0; // EL0 Thread Pointer / TLS base (offset 272)
-    uint64_t _pad;      // 16-byte alignment padding (offset 280)
+    uint64_t fpcr;      // Floating-point Control Register (offset 280)
+    uint64_t fpsr;      // Floating-point Status Register (offset 288)
+    uint64_t _pad;      // 16-byte alignment padding for q[] (offset 296)
+    uint64_t q[32][2];  // SIMD/FP registers q0-q31 (offsets 304..815)
 };
 
 static_assert(sizeof(AArch64CpuContext) == sizeof(HAL::CpuContext),

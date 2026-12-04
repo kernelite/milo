@@ -111,6 +111,7 @@ void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) 
 
 // Time & system information syscalls (TimeSyscalls.cpp)
 [[nodiscard]] int64_t sys_clock_gettime(uint64_t clk_id, uintptr_t user_tp) noexcept;
+[[nodiscard]] int64_t sys_gettimeofday(uintptr_t user_tv, uintptr_t user_tz) noexcept;
 [[nodiscard]] int64_t sys_nanosleep(uintptr_t user_req, uintptr_t user_rem) noexcept;
 [[nodiscard]] int64_t sys_times(uintptr_t user_buf) noexcept;
 [[nodiscard]] int64_t sys_getrusage(int32_t who, uintptr_t user_usage) noexcept;
