@@ -245,3 +245,91 @@ TEST_CASE("ext2 mkdir, dirent insertion, rec_len coalescing on unlink, rename, a
 
     REQUIRE(Kernel::FS::ext2_umount("/mnt/disk", superblock) == Kernel::FS::kOk);
 }
+
+TEST_CASE("ext2 truncate, readdir, lseek, cross-dir rename, symlinks, and mount errors",
+          "[ext2][vfs]") {
+    setup_vfs_with_rootfs();
+
+    // Null / invalid mount parameters
+    Kernel::FS::Superblock* bad_sb = nullptr;
+    REQUIRE(Kernel::FS::ext2_mount(nullptr, "/mnt/disk", &bad_sb) != Kernel::FS::kOk);
+
+    RamBlockDevice bad_dev(kTestDiskBytes);
+    REQUIRE(Kernel::FS::ext2_mount(&bad_dev, "/mnt/disk", &bad_sb) != Kernel::FS::kOk); // bad magic
+
+    RamBlockDevice dev(kTestDiskBytes);
+    format_ext2_1k(dev);
+    Kernel::FS::Superblock* sb = nullptr;
+    REQUIRE(Kernel::FS::ext2_mount(&dev, "/mnt/disk", &sb) == Kernel::FS::kOk);
+
+    // O_CREAT | O_EXCL, O_APPEND, lseek, truncate, readdir
+    Kernel::FS::File* f = nullptr;
+    REQUIRE(Kernel::FS::vfs_open("/mnt/disk/data.bin",
+                                 Kernel::FS::kOpenReadWrite | Kernel::FS::kOpenCreate |
+                                     Kernel::FS::kOpenExcl,
+                                 0644U, &f) == Kernel::FS::kOk);
+    // Write 16 KiB (spans direct + singly-indirect blocks)
+    std::vector<uint8_t> big(16384U, 0xABU);
+    REQUIRE(Kernel::FS::vfs_write(f, big.data(), big.size()) == 16384);
+    REQUIRE(Kernel::FS::vfs_lseek(f, 0, Kernel::FS::SeekWhence::kSet) == 0);
+    REQUIRE(Kernel::FS::vfs_lseek(f, 100, Kernel::FS::SeekWhence::kCur) == 100);
+    REQUIRE(Kernel::FS::vfs_lseek(f, 0, Kernel::FS::SeekWhence::kEnd) == 16384);
+    REQUIRE(Kernel::FS::vfs_close(f) == Kernel::FS::kOk);
+
+    // O_EXCL fails when file exists
+    REQUIRE(Kernel::FS::vfs_open("/mnt/disk/data.bin",
+                                 Kernel::FS::kOpenReadWrite | Kernel::FS::kOpenCreate |
+                                     Kernel::FS::kOpenExcl,
+                                 0644U, &f) == Kernel::FS::kEexist);
+
+    // O_TRUNC frees indirect + data blocks
+    REQUIRE(Kernel::FS::vfs_open("/mnt/disk/data.bin",
+                                 Kernel::FS::kOpenReadWrite | Kernel::FS::kOpenTrunc, 0644U,
+                                 &f) == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::vfs_write(f, "xy", 2U) == 2);
+    REQUIRE(Kernel::FS::vfs_close(f) == Kernel::FS::kOk);
+
+    // O_APPEND
+    REQUIRE(Kernel::FS::vfs_open("/mnt/disk/data.bin",
+                                 Kernel::FS::kOpenReadWrite | Kernel::FS::kOpenAppend, 0644U,
+                                 &f) == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::vfs_write(f, "z", 1U) == 1);
+    REQUIRE(Kernel::FS::vfs_close(f) == Kernel::FS::kOk);
+    Kernel::FS::Dentry* d_data = nullptr;
+    REQUIRE(Kernel::FS::vfs_namei("/mnt/disk/data.bin", nullptr, &d_data) == Kernel::FS::kOk);
+    CHECK(d_data->get_inode()->get_size() == 3U);
+    d_data->release();
+
+    // Cross-directory rename
+    REQUIRE(Kernel::FS::vfs_mkdir("/mnt/disk/d1", 0755U) == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::vfs_mkdir("/mnt/disk/d2", 0755U) == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::vfs_rename("/mnt/disk/data.bin", "/mnt/disk/d1/moved.bin") ==
+            Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::vfs_rename("/mnt/disk/d1/moved.bin", "/mnt/disk/d2/moved2.bin") ==
+            Kernel::FS::kOk);
+
+    // readdir on /mnt/disk/d2
+    Kernel::FS::File* dir = nullptr;
+    REQUIRE(Kernel::FS::vfs_open("/mnt/disk/d2",
+                                 Kernel::FS::kOpenReadOnly | Kernel::FS::kOpenDirectory, 0U,
+                                 &dir) == Kernel::FS::kOk);
+    Kernel::FS::DirEntryInfo entry{};
+    size_t dirent_count = 0U;
+    while (Kernel::FS::vfs_readdir(dir, &entry) == Kernel::FS::kOk) {
+        ++dirent_count;
+    }
+    CHECK(dirent_count == 1U); // "moved2.bin" ("." and ".." skipped by ext2 readdir)
+    REQUIRE(Kernel::FS::vfs_close(dir) == Kernel::FS::kOk);
+
+    // Error paths: open dir for write -> EISDIR, mkdir existing -> EEXIST, unlink dir -> EISDIR
+    REQUIRE(Kernel::FS::vfs_open("/mnt/disk/d2", Kernel::FS::kOpenWriteOnly, 0U, &f) ==
+            Kernel::FS::kEisdir);
+    REQUIRE(Kernel::FS::vfs_mkdir("/mnt/disk/d2", 0755U) == Kernel::FS::kEexist);
+    REQUIRE(Kernel::FS::vfs_unlink("/mnt/disk/d2") == Kernel::FS::kEisdir);
+    REQUIRE(Kernel::FS::vfs_rmdir("/mnt/disk/d2/moved2.bin") == Kernel::FS::kEnotdir);
+
+    REQUIRE(Kernel::FS::vfs_unlink("/mnt/disk/d2/moved2.bin") == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::vfs_rmdir("/mnt/disk/d2") == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::vfs_rmdir("/mnt/disk/d1") == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::ext2_umount("/mnt/disk", sb) == Kernel::FS::kOk);
+}

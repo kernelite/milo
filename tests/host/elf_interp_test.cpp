@@ -321,3 +321,77 @@ TEST_CASE("load_elf handles shared boundary page and rolls back cleanly on mappi
         CHECK(overflow_res.error() == Kernel::Loader::ElfStatus::SegmentOutOfBounds);
     }
 }
+
+TEST_CASE("elf_loader PT_PHDR, OOM, and invalid ELF paths", "[elf][loader]") {
+    init_interp_test_env();
+
+    // InvalidElf
+    const uint8_t bad_bytes[16]{};
+    auto bad_res = Kernel::Loader::load_elf(bad_bytes, sizeof(bad_bytes));
+    REQUIRE(bad_res.is_err());
+    CHECK(bad_res.error() == Kernel::Loader::ElfLoaderError::InvalidElf);
+
+    // NoLoadSegments (valid ET_EXEC header with 1 PT_NULL phdr, 0 PT_LOAD)
+    std::array<uint8_t, 0x200> zero_load{};
+    auto* ehdr = reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(zero_load.data());
+    ehdr->e_ident[0] = 0x7FU;
+    ehdr->e_ident[1] = 'E';
+    ehdr->e_ident[2] = 'L';
+    ehdr->e_ident[3] = 'F';
+    ehdr->e_ident[4] = Kernel::Loader::ELFCLASS64;
+    ehdr->e_ident[5] = Kernel::Loader::ELFDATA2LSB;
+    ehdr->e_ident[6] = Kernel::Loader::EV_CURRENT;
+    ehdr->e_type = Kernel::Loader::ET_EXEC;
+    ehdr->e_machine = HAL::get_platform_info().elf_machine;
+    ehdr->e_version = 1U;
+    ehdr->e_entry = 0x400000ULL;
+    ehdr->e_phoff = sizeof(Kernel::Loader::Elf64_Ehdr);
+    ehdr->e_ehsize = sizeof(Kernel::Loader::Elf64_Ehdr);
+    ehdr->e_phentsize = sizeof(Kernel::Loader::Elf64_Phdr);
+    ehdr->e_phnum = 1U;
+    auto no_seg_res = Kernel::Loader::load_elf(zero_load.data(), zero_load.size());
+    REQUIRE(no_seg_res.is_err());
+    CHECK(no_seg_res.error() == Kernel::Loader::ElfLoaderError::NoLoadSegments);
+
+    // PT_PHDR + PT_LOAD + OutOfMemory (fail_create_root)
+    ehdr->e_phnum = 2U;
+    auto* phdrs = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(zero_load.data() + ehdr->e_phoff);
+    phdrs[0].p_type = Kernel::Loader::PT_PHDR;
+    phdrs[0].p_offset = ehdr->e_phoff;
+    phdrs[0].p_vaddr = 0x400040ULL;
+    phdrs[0].p_filesz = 2U * sizeof(Kernel::Loader::Elf64_Phdr);
+    phdrs[0].p_memsz = 2U * sizeof(Kernel::Loader::Elf64_Phdr);
+    phdrs[0].p_align = 8U;
+
+    phdrs[1].p_type = Kernel::Loader::PT_LOAD;
+    phdrs[1].p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_X;
+    phdrs[1].p_offset = 0U;
+    phdrs[1].p_vaddr = 0x400000ULL;
+    phdrs[1].p_filesz = 0x100U;
+    phdrs[1].p_memsz = 0x100U;
+    phdrs[1].p_align = 0x1000U;
+
+    HostTest::set_fail_create_root(true);
+    auto oom_res = Kernel::Loader::load_elf(zero_load.data(), zero_load.size());
+    HostTest::set_fail_create_root(false);
+    REQUIRE(oom_res.is_err());
+    CHECK(oom_res.error() == Kernel::Loader::ElfLoaderError::OutOfMemory);
+
+    auto ok_res = Kernel::Loader::load_elf(zero_load.data(), zero_load.size());
+    REQUIRE(ok_res.is_ok());
+    CHECK(ok_res.value().phdr_vaddr == 0x400040ULL);
+
+    // load_elf_interpreter with non-PIE ET_EXEC interpreter
+    std::array<uint8_t, 0x200> interp_exec{};
+    std::memcpy(interp_exec.data(), zero_load.data(), zero_load.size());
+    auto* interp_phdrs = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(
+        interp_exec.data() + sizeof(Kernel::Loader::Elf64_Ehdr));
+    interp_phdrs[0].p_vaddr = 0x600040ULL;
+    interp_phdrs[1].p_vaddr = 0x600000ULL;
+    auto interp_res = Kernel::Loader::load_elf_interpreter(
+        interp_exec.data(), interp_exec.size(), ok_res.value().address_space, 0x500000ULL);
+    REQUIRE(interp_res.is_ok());
+    CHECK(interp_res.value().base_addr == 0x600000ULL);
+
+    ok_res.value().address_space.destroy();
+}
