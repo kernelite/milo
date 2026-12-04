@@ -412,6 +412,14 @@ uintptr_t AddressSpace::current_root_paddr() noexcept {
 void AddressSpace::destroy() noexcept {
     clear_vmas();
     if (m_root_paddr != 0U) {
+        const auto platform = HAL::get_platform_info();
+        const uintptr_t sigreturn_vaddr = platform.user_stack_top;
+        uintptr_t tramp_paddr = 0U;
+        HAL::PageFlags tramp_flags = HAL::PageFlags::None;
+        if (query_user_page(sigreturn_vaddr, tramp_paddr, tramp_flags)) {
+            (void)unmap_user_page(sigreturn_vaddr);
+            Kernel::MM::page_put(tramp_paddr & ~(platform.page_size - 1U));
+        }
         HAL::AddressSpaceBackend::destroy_root(m_root_paddr);
         m_root_paddr = 0U;
     }

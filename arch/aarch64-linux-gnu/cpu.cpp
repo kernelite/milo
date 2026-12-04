@@ -123,7 +123,13 @@ class AArch64CpuControl : public HAL::CpuControl {
         arch_ctx->elr_el1 = entry_point;
         arch_ctx->spsr_el1 = 0x00ULL; // EL0t mode with DAIF unmasked
         arch_ctx->tpidr_el0 = 0ULL;
+        arch_ctx->fpcr = 0ULL;
+        arch_ctx->fpsr = 0ULL;
         arch_ctx->_pad = 0ULL;
+        for (size_t idx = 0U; idx < 32U; ++idx) {
+            arch_ctx->q[idx][0] = 0ULL;
+            arch_ctx->q[idx][1] = 0ULL;
+        }
     }
 
     void set_user_tls_pointer(HAL::CpuContext& ctx, uintptr_t tls) const noexcept override {

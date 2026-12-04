@@ -3,6 +3,7 @@
 
 #include "boot/fdt.hpp"
 #include "core/log.hpp"
+#include "fs/Vfs.hpp"
 #include "fs/cpio.hpp"
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
@@ -295,10 +296,87 @@ void launch_initrd_shell(const char* bin_path, const char* argv0, const char* sh
         return;
     }
 
+    const auto parsed_main = Kernel::Loader::Elf64View::parse(entry.data, entry.size);
+    if (!parsed_main) {
+        Kernel::Log::error(kShellTag, "Invalid ELF64 image for {}.", bin_path);
+        return;
+    }
+
+    char pt_interp_path[Kernel::Process::MAX_PATH_LEN]{};
+    const bool has_pt_interp =
+        parsed_main.value().extract_interpreter_path(pt_interp_path, sizeof(pt_interp_path));
+
     auto load_res = Kernel::Loader::load_elf(entry.data, entry.size);
     if (!load_res.is_ok()) {
         Kernel::Log::error(kShellTag, "Failed to load ELF64 image for {}.", bin_path);
         return;
+    }
+
+    uintptr_t at_base = 0U;
+    uintptr_t initial_pc = load_res->entry_point;
+    const uintptr_t min_base_hint =
+        (load_res->max_vaddr != 0U) ? load_res->max_vaddr : HAL::get_platform_info().user_brk_base;
+
+    if (has_pt_interp) {
+        Kernel::FS::File* interp_file = nullptr;
+        const int32_t orc = Kernel::FS::vfs_open(Kernel::FS::StringView(pt_interp_path),
+                                                 Kernel::FS::kOpenReadOnly, 0U, &interp_file);
+        if (orc != Kernel::FS::kOk || interp_file == nullptr ||
+            interp_file->get_inode() == nullptr || !interp_file->get_inode()->is_reg() ||
+            interp_file->get_inode()->get_size() == 0U) {
+            if (interp_file != nullptr) {
+                (void)Kernel::FS::vfs_close(interp_file);
+            }
+            load_res->address_space.destroy();
+            Kernel::Log::error(kShellTag, "Failed to open PT_INTERP '{}' for {}.", pt_interp_path,
+                               bin_path);
+            return;
+        }
+
+        const size_t page_size = HAL::get_platform_info().page_size;
+        const auto interp_size = static_cast<size_t>(interp_file->get_inode()->get_size());
+        const size_t interp_pages = (interp_size + page_size - 1U) / page_size;
+        const uintptr_t interp_paddr = Kernel::MM::alloc_frames(interp_pages);
+        if (interp_paddr == 0U) {
+            (void)Kernel::FS::vfs_close(interp_file);
+            load_res->address_space.destroy();
+            Kernel::Log::error(kShellTag, "OOM reading PT_INTERP '{}' for {}.", pt_interp_path,
+                               bin_path);
+            return;
+        }
+
+        auto* const interp_kva = reinterpret_cast<uint8_t*>(Kernel::MM::phys_to_virt(interp_paddr));
+        size_t total_read = 0U;
+        while (total_read < interp_size) {
+            const int64_t r = Kernel::FS::vfs_read(interp_file, interp_kva + total_read,
+                                                   interp_size - total_read);
+            if (r <= 0) {
+                break;
+            }
+            total_read += static_cast<size_t>(r);
+        }
+        (void)Kernel::FS::vfs_close(interp_file);
+
+        if (total_read != interp_size) {
+            Kernel::MM::free_frames(interp_paddr, interp_pages);
+            load_res->address_space.destroy();
+            Kernel::Log::error(kShellTag, "Short read on PT_INTERP '{}' for {}.", pt_interp_path,
+                               bin_path);
+            return;
+        }
+
+        auto interp_res = Kernel::Loader::load_elf_interpreter(
+            interp_kva, interp_size, load_res->address_space, min_base_hint);
+        Kernel::MM::free_frames(interp_paddr, interp_pages);
+        if (!interp_res.is_ok()) {
+            load_res->address_space.destroy();
+            Kernel::Log::error(kShellTag, "Failed to load PT_INTERP '{}' for {}.", pt_interp_path,
+                               bin_path);
+            return;
+        }
+
+        at_base = interp_res->base_addr;
+        initial_pc = interp_res->entry_point;
     }
 
     auto* const proc = Kernel::Process::Process::create(0U);
@@ -310,9 +388,9 @@ void launch_initrd_shell(const char* bin_path, const char* argv0, const char* sh
 
     proc->set_exe_path(bin_path);
 
-    Kernel::Loader::Elf64_auxv_t auxv[Kernel::Process::STANDARD_AUXV_COUNT]{};
+    Kernel::Loader::Elf64_auxv_t auxv[Kernel::Process::INTERP_AUXV_COUNT]{};
     const size_t auxv_count = Kernel::Process::populate_standard_auxv(
-        *load_res, auxv, Kernel::Process::STANDARD_AUXV_COUNT);
+        *load_res, auxv, Kernel::Process::INTERP_AUXV_COUNT, at_base);
 
     proc->attach_elf(static_cast<Kernel::Loader::LoadedElf&&>(*load_res));
 
@@ -335,9 +413,8 @@ void launch_initrd_shell(const char* bin_path, const char* argv0, const char* sh
         return;
     }
 
-    Kernel::Process::init_user_cpu_context(proc->context(), proc->entry_point(),
-                                           proc->user_stack().final_sp_el0, proc->user_stack().argc,
-                                           proc->user_stack().argv_vaddr);
+    Kernel::Process::init_user_cpu_context(proc->context(), initial_pc,
+                                           proc->user_stack().final_sp_el0, 0ULL, 0ULL);
 
     const uint32_t prev_fg_pgid = Kernel::Process::get_foreground_pgid();
     Kernel::Process::set_foreground_pgid(proc->pgid());

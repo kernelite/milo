@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#include "core/log.hpp"
 #include "hal/cpu.hpp"
 #include "hal/trap.hpp"
 #include "process/scheduler.hpp"
@@ -48,6 +49,7 @@ constexpr uint64_t SYS_UTIMENSAT = 88U;
 constexpr uint64_t SYS_EXIT = 93U;
 constexpr uint64_t SYS_EXIT_GROUP = 94U;
 constexpr uint64_t SYS_SET_TID_ADDRESS = 96U;
+constexpr uint64_t SYS_SET_ROBUST_LIST = 99U;
 constexpr uint64_t SYS_NANOSLEEP = 101U;
 constexpr uint64_t SYS_CLOCK_GETTIME = 113U;
 constexpr uint64_t SYS_SCHED_YIELD = 124U;
@@ -63,6 +65,7 @@ constexpr uint64_t SYS_SETSID = 157U;
 constexpr uint64_t SYS_UNAME = 160U;
 constexpr uint64_t SYS_GETRUSAGE = 165U;
 constexpr uint64_t SYS_UMASK = 166U;
+constexpr uint64_t SYS_GETTIMEOFDAY = 169U;
 constexpr uint64_t SYS_GETPID = 172U;
 constexpr uint64_t SYS_GETPPID = 173U;
 constexpr uint64_t SYS_GETUID = 174U;
@@ -325,6 +328,10 @@ class SyscallDispatcher : public HAL::TrapHandler {
             ret_val = sys_set_tid_address(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)));
             break;
 
+        case SYS_SET_ROBUST_LIST:
+            ret_val = (cpu.get_syscall_arg(ctx, 1U) == 24ULL) ? 0 : ERR_EINVAL;
+            break;
+
         case SYS_NANOSLEEP:
             ret_val = sys_nanosleep(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                     static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
@@ -398,6 +405,11 @@ class SyscallDispatcher : public HAL::TrapHandler {
 
         case SYS_UMASK:
             ret_val = sys_umask(cpu.get_syscall_arg(ctx, 0U));
+            break;
+
+        case SYS_GETTIMEOFDAY:
+            ret_val = sys_gettimeofday(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                       static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
             break;
 
         case SYS_GETPID:
@@ -536,6 +548,11 @@ class SyscallDispatcher : public HAL::TrapHandler {
         case SYS_MUNMAP:
             ret_val = sys_munmap(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                  cpu.get_syscall_arg(ctx, 1U));
+            if (ret_val < 0) {
+                Kernel::Log::debug("sys", "munmap failed addr={:x} len={:x} rc={}",
+                                   Kernel::Log::hex(cpu.get_syscall_arg(ctx, 0U)),
+                                   Kernel::Log::hex(cpu.get_syscall_arg(ctx, 1U)), ret_val);
+            }
             break;
 
         case SYS_MMAP:
@@ -543,11 +560,28 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U),
                                cpu.get_syscall_arg(ctx, 3U), cpu.get_syscall_arg(ctx, 4U),
                                cpu.get_syscall_arg(ctx, 5U));
+            if (ret_val < 0) {
+                Kernel::Log::debug("sys",
+                                   "mmap failed addr={:x} len={:x} prot={:x} flags={:x} fd={} "
+                                   "off={:x} rc={}",
+                                   Kernel::Log::hex(cpu.get_syscall_arg(ctx, 0U)),
+                                   Kernel::Log::hex(cpu.get_syscall_arg(ctx, 1U)),
+                                   Kernel::Log::hex(cpu.get_syscall_arg(ctx, 2U)),
+                                   Kernel::Log::hex(cpu.get_syscall_arg(ctx, 3U)),
+                                   static_cast<int64_t>(cpu.get_syscall_arg(ctx, 4U)),
+                                   Kernel::Log::hex(cpu.get_syscall_arg(ctx, 5U)), ret_val);
+            }
             break;
 
         case SYS_MPROTECT:
             ret_val = sys_mprotect(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                    cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U));
+            if (ret_val < 0) {
+                Kernel::Log::debug("sys", "mprotect failed addr={:x} len={:x} prot={:x} rc={}",
+                                   Kernel::Log::hex(cpu.get_syscall_arg(ctx, 0U)),
+                                   Kernel::Log::hex(cpu.get_syscall_arg(ctx, 1U)),
+                                   Kernel::Log::hex(cpu.get_syscall_arg(ctx, 2U)), ret_val);
+            }
             break;
 
         case SYS_CLONE:
@@ -588,6 +622,10 @@ class SyscallDispatcher : public HAL::TrapHandler {
             break;
 
         default:
+            Kernel::Log::debug("sys", "ENOSYS nr={} a0={:x} a1={:x} a2={:x}", syscall_num,
+                               Kernel::Log::hex(cpu.get_syscall_arg(ctx, 0U)),
+                               Kernel::Log::hex(cpu.get_syscall_arg(ctx, 1U)),
+                               Kernel::Log::hex(cpu.get_syscall_arg(ctx, 2U)));
             ret_val = ERR_ENOSYS;
             break;
         }

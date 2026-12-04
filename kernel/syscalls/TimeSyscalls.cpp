@@ -192,6 +192,35 @@ int64_t sys_clock_gettime(uint64_t clk_id, uintptr_t user_tp) noexcept {
     return Kernel::MM::copy_to_user(proc->address_space(), user_tp, &time_spec, sizeof(time_spec));
 }
 
+int64_t sys_gettimeofday(uintptr_t user_tv, uintptr_t user_tz) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    if (user_tv != 0U) {
+        const linux_timeval tv = monotonic_now().to_linux_timeval();
+        const int64_t rc =
+            Kernel::MM::copy_to_user(proc->address_space(), user_tv, &tv, sizeof(tv));
+        if (rc < 0) {
+            return rc;
+        }
+    }
+    if (user_tz != 0U) {
+        struct linux_timezone {
+            int32_t tz_minuteswest;
+            int32_t tz_dsttime;
+        };
+        const linux_timezone tz{0, 0};
+        const int64_t rc =
+            Kernel::MM::copy_to_user(proc->address_space(), user_tz, &tz, sizeof(tz));
+        if (rc < 0) {
+            return rc;
+        }
+    }
+    return 0;
+}
+
 int64_t sys_sysinfo(uintptr_t user_info) noexcept {
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {

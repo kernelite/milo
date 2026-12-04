@@ -5,6 +5,7 @@
 
 #include "hal/cpu.hpp"
 #include "mm/AddressSpace.hpp"
+#include "mm/pfa.hpp"
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
@@ -285,18 +286,38 @@ void deliver_pending_signals(HAL::CpuContext& ctx) noexcept {
         exit_current_process(128 + static_cast<int64_t>(SIG_KILL));
     }
 
-    // Flush instruction cache if fallback stack trampoline is used
-    uintptr_t tramp_paddr = 0U;
-    HAL::PageFlags tramp_flags = HAL::PageFlags::None;
-    const uintptr_t tramp_vaddr = frame_vaddr + offsetof(linux_rt_sigframe, trampoline);
-    if (proc->address_space().query_user_page(tramp_vaddr, tramp_paddr, tramp_flags)) {
-        cpu.flush_dcache_range(MM::phys_to_virt(tramp_paddr), sizeof(frame.trampoline));
-        cpu.invalidate_icache();
+    // Ensure a W^X-compliant R+X sigreturn trampoline page when SA_RESTORER is not provided
+    uintptr_t restorer_lr = 0U;
+    if ((act.flags & SA_FLAG_RESTORER) != 0ULL && act.restorer != 0ULL) {
+        restorer_lr = static_cast<uintptr_t>(act.restorer);
+    } else {
+        const auto platform = HAL::get_platform_info();
+        const uintptr_t tramp_page_vaddr = platform.user_stack_top;
+        uintptr_t existing_paddr = 0U;
+        HAL::PageFlags existing_flags = HAL::PageFlags::None;
+        if (!proc->address_space().query_user_page(tramp_page_vaddr, existing_paddr,
+                                                   existing_flags)) {
+            const uintptr_t tramp_frame = MM::alloc_frame();
+            if (tramp_frame == 0U) {
+                exit_current_process(128 + static_cast<int64_t>(SIG_KILL));
+            }
+            auto* const tramp_kva = reinterpret_cast<uint8_t*>(MM::phys_to_virt(tramp_frame));
+            for (size_t idx = 0U; idx < platform.page_size; ++idx) {
+                tramp_kva[idx] = 0U;
+            }
+            cpu.write_sigreturn_trampoline(reinterpret_cast<uint32_t*>(tramp_kva),
+                                           platform.page_size / sizeof(uint32_t));
+            cpu.flush_dcache_range(reinterpret_cast<uintptr_t>(tramp_kva), platform.page_size);
+            if (!proc->address_space().map_user_page(tramp_page_vaddr, tramp_frame,
+                                                     HAL::PageFlags::User | HAL::PageFlags::Read |
+                                                         HAL::PageFlags::Execute)) {
+                MM::free_frame(tramp_frame);
+                exit_current_process(128 + static_cast<int64_t>(SIG_KILL));
+            }
+            cpu.invalidate_icache();
+        }
+        restorer_lr = tramp_page_vaddr;
     }
-
-    const uintptr_t restorer_lr = ((act.flags & SA_FLAG_RESTORER) != 0ULL && act.restorer != 0ULL)
-                                      ? static_cast<uintptr_t>(act.restorer)
-                                      : tramp_vaddr;
 
     const uint64_t block_self =
         ((act.flags & Kernel::UAPI::SA_NODEFER) != 0ULL) ? 0ULL : (1ULL << (sig - 1U));

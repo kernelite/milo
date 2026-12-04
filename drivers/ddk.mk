@@ -13,5 +13,5 @@ DDK_CXXFLAGS := -std=c++20 -ffreestanding -fsized-deallocation -O2 -Wall -Wextra
                 -fno-use-cxa-atexit -Werror -Wpedantic -Wshadow -Wconversion \
                 -Wsign-conversion -Wnull-dereference -fno-exceptions -fno-rtti \
                 -fno-threadsafe-statics -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
-                -mcpu=cortex-a53 -mno-outline-atomics -MMD -MP -g \
+                -mcpu=cortex-a53 -mno-outline-atomics -mgeneral-regs-only -MMD -MP -g \
                 -I$(MILO_DDK_DIR)/include

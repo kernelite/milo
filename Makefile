@@ -15,11 +15,14 @@ OBJCOPY := $(PREFIX)objcopy
 BUILD_DIR          := build
 REPORTS_DIR        := $(BUILD_DIR)/reports
 INITRDS_DIR        := initrds
-BUSYBOX_ROOTFS_DIR := $(BUILD_DIR)/rootfs-busybox
-BASH_ROOTFS_DIR    := $(BUILD_DIR)/rootfs-bash
-BUSYBOX_CPIO       := $(INITRDS_DIR)/busybox.cpio
-BASH_CPIO          := $(INITRDS_DIR)/bash.cpio
-INITRD             ?= $(BUSYBOX_CPIO)
+BUSYBOX_ROOTFS_DIR     := $(BUILD_DIR)/rootfs-busybox
+BASH_ROOTFS_DIR        := $(BUILD_DIR)/rootfs-bash
+DEBIAN_BASH_ROOTFS_DIR := $(BUILD_DIR)/rootfs-debian-bash
+DEBIAN_BASH_DEBS_DIR   := $(BUILD_DIR)/debian-bash-debs
+BUSYBOX_CPIO           := $(INITRDS_DIR)/busybox.cpio
+BASH_CPIO              := $(INITRDS_DIR)/bash.cpio
+DEBIAN_BASH_CPIO       := $(INITRDS_DIR)/debian-bash.cpio
+INITRD                 ?= $(BUSYBOX_CPIO)
 
 # Freestanding C++ flags
 CXXFLAGS := -std=c++20 -ffreestanding -fsized-deallocation -O2 -Wall -Wextra -fno-use-cxa-atexit \
@@ -83,7 +86,7 @@ HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
 .PHONY: all clean distclean clean-tests run debug gdb lint format format-check lint-report license-check quality \
-        test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-hooks loc export-ddk
+        test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-hooks loc export-ddk
 
 all: $(BUILD_DIR)/$(TARGET) $(INITRD)
 
@@ -343,6 +346,27 @@ $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER
 	@cd $(BASH_ROOTFS_DIR) && find . | cpio -o -H newc > ../../$(BASH_CPIO) 2>/dev/null
 setup-bash: $(BASH_CPIO)
 
+# --- Precompiled Debian arm64 GNU Bash Initrd (initrds/debian-bash.cpio) ---
+$(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) scripts/setup_debian_bash.sh
+	@rm -rf $(DEBIAN_BASH_ROOTFS_DIR)
+	@mkdir -p $(INITRDS_DIR) $(DEBIAN_BASH_ROOTFS_DIR)/bin $(DEBIAN_BASH_ROOTFS_DIR)/lib $(DEBIAN_BASH_ROOTFS_DIR)/dev $(DEBIAN_BASH_ROOTFS_DIR)/proc $(DEBIAN_BASH_ROOTFS_DIR)/tmp
+	@echo "milo-initrd-v1" > $(DEBIAN_BASH_ROOTFS_DIR)/init.txt
+	@install -m 0755 $(BUILD_DIR)/user/hello $(DEBIAN_BASH_ROOTFS_DIR)/bin/hello
+	@for bin in hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo; do \
+		if [ -f "$(BUILD_DIR)/user/$$bin" ]; then \
+			install -m 0755 "$(BUILD_DIR)/user/$$bin" "$(DEBIAN_BASH_ROOTFS_DIR)/bin/$$bin"; \
+		fi; \
+	done
+	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
+		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(DEBIAN_BASH_ROOTFS_DIR)/lib/libc.so && \
+		ln -sf libc.so $(DEBIAN_BASH_ROOTFS_DIR)/lib/ld-musl-aarch64.so.1 && \
+		ln -sf ld-musl-aarch64.so.1 $(DEBIAN_BASH_ROOTFS_DIR)/lib/ld.so; \
+	fi
+	@bash scripts/setup_debian_bash.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_BASH_ROOTFS_DIR)
+	@cd $(DEBIAN_BASH_ROOTFS_DIR) && find . | cpio -o -H newc > ../../$(DEBIAN_BASH_CPIO) 2>/dev/null
+
+setup-debian-bash: $(DEBIAN_BASH_CPIO)
+
 -include $(DEPS)
 -include $(HOST_TEST_DEPS)
 -include $(HOST_COV_DEPS)
@@ -351,7 +375,7 @@ clean:
 	rm -rf $(BUILD_DIR)/kernel $(BUILD_DIR)/arch $(BUILD_DIR)/drivers $(DDK_EXPORT_DIR) \
 	       $(BUILD_DIR)/$(TARGET) $(BUILD_DIR)/kernel.elf \
 	       $(HOST_BUILD_DIR) $(HOST_COV_DIR) $(REPORTS_DIR) \
-	       $(BUSYBOX_ROOTFS_DIR) $(BASH_ROOTFS_DIR) arch/memory_config.hpp
+	       $(BUSYBOX_ROOTFS_DIR) $(BASH_ROOTFS_DIR) $(DEBIAN_BASH_ROOTFS_DIR) arch/memory_config.hpp
 
 distclean:
 	rm -rf $(BUILD_DIR) arch/memory_config.hpp compile_commands.json $(DISK_IMG) \

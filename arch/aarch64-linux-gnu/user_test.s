@@ -526,10 +526,10 @@ el0_user_mm_suite_start:
     add     x19, x19, #1
 13:
 
-    // 7) mmap with unaligned length (1234) -> -22 (-EINVAL)
+    // 7a) mmap with zero length (0) -> -22 (-EINVAL)
     mov     x8, #222                // SYS_MMAP
     mov     x0, #0
-    mov     x1, #1234
+    mov     x1, #0
     mov     x2, #0x3
     mov     x3, #0x22
     mov     x4, #-1
@@ -539,6 +539,24 @@ el0_user_mm_suite_start:
     b.eq    14f
     add     x19, x19, #1
 14:
+
+    // 7b) mmap with unaligned length (1234) -> rounds up to 1 page, then munmap(addr, 1234) -> 0
+    mov     x8, #222                // SYS_MMAP
+    mov     x0, #0
+    mov     x1, #1234
+    mov     x2, #0x3
+    mov     x3, #0x22
+    mov     x4, #-1
+    mov     x5, #0
+    svc     #0
+    tbnz    x0, #63, 141f
+    mov     x8, #215                // SYS_MUNMAP
+    mov     x1, #1234
+    svc     #0
+    cbz     x0, 142f
+141:
+    add     x19, x19, #1
+142:
 
     // 8) mmap without MAP_ANONYMOUS (flags = MAP_PRIVATE = 0x2) -> -22 (-EINVAL)
     mov     x8, #222                // SYS_MMAP
