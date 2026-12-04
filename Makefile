@@ -55,96 +55,22 @@ HOST_CXX       ?= g++
 HOST_BUILD_DIR := $(BUILD_DIR)/host-tests
 HOST_COV_DIR   := $(BUILD_DIR)/host-coverage
 
-HOST_CXXFLAGS := -std=c++20 -O1 -g -Wall -Wextra -Werror -Wpedantic \
-                 -fno-exceptions -fno-rtti -DHOST_TEST -DSNITCH_WITH_EXCEPTIONS=0 \
-				 -Wshadow -Wconversion -Wsign-conversion -Wnull-dereference \
-                 -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP
-HOST_LDFLAGS  := -fsanitize=address,undefined -L/usr/local/lib -lsnitch
+HOST_COMMON_CXXFLAGS := -std=c++20 -g -Wall -Wextra -Werror -Wpedantic \
+                        -Wshadow -Wconversion -Wsign-conversion -Wnull-dereference \
+                        -fno-exceptions -fno-rtti -DHOST_TEST -DSNITCH_WITH_EXCEPTIONS=0 \
+                        -MMD -MP
+HOST_COMMON_LDFLAGS  := -L/usr/local/lib -lsnitch
+
+HOST_CXXFLAGS := $(HOST_COMMON_CXXFLAGS) -O1 -fsanitize=address,undefined -fno-omit-frame-pointer
+HOST_LDFLAGS  := -fsanitize=address,undefined $(HOST_COMMON_LDFLAGS)
 HOST_INCLUDES := -Iinclude -Ikernel -Iarch/$(ARCH) -Itests/host
 
-HOST_COV_CXXFLAGS := -std=c++20 -O0 -g --coverage -Wall -Wextra -Werror -Wpedantic \
-					 -Wshadow -Wconversion -Wsign-conversion -Wnull-dereference \
-                     -fno-exceptions -fno-rtti -DHOST_TEST -DSNITCH_WITH_EXCEPTIONS=0 -MMD -MP
-HOST_COV_LDFLAGS  := --coverage -L/usr/local/lib -lsnitch
+HOST_COV_CXXFLAGS := $(HOST_COMMON_CXXFLAGS) -O0 --coverage
+HOST_COV_LDFLAGS  := --coverage $(HOST_COMMON_LDFLAGS)
 
-HOST_ONLY_TEST_SRCS := \
-    tests/host/mocks/host_hal.cpp \
-	tests/host/af_unix_test.cpp \
-    tests/host/distro_abi_test.cpp \
-    tests/host/ddk_dummy_test.cpp \
-    tests/host/ddk_kernel_services_test.cpp \
-    tests/host/file_syscalls_test.cpp \
-    tests/host/syscall_helpers_test.cpp \
-    tests/host/process_subsystem_test.cpp \
-    tests/host/cpio_duration_test.cpp \
-    tests/host/virtio_blk_test.cpp \
-    drivers/dummy/DummyDriver.cpp \
-    tests/host/socket_syscall_test.cpp \
-    tests/host/gicv2_test.cpp \
-    tests/host/pl011_uart_test.cpp \
-    tests/host/page_cache_test.cpp \
-    tests/host/vma_test.cpp \
-    tests/host/elf_interp_test.cpp \
-    tests/host/evdev_test.cpp \
-    tests/host/ext2_test.cpp \
-    tests/host/fb0_devfs_test.cpp \
-    tests/host/pfa_test.cpp \
-    tests/host/vfs_test.cpp \
-    tests/host/rootfs_test.cpp \
-    tests/host/tmpfs_test.cpp \
-    tests/host/stack_builder_test.cpp \
-    tests/host/fdt_test.cpp \
-    tests/host/log_test.cpp \
-    tests/host/fw_cfg_test.cpp \
-    tests/host/ramfb_test.cpp \
-    tests/host/virtio_ring_test.cpp \
-    tests/host/virtio_bus_test.cpp \
-    tests/host/virtio_gpu_test.cpp \
-    tests/host/virtio_input_test.cpp \
-    tests/host/virtio_net_test.cpp
-
-HOST_KERNEL_SRCS := \
-    kernel/core/log.cpp \
-    kernel/ddk/KernelPlatformServices.cpp \
-    kernel/boot/fdt.cpp \
-    kernel/drivers/irq/gicv2.cpp \
-    kernel/drivers/uart/pl011.cpp \
-    kernel/drivers/virtio/SplitVirtqueue.cpp \
-    kernel/drivers/virtio/VirtioMmioTransport.cpp \
-    kernel/drivers/virtio/VirtioMmioBus.cpp \
-    kernel/drivers/virtio/virtio_blk.cpp \
-    kernel/drivers/virtio/virtio_gpu.cpp \
-    kernel/drivers/virtio/virtio_input.cpp \
-    kernel/drivers/virtio/virtio_net.cpp \
-    kernel/drivers/firmware/fw_cfg.cpp \
-    kernel/drivers/video/framebuffer.cpp \
-    kernel/drivers/video/ramfb.cpp \
-    kernel/fs/cpio.cpp \
-    kernel/fs/PageCache.cpp \
-    kernel/fs/ext2/ext2.cpp \
-    kernel/fs/Vfs.cpp \
-    kernel/fs/rootfs/rootfs.cpp \
-    kernel/fs/devfs/devfs.cpp \
-    kernel/fs/tmpfs/tmpfs.cpp \
-    kernel/input/InputQueue.cpp \
-    kernel/ipc/Pipe.cpp \
-	kernel/net/af_unix.cpp \
-    kernel/loader/elf64.cpp \
-    kernel/loader/elf_loader.cpp \
-    kernel/mm/pfa.cpp \
-    kernel/mm/heap.cpp \
-    kernel/mm/AddressSpace.cpp \
-    kernel/process/FdTable.cpp \
-    kernel/process/Signal.cpp \
-    kernel/process/Process.cpp \
-    kernel/process/resource.cpp \
-    kernel/process/scheduler.cpp \
-    kernel/process/stack_builder.cpp \
-    kernel/process/wait_queue.cpp \
-    kernel/syscalls/FileSyscalls.cpp \
-    kernel/syscalls/SocketSyscalls.cpp \
-    kernel/syscalls/MemorySyscalls.cpp \
-    kernel/syscalls/SyscallHelpers.cpp
+HOST_TEST_CASE_SRCS := $(sort $(wildcard tests/host/*.cpp) $(wildcard tests/host/mocks/*.cpp))
+HOST_ONLY_TEST_SRCS := $(HOST_TEST_CASE_SRCS) $(DRIVER_SRCS)
+HOST_KERNEL_SRCS    := $(KERNEL_CORE_SRCS)
 
 HOST_TEST_SRCS      := $(HOST_ONLY_TEST_SRCS) $(HOST_KERNEL_SRCS)
 HOST_ONLY_TEST_OBJS := $(patsubst %.cpp, $(HOST_BUILD_DIR)/%.o, $(HOST_ONLY_TEST_SRCS))
@@ -195,23 +121,20 @@ $(BUILD_DIR)/%.o: %.s
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) $< -o $@
 
-# --- Host Unit Tests (snitch) ---
-$(HOST_BUILD_DIR)/%.o: %.cpp arch/memory_config.hpp
-	@mkdir -p $(dir $@)
-	$(HOST_CXX) $(HOST_CXXFLAGS) $(HOST_INCLUDES) -c $< -o $@
+# --- Host Unit Tests (snitch) & Coverage (gcov) ---
+# Arguments are variable names to avoid splitting flag lists that contain commas.
+define define_host_variant
+$($(1))/%.o: %.cpp arch/memory_config.hpp
+	@mkdir -p $$(dir $$@)
+	$$(HOST_CXX) $$($(4)) $$(HOST_INCLUDES) -c $$< -o $$@
 
-$(HOST_TEST_BIN): $(HOST_TEST_OBJS)
-	@mkdir -p $(dir $@)
-	$(HOST_CXX) $^ $(HOST_LDFLAGS) -o $@
+$($(2)): $($(3))
+	@mkdir -p $$(dir $$@)
+	$$(HOST_CXX) $$^ $$($(5)) -o $$@
+endef
 
-# --- Host Test Coverage (gcov instrumentation) ---
-$(HOST_COV_DIR)/%.o: %.cpp arch/memory_config.hpp
-	@mkdir -p $(dir $@)
-	$(HOST_CXX) $(HOST_COV_CXXFLAGS) $(HOST_INCLUDES) -c $< -o $@
-
-$(HOST_COV_BIN): $(HOST_COV_OBJS)
-	@mkdir -p $(dir $@)
-	$(HOST_CXX) $^ $(HOST_COV_LDFLAGS) -o $@
+$(eval $(call define_host_variant,HOST_BUILD_DIR,HOST_TEST_BIN,HOST_TEST_OBJS,HOST_CXXFLAGS,HOST_LDFLAGS))
+$(eval $(call define_host_variant,HOST_COV_DIR,HOST_COV_BIN,HOST_COV_OBJS,HOST_COV_CXXFLAGS,HOST_COV_LDFLAGS))
 
 # --- Unified Test Execution & Reporting ---
 test-host: $(HOST_TEST_BIN) $(HOST_COV_BIN)
@@ -475,10 +398,10 @@ gdb: $(BUILD_DIR)/kernel.elf
 
 # Find all project source/header files for formatting/linting targets
 HDRS := $(shell find include kernel arch tests drivers -name '*.hpp' -o -name '*.h' 2>/dev/null)
-TEST_FORMAT_SRCS := $(shell find tests -name '*.cpp' 2>/dev/null)
+TEST_FORMAT_SRCS := $(HOST_TEST_CASE_SRCS)
 
 # --- Compilation Database Generation (incremental, without clean rebuilds) ---
-compile_commands.json: Makefile kernel/kernel.mk arch/$(ARCH)/arch.mk arch/memory_config.hpp scripts/generate_compile_commands.py
+compile_commands.json: Makefile kernel/kernel.mk arch/$(ARCH)/arch.mk arch/memory_config.hpp scripts/generate_compile_commands.py tests/host tests/host/mocks kernel/shell/tests
 	@echo "[COMPILE-DB] Updating compile_commands.json..."
 	@python3 scripts/generate_compile_commands.py \
 		--cxx "$(CXX)" \
