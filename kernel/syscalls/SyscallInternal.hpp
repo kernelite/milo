@@ -130,6 +130,7 @@ void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) 
 
 // Process lifecycle & job-control syscalls (ProcessSyscalls.cpp)
 [[noreturn]] void sys_exit(uint64_t raw_status) noexcept;
+[[noreturn]] void sys_exit_group(uint64_t raw_status) noexcept;
 [[nodiscard]] int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_stack,
                                 uintptr_t parent_tid, uint64_t tls, uintptr_t child_tid) noexcept;
 [[nodiscard]] int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user_argv,
@@ -137,7 +138,10 @@ void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) 
 [[nodiscard]] int64_t sys_wait4(int32_t target_pid, uintptr_t user_wstatus, uint64_t options,
                                 uintptr_t user_rusage) noexcept;
 [[nodiscard]] int64_t sys_getpid() noexcept;
+[[nodiscard]] int64_t sys_gettid() noexcept;
 [[nodiscard]] int64_t sys_getppid() noexcept;
+[[nodiscard]] int64_t sys_tkill(int32_t tid, uint64_t sig) noexcept;
+[[nodiscard]] int64_t sys_tgkill(int32_t tgid, int32_t tid, uint64_t sig) noexcept;
 [[nodiscard]] int64_t sys_set_tid_address(uintptr_t tidptr) noexcept;
 [[nodiscard]] int64_t sys_setpgid(int32_t raw_pid, int32_t raw_pgid) noexcept;
 [[nodiscard]] int64_t sys_getpgid(int32_t raw_pid) noexcept;
@@ -194,5 +198,21 @@ void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) 
 [[nodiscard]] int64_t sys_pselect6(int32_t nfds, uintptr_t user_rfds, uintptr_t user_wfds,
                                    uintptr_t user_efds, uintptr_t user_tmo,
                                    uintptr_t user_sigpack) noexcept;
+[[nodiscard]] int64_t sys_memfd_create(uintptr_t user_name, uint32_t flags) noexcept;
+
+// Event loop syscalls (EventSyscalls.cpp)
+[[nodiscard]] int64_t sys_eventfd2(uint32_t initval, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_epoll_create1(uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_epoll_ctl(int32_t epfd, int32_t op, int32_t target_fd,
+                                    uintptr_t user_event) noexcept;
+[[nodiscard]] int64_t sys_epoll_pwait(int32_t epfd, uintptr_t user_events, int32_t maxevents,
+                                      int32_t timeout_ms, uintptr_t user_sigmask,
+                                      uint64_t sigsetsize) noexcept;
+[[nodiscard]] int64_t sys_timerfd_create(int32_t clockid, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_timerfd_settime(int32_t fd, uint32_t flags, uintptr_t user_new_value,
+                                          uintptr_t user_old_value) noexcept;
+[[nodiscard]] int64_t sys_timerfd_gettime(int32_t fd, uintptr_t user_curr_value) noexcept;
+[[nodiscard]] int64_t sys_futex(uintptr_t uaddr, uint32_t op, uint32_t val, uintptr_t user_timeout,
+                                uintptr_t uaddr2, uint32_t val3) noexcept;
 
 } // namespace Kernel::Syscalls

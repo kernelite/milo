@@ -15,6 +15,10 @@ namespace {
 
 // Linux AArch64 Syscall Numbers
 constexpr uint64_t SYS_GETCWD = 17U;
+constexpr uint64_t SYS_EVENTFD2 = 19U;
+constexpr uint64_t SYS_EPOLL_CREATE1 = 20U;
+constexpr uint64_t SYS_EPOLL_CTL = 21U;
+constexpr uint64_t SYS_EPOLL_PWAIT = 22U;
 constexpr uint64_t SYS_DUP = 23U;
 constexpr uint64_t SYS_DUP3 = 24U;
 constexpr uint64_t SYS_FCNTL = 25U;
@@ -45,15 +49,21 @@ constexpr uint64_t SYS_NEWFSTATAT = 79U;
 constexpr uint64_t SYS_FSTAT = 80U;
 constexpr uint64_t SYS_FSYNC = 82U;
 constexpr uint64_t SYS_FDATASYNC = 83U;
+constexpr uint64_t SYS_TIMERFD_CREATE = 85U;
+constexpr uint64_t SYS_TIMERFD_SETTIME = 86U;
+constexpr uint64_t SYS_TIMERFD_GETTIME = 87U;
 constexpr uint64_t SYS_UTIMENSAT = 88U;
 constexpr uint64_t SYS_EXIT = 93U;
 constexpr uint64_t SYS_EXIT_GROUP = 94U;
 constexpr uint64_t SYS_SET_TID_ADDRESS = 96U;
+constexpr uint64_t SYS_FUTEX = 98U;
 constexpr uint64_t SYS_SET_ROBUST_LIST = 99U;
 constexpr uint64_t SYS_NANOSLEEP = 101U;
 constexpr uint64_t SYS_CLOCK_GETTIME = 113U;
 constexpr uint64_t SYS_SCHED_YIELD = 124U;
 constexpr uint64_t SYS_KILL = 129U;
+constexpr uint64_t SYS_TKILL = 130U;
+constexpr uint64_t SYS_TGKILL = 131U;
 constexpr uint64_t SYS_RT_SIGACTION = 134U;
 constexpr uint64_t SYS_RT_SIGPROCMASK = 135U;
 constexpr uint64_t SYS_RT_SIGRETURN = 139U;
@@ -72,6 +82,7 @@ constexpr uint64_t SYS_GETUID = 174U;
 constexpr uint64_t SYS_GETEUID = 175U;
 constexpr uint64_t SYS_GETGID = 176U;
 constexpr uint64_t SYS_GETEGID = 177U;
+constexpr uint64_t SYS_GETTID = 178U;
 constexpr uint64_t SYS_SYSINFO = 179U;
 constexpr uint64_t SYS_SOCKET = 198U;
 constexpr uint64_t SYS_SOCKETPAIR = 199U;
@@ -99,6 +110,7 @@ constexpr uint64_t SYS_WAIT4 = 260U;
 constexpr uint64_t SYS_PRLIMIT64 = 261U;
 constexpr uint64_t SYS_RENAMEAT2 = 276U;
 constexpr uint64_t SYS_GETRANDOM = 278U;
+constexpr uint64_t SYS_MEMFD_CREATE = 279U;
 constexpr uint64_t SYS_FACCESSAT2 = 439U;
 
 } // namespace
@@ -121,6 +133,32 @@ class SyscallDispatcher : public HAL::TrapHandler {
         case SYS_GETCWD:
             ret_val = sys_getcwd(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                  cpu.get_syscall_arg(ctx, 1U));
+            break;
+
+        case SYS_EVENTFD2:
+            ret_val = sys_eventfd2(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                   static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_EPOLL_CREATE1:
+            ret_val = sys_epoll_create1(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)));
+            break;
+
+        case SYS_EPOLL_CTL:
+            ret_val = sys_epoll_ctl(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_EPOLL_PWAIT:
+            ret_val = sys_epoll_pwait(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)), cpu.get_syscall_arg(ctx, 5U));
             break;
 
         case SYS_DUP:
@@ -313,6 +351,26 @@ class SyscallDispatcher : public HAL::TrapHandler {
             ret_val = sys_fsync(cpu.get_syscall_arg(ctx, 0U), 1);
             break;
 
+        case SYS_TIMERFD_CREATE:
+            ret_val = sys_timerfd_create(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_TIMERFD_SETTIME:
+            ret_val = sys_timerfd_settime(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_TIMERFD_GETTIME:
+            ret_val = sys_timerfd_gettime(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
         case SYS_UTIMENSAT:
             ret_val = sys_utimensat(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
@@ -321,11 +379,22 @@ class SyscallDispatcher : public HAL::TrapHandler {
             break;
 
         case SYS_EXIT:
-        case SYS_EXIT_GROUP:
             sys_exit(cpu.get_syscall_arg(ctx, 0U));
+
+        case SYS_EXIT_GROUP:
+            sys_exit_group(cpu.get_syscall_arg(ctx, 0U));
 
         case SYS_SET_TID_ADDRESS:
             ret_val = sys_set_tid_address(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)));
+            break;
+
+        case SYS_FUTEX:
+            ret_val = sys_futex(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U)),
+                                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)),
+                                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)),
+                                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 5U)));
             break;
 
         case SYS_SET_ROBUST_LIST:
@@ -351,6 +420,19 @@ class SyscallDispatcher : public HAL::TrapHandler {
             ret_val =
                 sys_kill(static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
                          cpu.get_syscall_arg(ctx, 1U));
+            break;
+
+        case SYS_TKILL:
+            ret_val =
+                sys_tkill(static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                          cpu.get_syscall_arg(ctx, 1U));
+            break;
+
+        case SYS_TGKILL:
+            ret_val = sys_tgkill(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))),
+                cpu.get_syscall_arg(ctx, 2U));
             break;
 
         case SYS_RT_SIGACTION:
@@ -425,6 +507,10 @@ class SyscallDispatcher : public HAL::TrapHandler {
         case SYS_GETGID:
         case SYS_GETEGID:
             ret_val = 0;
+            break;
+
+        case SYS_GETTID:
+            ret_val = sys_gettid();
             break;
 
         case SYS_SYSINFO:
@@ -619,6 +705,11 @@ class SyscallDispatcher : public HAL::TrapHandler {
         case SYS_GETRANDOM:
             ret_val = sys_getrandom(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                     cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_MEMFD_CREATE:
+            ret_val = sys_memfd_create(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                       static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
             break;
 
         default:

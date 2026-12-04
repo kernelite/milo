@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "fs/devfs/devfs.hpp"
+#include "fs/tmpfs/tmpfs.hpp"
 #include "hal/platform.hpp"
 #include "ipc/Pipe.hpp"
 #include "syscalls/SyscallInternal.hpp"
@@ -1658,6 +1659,44 @@ int64_t sys_pselect6(int32_t nfds, uintptr_t user_rfds, uintptr_t user_wfds, uin
 
         wait_for_event_or_tick();
     }
+}
+
+int64_t sys_memfd_create(uintptr_t user_name, uint32_t flags) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if ((flags & ~(Kernel::UAPI::MFD_CLOEXEC | Kernel::UAPI::MFD_ALLOW_SEALING)) != 0U) {
+        return ERR_EINVAL;
+    }
+
+    char name_buf[250]{};
+    size_t name_len = 0U;
+    const int64_t copy_rc = copy_user_cstring(proc->address_space().root_paddr(), user_name,
+                                              name_buf, sizeof(name_buf), name_len);
+    if (copy_rc < 0) {
+        return copy_rc;
+    }
+    (void)name_len;
+
+    const int fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
+    if (fd < 0) {
+        return fd;
+    }
+
+    Kernel::FS::File* memfd_file = nullptr;
+    const int32_t rc = Kernel::FS::tmpfs_create_anon_file(Kernel::FS::kOpenReadWrite, &memfd_file);
+    if (rc != Kernel::FS::kOk || memfd_file == nullptr) {
+        return (rc != Kernel::FS::kOk) ? rc : ERR_ENOMEM;
+    }
+
+    const uint32_t fd_flags =
+        ((flags & Kernel::UAPI::MFD_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
+    if (!proc->fds().install(static_cast<size_t>(fd), memfd_file, fd_flags)) {
+        (void)Kernel::FS::vfs_close(memfd_file);
+        return ERR_EMFILE;
+    }
+    return fd;
 }
 
 } // namespace Kernel::Syscalls

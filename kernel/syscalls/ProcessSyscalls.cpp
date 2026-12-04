@@ -88,6 +88,22 @@ int64_t sys_setsid() noexcept {
     Kernel::Log::debug(kSysProcTag, "sys_exit pid={} raw={:x} code={}",
                        (cur != nullptr) ? cur->pid() : 0U, Kernel::Log::hex(raw_status), exit_code);
     if (cur != nullptr) {
+        Kernel::Process::exit_current_thread(exit_code);
+    }
+    HAL::get_cpu().return_to_kernel(exit_code);
+    while (true) {
+        HAL::get_cpu().halt();
+    }
+}
+
+[[noreturn]] void sys_exit_group(uint64_t raw_status) noexcept {
+    const auto exit_code =
+        static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(raw_status)));
+    const auto* const cur = Kernel::Process::Process::current();
+    Kernel::Log::debug(kSysProcTag, "sys_exit_group pid={} tgid={} raw={:x} code={}",
+                       (cur != nullptr) ? cur->pid() : 0U, (cur != nullptr) ? cur->tgid() : 0U,
+                       Kernel::Log::hex(raw_status), exit_code);
+    if (cur != nullptr) {
         Kernel::Process::exit_current_process(exit_code);
     }
     HAL::get_cpu().return_to_kernel(exit_code);
@@ -98,7 +114,43 @@ int64_t sys_setsid() noexcept {
 
 int64_t sys_getpid() noexcept {
     const auto* const proc = Kernel::Process::Process::current();
+    return (proc != nullptr) ? static_cast<int64_t>(proc->tgid()) : 0;
+}
+
+int64_t sys_gettid() noexcept {
+    const auto* const proc = Kernel::Process::Process::current();
     return (proc != nullptr) ? static_cast<int64_t>(proc->pid()) : 0;
+}
+
+int64_t sys_tkill(int32_t tid, uint64_t sig) noexcept {
+    if (tid <= 0 || sig > 64ULL) {
+        return ERR_EINVAL;
+    }
+    auto* const target = Kernel::Process::Process::find_by_pid(static_cast<uint32_t>(tid));
+    if (target == nullptr || target->state() == Kernel::Process::ProcessState::Unused ||
+        target->state() == Kernel::Process::ProcessState::Zombie) {
+        return ERR_ESRCH;
+    }
+    if (sig != 0ULL) {
+        Kernel::Process::send_signal(*target, static_cast<uint32_t>(sig));
+    }
+    return 0;
+}
+
+int64_t sys_tgkill(int32_t tgid, int32_t tid, uint64_t sig) noexcept {
+    if (tgid <= 0 || tid <= 0 || sig > 64ULL) {
+        return ERR_EINVAL;
+    }
+    auto* const target = Kernel::Process::Process::find_by_pid(static_cast<uint32_t>(tid));
+    if (target == nullptr || target->tgid() != static_cast<uint32_t>(tgid) ||
+        target->state() == Kernel::Process::ProcessState::Unused ||
+        target->state() == Kernel::Process::ProcessState::Zombie) {
+        return ERR_ESRCH;
+    }
+    if (sig != 0ULL) {
+        Kernel::Process::send_signal(*target, static_cast<uint32_t>(sig));
+    }
+    return 0;
 }
 
 int64_t sys_getppid() noexcept {
@@ -202,17 +254,70 @@ int64_t sys_set_tid_address(uintptr_t tidptr) noexcept {
 
 int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_stack,
                   uintptr_t parent_tid, uint64_t tls, uintptr_t child_tid) noexcept {
-    (void)tls;
-
     auto* const parent = Kernel::Process::Process::current();
     if (parent == nullptr) {
         return ERR_EINVAL;
     }
 
+    const bool is_thread_clone = (flags & CLONE_THREAD) != 0ULL;
+    if (is_thread_clone) {
+        constexpr uint64_t REQUIRED_THREAD_FLAGS =
+            CLONE_VM | CLONE_THREAD | CLONE_FILES | CLONE_SIGHAND;
+        constexpr uint64_t ALLOWED_THREAD_FLAGS =
+            REQUIRED_THREAD_FLAGS | CLONE_FS | CLONE_SETTLS | CLONE_SYSVSEM | CLONE_PARENT_SETTID |
+            CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID | CLONE_DETACHED | CSIGNAL_MASK;
+        if ((flags & REQUIRED_THREAD_FLAGS) != REQUIRED_THREAD_FLAGS ||
+            (flags & ~ALLOWED_THREAD_FLAGS) != 0ULL) {
+            return ERR_EINVAL;
+        }
+        if (child_stack == 0U || child_stack >= Kernel::MM::user_addr_space_limit()) {
+            return ERR_EINVAL;
+        }
+        if (Kernel::Process::Process::active_count() >= parent->rlim_nproc().rlim_cur) {
+            return ERR_EAGAIN;
+        }
+
+        auto* const thread = Kernel::Process::Process::create_thread(*parent);
+        if (thread == nullptr) {
+            return ERR_EAGAIN;
+        }
+
+        const auto tid_s32 = static_cast<int32_t>(thread->pid());
+        if ((flags & CLONE_PARENT_SETTID) != 0ULL && parent_tid != 0U) {
+            if (Kernel::MM::copy_to_user(parent->address_space(), parent_tid, &tid_s32,
+                                         sizeof(tid_s32)) < 0) {
+                Kernel::Process::Process::destroy(*thread);
+                return ERR_EFAULT;
+            }
+        }
+        if ((flags & CLONE_CHILD_SETTID) != 0ULL && child_tid != 0U) {
+            if (Kernel::MM::copy_to_user(thread->address_space(), child_tid, &tid_s32,
+                                         sizeof(tid_s32)) < 0) {
+                Kernel::Process::Process::destroy(*thread);
+                return ERR_EFAULT;
+            }
+        }
+        if ((flags & CLONE_CHILD_CLEARTID) != 0ULL) {
+            thread->set_clear_child_tid(child_tid);
+        }
+
+        auto& cpu = HAL::get_cpu();
+        thread->context() = parent_ctx;
+        cpu.set_user_stack_pointer(thread->context(), child_stack);
+        if ((flags & CLONE_SETTLS) != 0ULL) {
+            cpu.set_user_tls_pointer(thread->context(), static_cast<uintptr_t>(tls));
+        }
+        cpu.set_syscall_return(thread->context(), 0);
+        thread->set_kctx_initialized(false);
+        Kernel::Scheduler::enqueue(thread);
+        return static_cast<int64_t>(thread->pid());
+    }
+
     constexpr uint64_t UNSUPPORTED_CLONE_FLAGS =
         CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_VFORK | CLONE_THREAD;
-    constexpr uint64_t ALLOWED_CLONE_FLAGS =
-        CSIGNAL_MASK | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID;
+    constexpr uint64_t ALLOWED_CLONE_FLAGS = CSIGNAL_MASK | CLONE_PARENT_SETTID |
+                                             CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID |
+                                             CLONE_SETTLS;
 
     if ((flags & UNSUPPORTED_CLONE_FLAGS) != 0ULL || (flags & ~ALLOWED_CLONE_FLAGS) != 0ULL) {
         return ERR_EINVAL;
@@ -231,7 +336,7 @@ int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_s
         return ERR_EAGAIN;
     }
 
-    auto* const child = Kernel::Process::Process::create(parent->pid());
+    auto* const child = Kernel::Process::Process::create(parent->tgid());
     if (child == nullptr) {
         return ERR_EAGAIN;
     }
@@ -280,11 +385,17 @@ int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_s
             return ERR_EFAULT;
         }
     }
+    if ((flags & CLONE_CHILD_CLEARTID) != 0ULL) {
+        child->set_clear_child_tid(child_tid);
+    }
 
     auto& cpu = HAL::get_cpu();
     child->context() = parent_ctx;
     if (child_stack != 0U) {
         cpu.set_user_stack_pointer(child->context(), child_stack);
+    }
+    if ((flags & CLONE_SETTLS) != 0ULL) {
+        cpu.set_user_tls_pointer(child->context(), static_cast<uintptr_t>(tls));
     }
     cpu.set_syscall_return(child->context(), 0);
     child->set_kctx_initialized(false);
@@ -657,10 +768,11 @@ int64_t sys_wait4(int32_t target_pid, uintptr_t user_wstatus, uint64_t options,
 
         for (auto* candidate = Kernel::Process::Process::list_head(); candidate != nullptr;
              candidate = candidate->next_global()) {
-            if (candidate->state() == Kernel::Process::ProcessState::Unused) {
+            if (candidate->state() == Kernel::Process::ProcessState::Unused ||
+                candidate->is_thread()) {
                 continue;
             }
-            if (candidate->ppid() != parent->pid()) {
+            if (candidate->ppid() != parent->tgid()) {
                 continue;
             }
             if (target_pid > 0 && candidate->pid() != static_cast<uint32_t>(target_pid)) {

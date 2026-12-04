@@ -1354,6 +1354,7 @@ int32_t devfs_init_and_mount() noexcept {
         return reg_res;
     }
     (void)devfs_ensure_subdir("input", 0755U);
+    (void)devfs_ensure_subdir("shm", 01777U);
     devfs_register_fb0();
     return kOk;
 }

@@ -16,6 +16,8 @@
 #undef SOCK_CLOEXEC
 #undef MSG_DONTWAIT
 #undef MSG_NOSIGNAL
+#undef MSG_CTRUNC
+#undef MSG_CMSG_CLOEXEC
 #undef SHUT_RD
 #undef SHUT_WR
 #undef SHUT_RDWR
@@ -37,8 +39,15 @@ inline constexpr int32_t SOCK_NONBLOCK = 0x800;
 inline constexpr int32_t SOCK_CLOEXEC = 0x80000;
 
 // Message flags
+inline constexpr int32_t MSG_CTRUNC = 0x08;
 inline constexpr int32_t MSG_DONTWAIT = 0x40;
 inline constexpr int32_t MSG_NOSIGNAL = 0x4000;
+inline constexpr int32_t MSG_CMSG_CLOEXEC = 0x40000000;
+
+constexpr size_t cmsg_align(size_t len) noexcept {
+    constexpr size_t kAlign = sizeof(size_t);
+    return (len + kAlign - 1U) & ~(kAlign - 1U);
+}
 
 // shutdown() how constants
 inline constexpr int32_t SHUT_RD = 0;

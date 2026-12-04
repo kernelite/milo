@@ -632,6 +632,10 @@ void AddressSpaceBackend::destroy_root(uintptr_t root_paddr) noexcept {
 
 } // namespace HAL
 
+namespace {
+uint64_t g_mock_timer_ticks = 0ULL;
+} // namespace
+
 namespace HAL::Platform {
 
 uint64_t timer_frequency_hz() noexcept {
@@ -639,7 +643,7 @@ uint64_t timer_frequency_hz() noexcept {
 }
 
 uint64_t timer_counter_ticks() noexcept {
-    return 0ULL;
+    return g_mock_timer_ticks;
 }
 
 void init_irq_controller() noexcept {}
@@ -708,7 +712,7 @@ uint64_t GenericTimer::frequency_hz() noexcept {
 }
 
 uint64_t GenericTimer::counter_ticks() noexcept {
-    return 0ULL;
+    return g_mock_timer_ticks;
 }
 
 } // namespace HAL::QemuVirt
@@ -728,6 +732,7 @@ void reset_host_hal() noexcept {
         entry = MockPageMapping{};
     }
     g_current_root = 0U;
+    g_mock_timer_ticks = 0ULL;
     g_fail_create_root = false;
     g_map_calls_remaining = static_cast<size_t>(-1);
     g_stats = MockStats{};
@@ -741,6 +746,10 @@ void set_fail_create_root(bool should_fail) noexcept {
 
 void set_fail_map_after(size_t successful_maps_before_failure) noexcept {
     g_map_calls_remaining = successful_maps_before_failure;
+}
+
+void advance_timer_ticks(uint64_t ticks) noexcept {
+    g_mock_timer_ticks += ticks;
 }
 
 MockStats get_mock_stats() noexcept {

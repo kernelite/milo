@@ -12,6 +12,7 @@
 #include "process/stack_builder.hpp"
 #include "process/wait_queue.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -26,10 +27,20 @@ constexpr size_t MAX_PATH_LEN = 256U;
 
 enum class ProcessState : uint8_t { Unused = 0, Ready, Running, Blocked, Stopped, Zombie };
 
+struct SharedProcessState {
+    std::atomic<uint32_t> refs{1U};
+    MM::AddressSpace address_space;
+    FdTable fds;
+    SignalTable signals;
+    uintptr_t brk_start{0U};
+    uintptr_t brk_current{0U};
+    uintptr_t mmap_next_vaddr{0U};
+};
+
 class Process {
   public:
     Process() = default;
-    ~Process() noexcept;
+    ~Process() noexcept = default;
 
     Process(const Process&) = delete;
     Process& operator=(const Process&) = delete;
@@ -38,6 +49,7 @@ class Process {
 
     // --- Static Lifecycle & Global Process Table ---
     [[nodiscard]] static Process* create(uint32_t ppid = 0U) noexcept;
+    [[nodiscard]] static Process* create_thread(Process& parent) noexcept;
     static void destroy(Process& proc) noexcept;
     [[nodiscard]] static Process* find_by_pid(uint32_t pid) noexcept;
     [[nodiscard]] static Process* list_head() noexcept;
@@ -48,6 +60,8 @@ class Process {
 
     // --- Identity & Job Control ---
     [[nodiscard]] constexpr uint32_t pid() const noexcept { return m_pid; }
+    [[nodiscard]] constexpr uint32_t tgid() const noexcept { return m_tgid; }
+    [[nodiscard]] constexpr bool is_thread() const noexcept { return m_is_thread; }
     [[nodiscard]] constexpr uint32_t ppid() const noexcept { return m_ppid; }
     constexpr void set_ppid(uint32_t new_ppid) noexcept { m_ppid = new_ppid; }
 
@@ -89,16 +103,18 @@ class Process {
     [[nodiscard]] constexpr size_t cstime() const noexcept { return m_cstime; }
 
     // --- Memory, Stack, Resource Limits & Paths ---
-    [[nodiscard]] MM::AddressSpace& address_space() noexcept { return m_address_space; }
-    [[nodiscard]] const MM::AddressSpace& address_space() const noexcept { return m_address_space; }
+    [[nodiscard]] MM::AddressSpace& address_space() noexcept { return m_shared->address_space; }
+    [[nodiscard]] const MM::AddressSpace& address_space() const noexcept {
+        return m_shared->address_space;
+    }
 
-    [[nodiscard]] constexpr uintptr_t brk_start() const noexcept { return m_brk_start; }
-    constexpr void set_brk_start(uintptr_t addr) noexcept { m_brk_start = addr; }
-    [[nodiscard]] constexpr uintptr_t brk_current() const noexcept { return m_brk_current; }
-    constexpr void set_brk_current(uintptr_t addr) noexcept { m_brk_current = addr; }
+    [[nodiscard]] uintptr_t brk_start() const noexcept { return m_shared->brk_start; }
+    void set_brk_start(uintptr_t addr) noexcept { m_shared->brk_start = addr; }
+    [[nodiscard]] uintptr_t brk_current() const noexcept { return m_shared->brk_current; }
+    void set_brk_current(uintptr_t addr) noexcept { m_shared->brk_current = addr; }
 
-    [[nodiscard]] constexpr uintptr_t mmap_next_vaddr() const noexcept { return m_mmap_next_vaddr; }
-    constexpr void set_mmap_next_vaddr(uintptr_t addr) noexcept { m_mmap_next_vaddr = addr; }
+    [[nodiscard]] uintptr_t mmap_next_vaddr() const noexcept { return m_shared->mmap_next_vaddr; }
+    void set_mmap_next_vaddr(uintptr_t addr) noexcept { m_shared->mmap_next_vaddr = addr; }
 
     [[nodiscard]] constexpr uintptr_t entry_point() const noexcept { return m_entry_point; }
     constexpr void set_entry_point(uintptr_t addr) noexcept { m_entry_point = addr; }
@@ -136,11 +152,11 @@ class Process {
     constexpr void set_clear_child_tid(uintptr_t tidptr) noexcept { m_clear_child_tid = tidptr; }
 
     // --- Subsystem Accessors & Execution ---
-    [[nodiscard]] FdTable& fds() noexcept { return m_fds; }
-    [[nodiscard]] const FdTable& fds() const noexcept { return m_fds; }
+    [[nodiscard]] FdTable& fds() noexcept { return m_shared->fds; }
+    [[nodiscard]] const FdTable& fds() const noexcept { return m_shared->fds; }
 
-    [[nodiscard]] SignalTable& signals() noexcept { return m_signals; }
-    [[nodiscard]] const SignalTable& signals() const noexcept { return m_signals; }
+    [[nodiscard]] SignalTable& signals() noexcept { return m_shared->signals; }
+    [[nodiscard]] const SignalTable& signals() const noexcept { return m_shared->signals; }
 
     [[nodiscard]] WaitQueue& child_wait_queue() noexcept { return m_child_wait_queue; }
     [[nodiscard]] const WaitQueue& child_wait_queue() const noexcept { return m_child_wait_queue; }
@@ -205,19 +221,15 @@ class Process {
     uint64_t m_rlim_nofile_max{DEFAULT_RLIMIT_NOFILE_MAX};
     uint64_t m_rlim_nproc_cur{0ULL};
     uint64_t m_rlim_nproc_max{0ULL};
-    MM::AddressSpace m_address_space;
+    SharedProcessState* m_shared{nullptr};
     uintptr_t m_kstack_paddr{0U};
     uintptr_t m_kstack_top{0U};
     uintptr_t m_entry_point{0U};
-    uintptr_t m_brk_start{0U};
-    uintptr_t m_brk_current{0U};
-    uintptr_t m_mmap_next_vaddr{0U};
     uintptr_t m_clear_child_tid{0U};
     UserStack m_user_stack{};
     WaitQueue m_child_wait_queue;
-    SignalTable m_signals;
-    FdTable m_fds;
     uint32_t m_pid{0U};
+    uint32_t m_tgid{0U};
     uint32_t m_ppid{0U};
     uint32_t m_pgid{0U};
     uint32_t m_sid{0U};
@@ -225,6 +237,7 @@ class Process {
     uint32_t m_timeslice{0U};
     uint32_t m_stop_signal{0U};
     ProcessState m_state{ProcessState::Unused};
+    bool m_is_thread{false};
     bool m_stop_reported{false};
     bool m_continued{false};
     bool m_kctx_initialized{false};
@@ -263,6 +276,7 @@ inline int64_t enter_user_context(const HAL::CpuContext* ctx) noexcept {
     return HAL::get_cpu().enter_user_context(*ctx);
 }
 
+[[noreturn]] void exit_current_thread(int64_t exit_code) noexcept;
 [[noreturn]] void exit_current_process(int64_t exit_code) noexcept;
 
 } // namespace Kernel::Process

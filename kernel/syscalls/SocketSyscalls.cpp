@@ -790,6 +790,167 @@ int64_t sys_shutdown(uint64_t raw_fd, int32_t how) noexcept {
     return sock->shutdown_rw(how);
 }
 
+namespace {
+
+void release_rights_batch_files(Kernel::Net::UnixRightsBatch& batch) noexcept {
+    for (size_t idx = 0U; idx < batch.count && idx < Kernel::Net::kUnixMaxRightsPerMsg; ++idx) {
+        if (batch.files[idx] != nullptr) {
+            (void)Kernel::FS::vfs_close(batch.files[idx]);
+            batch.files[idx] = nullptr;
+        }
+    }
+    batch.count = 0U;
+    batch.byte_pos = 0ULL;
+}
+
+int64_t parse_scm_rights_from_user(Kernel::Process::Process& proc, uintptr_t root_paddr,
+                                   const linux_msghdr& msg,
+                                   Kernel::Net::UnixRightsBatch& out_rights) noexcept {
+    out_rights = Kernel::Net::UnixRightsBatch{};
+    const auto ctrl_addr = reinterpret_cast<uintptr_t>(msg.msg_control);
+    const size_t ctrl_len = msg.msg_controllen;
+    if (ctrl_addr == 0U || ctrl_len == 0U) {
+        return 0;
+    }
+    if (ctrl_len > 4096U) {
+        return ERR_EINVAL;
+    }
+
+    size_t off = 0U;
+    while (off + sizeof(linux_cmsghdr) <= ctrl_len) {
+        linux_cmsghdr cmsg{};
+        if (Kernel::MM::copy_from_user(root_paddr, &cmsg, ctrl_addr + off, sizeof(cmsg)) < 0) {
+            release_rights_batch_files(out_rights);
+            return ERR_EFAULT;
+        }
+        if (cmsg.cmsg_len < sizeof(linux_cmsghdr) || cmsg.cmsg_len > (ctrl_len - off)) {
+            release_rights_batch_files(out_rights);
+            return ERR_EINVAL;
+        }
+
+        if (cmsg.cmsg_level == Kernel::UAPI::SOL_SOCKET &&
+            cmsg.cmsg_type == Kernel::UAPI::SCM_RIGHTS) {
+            const size_t data_len = cmsg.cmsg_len - sizeof(linux_cmsghdr);
+            const size_t num_fds = data_len / sizeof(int32_t);
+            if (out_rights.count + num_fds > Kernel::Net::kUnixMaxRightsPerMsg) {
+                release_rights_batch_files(out_rights);
+                return ERR_EINVAL;
+            }
+            for (size_t i = 0U; i < num_fds; ++i) {
+                int32_t raw_fd = -1;
+                const uintptr_t fd_uaddr =
+                    ctrl_addr + off + sizeof(linux_cmsghdr) + (i * sizeof(int32_t));
+                if (Kernel::MM::copy_from_user(root_paddr, &raw_fd, fd_uaddr, sizeof(raw_fd)) < 0) {
+                    release_rights_batch_files(out_rights);
+                    return ERR_EFAULT;
+                }
+                if (raw_fd < 0) {
+                    release_rights_batch_files(out_rights);
+                    return ERR_EBADF;
+                }
+                Kernel::FS::File* const file = proc.fds().get_file(static_cast<uint64_t>(raw_fd));
+                if (file == nullptr) {
+                    release_rights_batch_files(out_rights);
+                    return ERR_EBADF;
+                }
+                file->retain();
+                out_rights.files[out_rights.count++] = file;
+            }
+        }
+
+        const size_t step = Kernel::UAPI::cmsg_align(cmsg.cmsg_len);
+        if (step == 0U || step > (ctrl_len - off)) {
+            break;
+        }
+        off += step;
+    }
+
+    return 0;
+}
+
+int64_t deliver_scm_rights_to_user(Kernel::Process::Process& proc, uintptr_t root_paddr,
+                                   linux_msghdr& msg, int32_t recv_flags,
+                                   Kernel::Net::UnixRightsBatch& rights) noexcept {
+    constexpr auto kCtruncFlag = static_cast<uint32_t>(Kernel::UAPI::MSG_CTRUNC);
+    uint32_t msg_flags_u = static_cast<uint32_t>(msg.msg_flags) & ~kCtruncFlag;
+    msg.msg_flags = static_cast<int32_t>(msg_flags_u);
+    if (rights.count == 0U) {
+        msg.msg_controllen = 0U;
+        return 0;
+    }
+
+    const auto ctrl_addr = reinterpret_cast<uintptr_t>(msg.msg_control);
+    const size_t ctrl_cap = msg.msg_controllen;
+    const uint32_t fd_flags = ((static_cast<uint32_t>(recv_flags) &
+                                static_cast<uint32_t>(Kernel::UAPI::MSG_CMSG_CLOEXEC)) != 0U)
+                                  ? Kernel::Process::FD_FLAG_CLOEXEC
+                                  : 0U;
+
+    if (ctrl_addr == 0U || ctrl_cap < sizeof(linux_cmsghdr) + sizeof(int32_t)) {
+        msg_flags_u |= kCtruncFlag;
+        msg.msg_flags = static_cast<int32_t>(msg_flags_u);
+        msg.msg_controllen = 0U;
+        release_rights_batch_files(rights);
+        return 0;
+    }
+
+    const size_t max_fds_fit = (ctrl_cap - sizeof(linux_cmsghdr)) / sizeof(int32_t);
+    size_t to_install = (rights.count < max_fds_fit) ? rights.count : max_fds_fit;
+    if (to_install < rights.count) {
+        msg_flags_u |= kCtruncFlag;
+        msg.msg_flags = static_cast<int32_t>(msg_flags_u);
+    }
+
+    int32_t installed_fds[Kernel::Net::kUnixMaxRightsPerMsg]{};
+    size_t installed_count = 0U;
+
+    for (size_t idx = 0U; idx < to_install; ++idx) {
+        const int slot = proc.fds().allocate(proc.rlim_nofile().rlim_cur);
+        if (slot < 0) {
+            msg_flags_u |= kCtruncFlag;
+            msg.msg_flags = static_cast<int32_t>(msg_flags_u);
+            break;
+        }
+        if (!proc.fds().install(static_cast<size_t>(slot), rights.files[idx], fd_flags)) {
+            msg_flags_u |= kCtruncFlag;
+            msg.msg_flags = static_cast<int32_t>(msg_flags_u);
+            break;
+        }
+        rights.files[idx] = nullptr; // Ownership transferred to FdTable
+        installed_fds[installed_count++] = static_cast<int32_t>(slot);
+    }
+
+    // Close any remaining files that did not fit
+    release_rights_batch_files(rights);
+
+    if (installed_count == 0U) {
+        msg.msg_controllen = 0U;
+        return 0;
+    }
+
+    const size_t cmsg_len = sizeof(linux_cmsghdr) + (installed_count * sizeof(int32_t));
+    const size_t cmsg_space = Kernel::UAPI::cmsg_align(cmsg_len);
+    const linux_cmsghdr cmsg{
+        .cmsg_len = cmsg_len,
+        .cmsg_level = Kernel::UAPI::SOL_SOCKET,
+        .cmsg_type = Kernel::UAPI::SCM_RIGHTS,
+    };
+
+    if (Kernel::MM::copy_to_user(root_paddr, ctrl_addr, &cmsg, sizeof(cmsg)) < 0 ||
+        Kernel::MM::copy_to_user(root_paddr, ctrl_addr + sizeof(cmsg), installed_fds,
+                                 installed_count * sizeof(int32_t)) < 0) {
+        for (size_t idx = 0U; idx < installed_count; ++idx) {
+            proc.fds().close(static_cast<size_t>(installed_fds[idx]));
+        }
+        return ERR_EFAULT;
+    }
+
+    msg.msg_controllen = (cmsg_space <= ctrl_cap) ? cmsg_space : cmsg_len;
+    return 0;
+}
+
+} // namespace
+
 int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept {
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
@@ -831,6 +992,12 @@ int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
         }
     }
 
+    Kernel::Net::UnixRightsBatch in_rights{};
+    const int64_t rights_rc = parse_scm_rights_from_user(*proc, root_paddr, msg, in_rights);
+    if (rights_rc < 0) {
+        return rights_rc;
+    }
+
     const uint32_t combined_flags =
         static_cast<uint32_t>(flags) | static_cast<uint32_t>(msg.msg_flags);
     const bool nonblock =
@@ -849,6 +1016,7 @@ int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
         linux_iovec iov{};
         if (Kernel::MM::copy_from_user(root_paddr, &iov, iov_addr + (idx * sizeof(linux_iovec)),
                                        sizeof(iov)) < 0) {
+            release_rights_batch_files(in_rights);
             if (cwd != nullptr) {
                 cwd->release();
             }
@@ -862,18 +1030,22 @@ int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
             const size_t rem = seg_len - seg_off;
             const size_t chunk = (rem < sizeof(kbuf)) ? rem : sizeof(kbuf);
             if (Kernel::MM::copy_from_user(root_paddr, kbuf, seg_base + seg_off, chunk) < 0) {
+                release_rights_batch_files(in_rights);
                 if (cwd != nullptr) {
                     cwd->release();
                 }
                 return (total_sent > 0U) ? static_cast<int64_t>(total_sent) : ERR_EFAULT;
             }
 
+            Kernel::Net::UnixRightsBatch* const rights_arg =
+                (in_rights.count > 0U) ? &in_rights : nullptr;
             const int64_t sent =
                 (sock->sock_type() == Kernel::UAPI::SOCK_DGRAM)
                     ? sock->dgram_sendto(kbuf, chunk, has_dest ? &dest_sun : nullptr, has_dest,
-                                         nonblock, nosignal, cwd)
-                    : sock->stream_write(kbuf, chunk, nonblock, nosignal);
+                                         nonblock, nosignal, cwd, rights_arg)
+                    : sock->stream_write_with_rights(kbuf, chunk, nonblock, nosignal, rights_arg);
             if (sent < 0) {
+                release_rights_batch_files(in_rights);
                 if (cwd != nullptr) {
                     cwd->release();
                 }
@@ -883,6 +1055,7 @@ int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
             seg_off += static_cast<size_t>(sent);
             total_sent += static_cast<size_t>(sent);
             if (static_cast<size_t>(sent) < chunk) {
+                release_rights_batch_files(in_rights);
                 if (cwd != nullptr) {
                     cwd->release();
                 }
@@ -892,14 +1065,18 @@ int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
     }
 
     if (total_iov_bytes == 0U && sock->sock_type() == Kernel::UAPI::SOCK_DGRAM) {
+        Kernel::Net::UnixRightsBatch* const rights_arg =
+            (in_rights.count > 0U) ? &in_rights : nullptr;
         const int64_t z_rc = sock->dgram_sendto(nullptr, 0U, has_dest ? &dest_sun : nullptr,
-                                                has_dest, nonblock, nosignal, cwd);
+                                                has_dest, nonblock, nosignal, cwd, rights_arg);
+        release_rights_batch_files(in_rights);
         if (cwd != nullptr) {
             cwd->release();
         }
         return z_rc;
     }
 
+    release_rights_batch_files(in_rights);
     if (cwd != nullptr) {
         cwd->release();
     }
@@ -950,11 +1127,13 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
 
     uint8_t kbuf[Kernel::Net::kUnixMaxDgramPayload]{};
     linux_sockaddr_un src_sun{};
+    Kernel::Net::UnixRightsBatch out_rights{};
 
     if (sock->sock_type() == Kernel::UAPI::SOCK_DGRAM) {
         const size_t cap = (total_iov_bytes < sizeof(kbuf)) ? total_iov_bytes : sizeof(kbuf);
-        const int64_t recvd = sock->dgram_recvfrom(kbuf, cap, &src_sun, nonblock);
+        const int64_t recvd = sock->dgram_recvfrom(kbuf, cap, &src_sun, nonblock, &out_rights);
         if (recvd < 0) {
+            release_rights_batch_files(out_rights);
             return recvd;
         }
 
@@ -964,6 +1143,7 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
             linux_iovec iov{};
             if (Kernel::MM::copy_from_user(root_paddr, &iov, iov_addr + (idx * sizeof(linux_iovec)),
                                            sizeof(iov)) < 0) {
+                release_rights_batch_files(out_rights);
                 return ERR_EFAULT;
             }
             const auto seg_len = static_cast<size_t>(iov.iov_len);
@@ -972,6 +1152,7 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
             if (to_copy > 0U &&
                 Kernel::MM::copy_to_user(root_paddr, static_cast<uintptr_t>(iov.iov_base),
                                          kbuf + copied_total, to_copy) < 0) {
+                release_rights_batch_files(out_rights);
                 return ERR_EFAULT;
             }
             copied_total += to_copy;
@@ -982,6 +1163,7 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
                                       ? static_cast<size_t>(msg.msg_namelen)
                                       : sizeof(src_sun);
             if (Kernel::MM::copy_to_user(root_paddr, name_addr, &src_sun, copy_n) < 0) {
+                release_rights_batch_files(out_rights);
                 return ERR_EFAULT;
             }
             size_t path_len = 0U;
@@ -990,9 +1172,15 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
             }
             msg.msg_namelen =
                 static_cast<linux_socklen_t>(sizeof(linux_sa_family_t) + path_len + 1U);
-            if (Kernel::MM::copy_to_user(root_paddr, user_msg, &msg, sizeof(msg)) < 0) {
-                return ERR_EFAULT;
-            }
+        }
+
+        const int64_t cmsg_rc =
+            deliver_scm_rights_to_user(*proc, root_paddr, msg, flags, out_rights);
+        if (cmsg_rc < 0) {
+            return cmsg_rc;
+        }
+        if (Kernel::MM::copy_to_user(root_paddr, user_msg, &msg, sizeof(msg)) < 0) {
+            return ERR_EFAULT;
         }
 
         return static_cast<int64_t>(copied_total);
@@ -1003,6 +1191,7 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
         linux_iovec iov{};
         if (Kernel::MM::copy_from_user(root_paddr, &iov, iov_addr + (idx * sizeof(linux_iovec)),
                                        sizeof(iov)) < 0) {
+            release_rights_batch_files(out_rights);
             return (total_read > 0U) ? static_cast<int64_t>(total_read) : ERR_EFAULT;
         }
         const auto seg_len = static_cast<size_t>(iov.iov_len);
@@ -1013,9 +1202,18 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
         while (seg_off < seg_len) {
             const size_t rem = seg_len - seg_off;
             const size_t chunk = (rem < sizeof(kbuf)) ? rem : sizeof(kbuf);
-            const int64_t nread = sock->stream_read(kbuf, chunk, nonblock);
+            const bool read_nonblock = nonblock || (total_read > 0U);
+            Kernel::Net::UnixRightsBatch* const rights_ptr =
+                (total_read == 0U && out_rights.count == 0U) ? &out_rights : nullptr;
+            const int64_t nread =
+                sock->stream_read_with_rights(kbuf, chunk, read_nonblock, rights_ptr);
             if (nread < 0) {
-                return (total_read > 0U) ? static_cast<int64_t>(total_read) : nread;
+                if (total_read > 0U) {
+                    hit_eof_or_short = true;
+                    break;
+                }
+                release_rights_batch_files(out_rights);
+                return nread;
             }
             if (nread == 0) {
                 hit_eof_or_short = true;
@@ -1023,11 +1221,12 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
             }
             if (Kernel::MM::copy_to_user(root_paddr, seg_base + seg_off, kbuf,
                                          static_cast<size_t>(nread)) < 0) {
+                release_rights_batch_files(out_rights);
                 return (total_read > 0U) ? static_cast<int64_t>(total_read) : ERR_EFAULT;
             }
             seg_off += static_cast<size_t>(nread);
             total_read += static_cast<size_t>(nread);
-            if (static_cast<size_t>(nread) < chunk) {
+            if (static_cast<size_t>(nread) < chunk || out_rights.count > 0U) {
                 hit_eof_or_short = true;
                 break;
             }
@@ -1044,6 +1243,7 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
                                   ? static_cast<size_t>(msg.msg_namelen)
                                   : sizeof(paddr);
         if (Kernel::MM::copy_to_user(root_paddr, name_addr, &paddr, copy_n) < 0) {
+            release_rights_batch_files(out_rights);
             return ERR_EFAULT;
         }
         size_t path_len = 0U;
@@ -1051,9 +1251,14 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
             ++path_len;
         }
         msg.msg_namelen = static_cast<linux_socklen_t>(sizeof(linux_sa_family_t) + path_len + 1U);
-        if (Kernel::MM::copy_to_user(root_paddr, user_msg, &msg, sizeof(msg)) < 0) {
-            return ERR_EFAULT;
-        }
+    }
+
+    const int64_t cmsg_rc = deliver_scm_rights_to_user(*proc, root_paddr, msg, flags, out_rights);
+    if (cmsg_rc < 0) {
+        return cmsg_rc;
+    }
+    if (Kernel::MM::copy_to_user(root_paddr, user_msg, &msg, sizeof(msg)) < 0) {
+        return ERR_EFAULT;
     }
 
     return static_cast<int64_t>(total_read);
