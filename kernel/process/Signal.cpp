@@ -27,6 +27,14 @@ void SignalTable::pend(uint32_t sig) noexcept {
     }
 }
 
+void SignalTable::pend_info(uint32_t sig, const linux_siginfo_t& info) noexcept {
+    if (is_valid_signal(sig)) {
+        m_pending_info[sig - 1U] = info;
+        m_has_pending_info[sig - 1U] = true;
+        m_pending |= sig_bit(sig);
+    }
+}
+
 void SignalTable::clear_stop_signals() noexcept {
     m_pending &= ~STOP_SIGNALS_MASK;
 }
@@ -45,6 +53,32 @@ bool SignalTable::dequeue_next(uint32_t& out_sig) noexcept {
     for (uint32_t sig_num = 1U; sig_num <= MAX_SIGNALS; ++sig_num) {
         if ((deliverable & sig_bit(sig_num)) != 0ULL) {
             m_pending &= ~sig_bit(sig_num);
+            m_has_pending_info[sig_num - 1U] = false;
+            out_sig = sig_num;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SignalTable::dequeue_matching(uint64_t mask, uint32_t& out_sig,
+                                   linux_siginfo_t& out_info) noexcept {
+    out_sig = 0U;
+    out_info = linux_siginfo_t{};
+    const uint64_t matching = m_pending & mask;
+    if (matching == 0ULL) {
+        return false;
+    }
+    for (uint32_t sig_num = 1U; sig_num <= MAX_SIGNALS; ++sig_num) {
+        if ((matching & sig_bit(sig_num)) != 0ULL) {
+            m_pending &= ~sig_bit(sig_num);
+            if (m_has_pending_info[sig_num - 1U]) {
+                out_info = m_pending_info[sig_num - 1U];
+                m_has_pending_info[sig_num - 1U] = false;
+            } else {
+                out_info.si_signo = static_cast<int32_t>(sig_num);
+                out_info.si_code = Kernel::UAPI::SI_USER;
+            }
             out_sig = sig_num;
             return true;
         }
@@ -150,6 +184,9 @@ void SignalTable::reset_caught_for_exec() noexcept {
             act = SigAction{};
         }
     }
+    m_altstack_sp = 0U;
+    m_altstack_size = 0U;
+    m_altstack_flags = Kernel::UAPI::SS_DISABLE;
 }
 
 void SignalTable::clone_from(const SignalTable& src) noexcept {
@@ -157,12 +194,23 @@ void SignalTable::clone_from(const SignalTable& src) noexcept {
     m_blocked = src.m_blocked & ~UNMASKABLE_MASK;
     m_saved_mask = 0ULL;
     m_has_saved_mask = false;
+    m_altstack_sp = src.m_altstack_sp;
+    m_altstack_size = src.m_altstack_size;
+    m_altstack_flags = src.m_altstack_flags;
     for (size_t idx = 0U; idx < MAX_SIGNALS; ++idx) {
         m_actions[idx] = src.m_actions[idx];
+        m_has_pending_info[idx] = false;
     }
 }
 
 void send_signal(Process& target, uint32_t sig) noexcept {
+    linux_siginfo_t info{};
+    info.si_signo = static_cast<int32_t>(sig);
+    info.si_code = Kernel::UAPI::SI_USER;
+    send_signal_info(target, sig, info);
+}
+
+void send_signal_info(Process& target, uint32_t sig, const linux_siginfo_t& info) noexcept {
     if (sig == 0U || sig > MAX_SIGNALS || target.state() == ProcessState::Unused ||
         target.state() == ProcessState::Zombie) {
         return;
@@ -184,7 +232,7 @@ void send_signal(Process& target, uint32_t sig) noexcept {
         }
     }
 
-    target.signals().pend(sig);
+    target.signals().pend_info(sig, info);
 
     if (target.state() == ProcessState::Blocked &&
         target.signals().is_deliverable_for_wakeup(sig)) {
@@ -263,11 +311,16 @@ void deliver_pending_signals(HAL::CpuContext& ctx) noexcept {
 
     auto& cpu = HAL::get_cpu();
     const uintptr_t old_sp = cpu.get_user_stack_pointer(ctx);
-    if (old_sp <= sizeof(linux_rt_sigframe) + 64U) {
+    uintptr_t sig_sp_top = old_sp;
+    if ((act.flags & Kernel::UAPI::SA_ONSTACK) != 0ULL &&
+        proc->signals().altstack_flags_for_sp(old_sp) == 0U) {
+        sig_sp_top = proc->signals().altstack_sp() + proc->signals().altstack_size();
+    }
+    if (sig_sp_top <= sizeof(linux_rt_sigframe) + 64U) {
         exit_current_process(128 + static_cast<int64_t>(SIG_KILL));
     }
 
-    const uintptr_t frame_vaddr = (old_sp - sizeof(linux_rt_sigframe)) & ~0xFULL;
+    const uintptr_t frame_vaddr = (sig_sp_top - sizeof(linux_rt_sigframe)) & ~0xFULL;
     linux_rt_sigframe frame{};
     frame.magic = Kernel::UAPI::RT_SIGFRAME_MAGIC;
     frame.saved_mask = proc->signals().consume_saved_or_blocked_mask();

@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
+#include "fs/Vfs.hpp"
+#include "fs/devfs/devfs.hpp"
+#include "fs/rootfs/rootfs.hpp"
+#include "fs/tmpfs/tmpfs.hpp"
+#include "hal/cpu.hpp"
+#include "mm/AddressSpace.hpp"
+#include "mm/heap.hpp"
+#include "mm/pfa.hpp"
+#include "mocks/host_hal.hpp"
+#include "process/Process.hpp"
+#include "process/Signal.hpp"
+#include "process/scheduler.hpp"
+#include "syscalls/SyscallInternal.hpp"
+#include "uapi/errno.hpp"
+#include "uapi/signal.hpp"
+#include "uapi/time.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <snitch/snitch.hpp>
+
+namespace {
+
+using namespace Kernel::FS;
+using namespace Kernel::Process;
+using namespace Kernel::Syscalls;
+using namespace Kernel::UAPI;
+
+constexpr uintptr_t kUserDataPage = 0x00400000ULL;
+constexpr uintptr_t kNormalStackPage = 0x00500000ULL;
+constexpr uintptr_t kAltStackPage = 0x00600000ULL;
+
+void init_signal_test_env() noexcept {
+    HostTest::reset_host_hal();
+    HAL::get_mmu().activate();
+    HAL::get_cpu().enable_interrupts();
+
+    Kernel::Boot::MemoryMap mem_map{};
+    mem_map.regions[0] = Kernel::Boot::MemoryRegion{
+        .base_paddr = HostTest::SIM_RAM_BASE,
+        .size = HostTest::SIM_RAM_SIZE,
+    };
+    mem_map.count = 1U;
+    mem_map.min_paddr = HostTest::SIM_RAM_BASE;
+    mem_map.max_paddr = HostTest::SIM_RAM_BASE + HostTest::SIM_RAM_SIZE;
+    mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
+
+    Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
+    Kernel::MM::heap_init();
+
+    vfs_reset();
+    rootfs_reset();
+    devfs_reset();
+    tmpfs_reset();
+    REQUIRE(rootfs_mount_cpio(nullptr, 0U) == kOk);
+    REQUIRE(devfs_init_and_mount() == kOk);
+    REQUIRE(tmpfs_init_and_mount() == kOk);
+
+    Kernel::Scheduler::init();
+}
+
+struct ScopedSigProc final {
+    Process* proc{nullptr};
+    explicit ScopedSigProc(uint32_t ppid = 0U) noexcept : proc(Process::create(ppid)) {
+        if (proc != nullptr) {
+            auto as_res = Kernel::MM::AddressSpace::create();
+            if (as_res.is_ok()) {
+                proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+            }
+        }
+    }
+    ~ScopedSigProc() noexcept {
+        Process::set_current(nullptr);
+        if (proc != nullptr) {
+            Process::destroy(*proc);
+            proc = nullptr;
+        }
+    }
+    ScopedSigProc(const ScopedSigProc&) = delete;
+    ScopedSigProc& operator=(const ScopedSigProc&) = delete;
+    ScopedSigProc(ScopedSigProc&&) = delete;
+    ScopedSigProc& operator=(ScopedSigProc&&) = delete;
+};
+
+void map_rw_page(Process& proc, uintptr_t vaddr) noexcept {
+    const uintptr_t frame = Kernel::MM::alloc_frame();
+    REQUIRE(frame != 0U);
+    REQUIRE(proc.address_space().map_user_page(
+        vaddr, frame, HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+}
+
+} // namespace
+
+TEST_CASE("sigaltstack validates bounds, rejects SS_ONSTACK changes, and switches SP_EL0",
+          "[signal][sigaltstack]") {
+    init_signal_test_env();
+    ScopedSigProc sp;
+    REQUIRE(sp.proc != nullptr);
+    Process::set_current(sp.proc);
+
+    map_rw_page(*sp.proc, kUserDataPage);
+    map_rw_page(*sp.proc, kNormalStackPage);
+    map_rw_page(*sp.proc, kAltStackPage);
+
+    const uintptr_t normal_sp = kNormalStackPage + 2048U;
+    HAL::CpuContext ctx{};
+    HAL::get_cpu().set_user_stack_pointer(ctx, normal_sp);
+    HAL::get_cpu().set_user_pc(ctx, 0x00400100ULL);
+    HAL::get_cpu().set_reg(ctx, 0U, 123ULL);
+
+    const uintptr_t new_ss_uaddr = kUserDataPage;
+    const uintptr_t old_ss_uaddr = kUserDataPage + 64U;
+
+    // ss_size < MINSIGSTKSZ -> -ENOMEM
+    linux_stack_t small_ss{
+        .ss_sp = kAltStackPage,
+        .ss_flags = 0,
+        .pad = 0,
+        .ss_size = MINSIGSTKSZ - 1U,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), new_ss_uaddr, &small_ss,
+                                     sizeof(small_ss)) == 0);
+    CHECK(sys_sigaltstack(ctx, new_ss_uaddr, 0U) == ERR_ENOMEM);
+
+    // Unknown ss_flags -> -EINVAL
+    linux_stack_t bad_flags_ss{
+        .ss_sp = kAltStackPage,
+        .ss_flags = 0x100,
+        .pad = 0,
+        .ss_size = 4096U,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), new_ss_uaddr, &bad_flags_ss,
+                                     sizeof(bad_flags_ss)) == 0);
+    CHECK(sys_sigaltstack(ctx, new_ss_uaddr, 0U) == ERR_EINVAL);
+
+    // Valid alternate stack registration
+    linux_stack_t valid_ss{
+        .ss_sp = kAltStackPage,
+        .ss_flags = 0,
+        .pad = 0,
+        .ss_size = 4096U,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), new_ss_uaddr, &valid_ss,
+                                     sizeof(valid_ss)) == 0);
+    REQUIRE(sys_sigaltstack(ctx, new_ss_uaddr, old_ss_uaddr) == 0);
+
+    linux_stack_t got_old{};
+    REQUIRE(Kernel::MM::copy_from_user(sp.proc->address_space(), &got_old, old_ss_uaddr,
+                                       sizeof(got_old)) == 0);
+    CHECK(static_cast<uint32_t>(got_old.ss_flags) == SS_DISABLE);
+
+    // Query back registered altstack
+    REQUIRE(sys_sigaltstack(ctx, 0U, old_ss_uaddr) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(sp.proc->address_space(), &got_old, old_ss_uaddr,
+                                       sizeof(got_old)) == 0);
+    CHECK(got_old.ss_sp == kAltStackPage);
+    CHECK(got_old.ss_size == 4096U);
+    CHECK(got_old.ss_flags == 0);
+
+    // SA_ONSTACK signal delivery switches SP_EL0 to altstack and sigreturn restores normal_sp
+    const SigAction act{
+        .handler = 0x00400200ULL,
+        .flags = SA_ONSTACK | Kernel::UAPI::SA_FLAG_RESTORER,
+        .restorer = 0x00400300ULL,
+        .mask = 0ULL,
+    };
+    REQUIRE(sp.proc->signals().set_action(10U, act));
+    send_signal(*sp.proc, 10U);
+    deliver_pending_signals(ctx);
+
+    const uintptr_t handler_sp = HAL::get_cpu().get_user_stack_pointer(ctx);
+    CHECK(handler_sp >= kAltStackPage);
+    CHECK(handler_sp < kAltStackPage + 4096U);
+    CHECK(HAL::get_cpu().get_user_pc(ctx) == 0x00400200ULL);
+
+    // Modifying altstack while executing on SS_ONSTACK -> -EPERM; querying with null new_ss reports
+    // SS_ONSTACK
+    CHECK(sys_sigaltstack(ctx, new_ss_uaddr, old_ss_uaddr) == ERR_EPERM);
+    REQUIRE(sys_sigaltstack(ctx, 0U, old_ss_uaddr) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(sp.proc->address_space(), &got_old, old_ss_uaddr,
+                                       sizeof(got_old)) == 0);
+    CHECK(static_cast<uint32_t>(got_old.ss_flags) == SS_ONSTACK);
+
+    // rt_sigreturn restores original normal_sp and PC
+    CHECK(sys_rt_sigreturn(ctx) == 123);
+    CHECK(HAL::get_cpu().get_user_stack_pointer(ctx) == normal_sp);
+    CHECK(HAL::get_cpu().get_user_pc(ctx) == 0x00400100ULL);
+
+    // Disable altstack cleanly
+    linux_stack_t disable_ss{
+        .ss_sp = 0ULL,
+        .ss_flags = static_cast<int32_t>(SS_DISABLE),
+        .pad = 0,
+        .ss_size = 0ULL,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), new_ss_uaddr, &disable_ss,
+                                     sizeof(disable_ss)) == 0);
+    REQUIRE(sys_sigaltstack(ctx, new_ss_uaddr, 0U) == 0);
+    REQUIRE(sys_sigaltstack(ctx, 0U, old_ss_uaddr) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(sp.proc->address_space(), &got_old, old_ss_uaddr,
+                                       sizeof(got_old)) == 0);
+    CHECK(static_cast<uint32_t>(got_old.ss_flags) == SS_DISABLE);
+}
+
+TEST_CASE("rt_sigsuspend, rt_sigpending, rt_sigtimedwait, and rt_sigqueueinfo work per POSIX",
+          "[signal][rt]") {
+    init_signal_test_env();
+    ScopedSigProc sp;
+    ScopedSigProc other;
+    REQUIRE(sp.proc != nullptr);
+    REQUIRE(other.proc != nullptr);
+    Process::set_current(sp.proc);
+
+    map_rw_page(*sp.proc, kUserDataPage);
+    map_rw_page(*sp.proc, kNormalStackPage);
+
+    const uintptr_t mask_uaddr = kUserDataPage;
+    const uintptr_t info_uaddr = kUserDataPage + 64U;
+    const uintptr_t ts_uaddr = kUserDataPage + 256U;
+
+    // Block SIGUSR1 (10)
+    const uint64_t sigusr1_bit = 1ULL << (10U - 1U);
+    sp.proc->signals().set_blocked(sigusr1_bit);
+
+    // rt_sigqueueinfo: spoofing SI_USER on another process -> -EPERM
+    linux_siginfo_t spoof_info{};
+    spoof_info.si_code = SI_USER;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), info_uaddr, &spoof_info,
+                                     sizeof(spoof_info)) == 0);
+    CHECK(sys_rt_sigqueueinfo(static_cast<int32_t>(other.proc->tgid()), 10ULL, info_uaddr) ==
+          ERR_EPERM);
+
+    // Queue SIGUSR1 to self with SI_QUEUE payload
+    linux_siginfo_t q_info{};
+    q_info.si_code = SI_QUEUE;
+    q_info.si_value = 0xCAFEBABEULL;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), info_uaddr, &q_info,
+                                     sizeof(q_info)) == 0);
+    REQUIRE(sys_rt_sigqueueinfo(static_cast<int32_t>(sp.proc->tgid()), 10ULL, info_uaddr) == 0);
+
+    // rt_sigpending reports pending blocked signal without consuming it
+    CHECK(sys_rt_sigpending(mask_uaddr, 4U) == ERR_EINVAL);
+    REQUIRE(sys_rt_sigpending(mask_uaddr, sizeof(uint64_t)) == 0);
+    uint64_t pending_out = 0ULL;
+    REQUIRE(Kernel::MM::copy_from_user(sp.proc->address_space(), &pending_out, mask_uaddr,
+                                       sizeof(pending_out)) == 0);
+    CHECK((pending_out & sigusr1_bit) == sigusr1_bit);
+
+    // rt_sigtimedwait synchronously dequeues SIGUSR1 and copies siginfo_t
+    linux_siginfo_t out_info{};
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), mask_uaddr, &sigusr1_bit,
+                                     sizeof(sigusr1_bit)) == 0);
+    CHECK(sys_rt_sigtimedwait(mask_uaddr, info_uaddr, 0U, sizeof(uint64_t)) == 10);
+    REQUIRE(Kernel::MM::copy_from_user(sp.proc->address_space(), &out_info, info_uaddr,
+                                       sizeof(out_info)) == 0);
+    CHECK(out_info.si_signo == 10);
+    CHECK(out_info.si_code == SI_QUEUE);
+    CHECK(out_info.si_value == 0xCAFEBABEULL);
+
+    // rt_sigtimedwait with negative timespec -> -EINVAL, expired timespec -> -EAGAIN
+    linux_timespec neg_ts{.tv_sec = -1, .tv_nsec = 0};
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), ts_uaddr, &neg_ts, sizeof(neg_ts)) ==
+            0);
+    CHECK(sys_rt_sigtimedwait(mask_uaddr, 0U, ts_uaddr, sizeof(uint64_t)) == ERR_EINVAL);
+
+    linux_timespec zero_ts{.tv_sec = 0, .tv_nsec = 0};
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), ts_uaddr, &zero_ts,
+                                     sizeof(zero_ts)) == 0);
+    CHECK(sys_rt_sigtimedwait(mask_uaddr, 0U, ts_uaddr, sizeof(uint64_t)) == ERR_EAGAIN);
+
+    // rt_sigsuspend swaps mask, wakes on pending signal, returns -EINTR, and restores mask
+    const SigAction act{
+        .handler = 0x00400200ULL,
+        .flags = Kernel::UAPI::SA_FLAG_RESTORER,
+        .restorer = 0x00400300ULL,
+        .mask = 0ULL,
+    };
+    REQUIRE(sp.proc->signals().set_action(10U, act));
+    send_signal(*sp.proc, 10U);
+
+    const uint64_t empty_mask = 0ULL;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), mask_uaddr, &empty_mask,
+                                     sizeof(empty_mask)) == 0);
+    CHECK(sys_rt_sigsuspend(mask_uaddr, sizeof(uint64_t)) == ERR_EINTR);
+
+    HAL::CpuContext ctx{};
+    HAL::get_cpu().set_user_stack_pointer(ctx, kNormalStackPage + 2048U);
+    HAL::get_cpu().set_user_pc(ctx, 0x00400100ULL);
+    deliver_pending_signals(ctx);
+    CHECK(HAL::get_cpu().get_user_pc(ctx) == 0x00400200ULL);
+    CHECK(sys_rt_sigreturn(ctx) == 0);
+    CHECK(sp.proc->signals().blocked() == sigusr1_bit);
+}

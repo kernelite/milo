@@ -252,7 +252,26 @@ int64_t sys_set_tid_address(uintptr_t tidptr) noexcept {
     return static_cast<int64_t>(proc->pid());
 }
 
-// --- sys_clone ---
+// --- sys_clone / sys_clone3 ---
+
+int64_t sys_clone3(HAL::CpuContext& parent_ctx, uintptr_t user_args, size_t size) noexcept {
+    auto* const parent = Kernel::Process::Process::current();
+    if (parent == nullptr) {
+        return ERR_EINVAL;
+    }
+    uint64_t legacy_flags = 0ULL;
+    uintptr_t child_stack = 0U;
+    uintptr_t parent_tid = 0U;
+    uint64_t tls = 0ULL;
+    uintptr_t child_tid = 0U;
+    const int64_t val_rc =
+        validate_and_decode_clone3_args(parent->address_space(), user_args, size, legacy_flags,
+                                        child_stack, parent_tid, tls, child_tid);
+    if (val_rc < 0) {
+        return val_rc;
+    }
+    return sys_clone(parent_ctx, legacy_flags, child_stack, parent_tid, tls, child_tid);
+}
 
 int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_stack,
                   uintptr_t parent_tid, uint64_t tls, uintptr_t child_tid) noexcept {

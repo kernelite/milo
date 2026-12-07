@@ -142,6 +142,14 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_rt_sigprocmask(uint64_t how, uintptr_t user_set, uintptr_t user_oldset,
                                          uint64_t sigsetsize) noexcept;
 [[nodiscard]] int64_t sys_rt_sigreturn(HAL::CpuContext& ctx) noexcept;
+[[nodiscard]] int64_t sys_sigaltstack(HAL::CpuContext& ctx, uintptr_t user_ss,
+                                      uintptr_t user_old_ss) noexcept;
+[[nodiscard]] int64_t sys_rt_sigsuspend(uintptr_t user_mask, uint64_t sigsetsize) noexcept;
+[[nodiscard]] int64_t sys_rt_sigpending(uintptr_t user_set, uint64_t sigsetsize) noexcept;
+[[nodiscard]] int64_t sys_rt_sigtimedwait(uintptr_t user_uthese, uintptr_t user_uinfo,
+                                          uintptr_t user_uts, uint64_t sigsetsize) noexcept;
+[[nodiscard]] int64_t sys_rt_sigqueueinfo(int32_t tgid, uint64_t sig,
+                                          uintptr_t user_uinfo) noexcept;
 [[nodiscard]] int64_t sys_kill(int32_t pid, uint64_t sig) noexcept;
 
 // Process lifecycle & job-control syscalls (ProcessSyscalls.cpp)
@@ -149,6 +157,14 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[noreturn]] void sys_exit_group(uint64_t raw_status) noexcept;
 [[nodiscard]] int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_stack,
                                 uintptr_t parent_tid, uint64_t tls, uintptr_t child_tid) noexcept;
+[[nodiscard]] int64_t sys_clone3(HAL::CpuContext& parent_ctx, uintptr_t user_args,
+                                 size_t size) noexcept;
+[[nodiscard]] int64_t validate_and_decode_clone3_args(Kernel::MM::AddressSpace& as,
+                                                      uintptr_t user_args, size_t size,
+                                                      uint64_t& out_legacy_flags,
+                                                      uintptr_t& out_child_stack,
+                                                      uintptr_t& out_parent_tid, uint64_t& out_tls,
+                                                      uintptr_t& out_child_tid) noexcept;
 [[nodiscard]] int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user_argv,
                                  uintptr_t user_envp) noexcept;
 [[nodiscard]] int64_t sys_wait4(int32_t target_pid, uintptr_t user_wstatus, uint64_t options,
@@ -159,6 +175,11 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_tkill(int32_t tid, uint64_t sig) noexcept;
 [[nodiscard]] int64_t sys_tgkill(int32_t tgid, int32_t tid, uint64_t sig) noexcept;
 [[nodiscard]] int64_t sys_set_tid_address(uintptr_t tidptr) noexcept;
+[[nodiscard]] int64_t sys_set_robust_list(uintptr_t head, size_t len) noexcept;
+[[nodiscard]] int64_t sys_get_robust_list(int32_t pid, uintptr_t head_ptr,
+                                          uintptr_t len_ptr) noexcept;
+[[nodiscard]] int64_t sys_rseq(uintptr_t rseq, uint32_t rseq_len, int32_t flags,
+                               uint32_t sig) noexcept;
 [[nodiscard]] int64_t sys_setpgid(int32_t raw_pid, int32_t raw_pgid) noexcept;
 [[nodiscard]] int64_t sys_getpgid(int32_t raw_pid) noexcept;
 [[nodiscard]] int64_t sys_getsid(int32_t raw_pid) noexcept;

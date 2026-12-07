@@ -325,19 +325,22 @@ int64_t sys_timerfd_gettime(int32_t fd, uintptr_t user_curr_value) noexcept {
 
 int64_t sys_futex(uintptr_t uaddr, uint32_t op, uint32_t val, uintptr_t user_timeout,
                   uintptr_t uaddr2, uint32_t val3) noexcept {
-    (void)uaddr2;
-    (void)val3;
-
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
 
     const uint32_t cmd = op & Kernel::UAPI::FUTEX_CMD_MASK;
+    const bool clock_realtime = (op & Kernel::UAPI::FUTEX_CLOCK_REALTIME) != 0U;
+
     if (cmd == Kernel::UAPI::FUTEX_WAIT || cmd == Kernel::UAPI::FUTEX_WAIT_BITSET) {
+        const bool abs_timeout = (cmd == Kernel::UAPI::FUTEX_WAIT_BITSET);
+        const uint32_t bitset = abs_timeout ? val3 : Kernel::UAPI::FUTEX_BITSET_MATCH_ANY;
+        if (bitset == 0U) {
+            return ERR_EINVAL;
+        }
         bool has_timeout = false;
         uint64_t timeout_ns = 0ULL;
-        const bool abs_timeout = (cmd == Kernel::UAPI::FUTEX_WAIT_BITSET);
         if (user_timeout != 0U) {
             linux_timespec ts{};
             if (Kernel::MM::copy_from_user(proc->address_space(), &ts, user_timeout, sizeof(ts)) <
@@ -351,13 +354,68 @@ int64_t sys_futex(uintptr_t uaddr, uint32_t op, uint32_t val, uintptr_t user_tim
             timeout_ns = (static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL) +
                          static_cast<uint64_t>(ts.tv_nsec);
         }
-        return Kernel::Sync::futex_wait(uaddr, val, has_timeout, timeout_ns, abs_timeout);
+        return Kernel::Sync::futex_wait_bitset(uaddr, val, bitset, has_timeout, timeout_ns,
+                                               abs_timeout, clock_realtime);
     }
 
     if (cmd == Kernel::UAPI::FUTEX_WAKE || cmd == Kernel::UAPI::FUTEX_WAKE_BITSET) {
-        return Kernel::Sync::futex_wake(uaddr, val);
+        const uint32_t bitset =
+            (cmd == Kernel::UAPI::FUTEX_WAKE_BITSET) ? val3 : Kernel::UAPI::FUTEX_BITSET_MATCH_ANY;
+        return Kernel::Sync::futex_wake_bitset(uaddr, val, bitset);
     }
 
+    if (cmd == Kernel::UAPI::FUTEX_REQUEUE || cmd == Kernel::UAPI::FUTEX_CMP_REQUEUE) {
+        const uint32_t max_wake = val;
+        const auto max_requeue = static_cast<uint32_t>(user_timeout);
+        const uint32_t cmp_val = val3;
+        return Kernel::Sync::futex_requeue(uaddr, uaddr2, max_wake, max_requeue,
+                                           cmd == Kernel::UAPI::FUTEX_CMP_REQUEUE, cmp_val);
+    }
+
+    return ERR_ENOSYS;
+}
+
+int64_t sys_set_robust_list(uintptr_t head, size_t len) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (len != sizeof(linux_robust_list_head)) {
+        return ERR_EINVAL;
+    }
+    if (head != 0U && head >= Kernel::MM::user_addr_space_limit()) {
+        return ERR_EFAULT;
+    }
+    proc->set_robust_list(head, len);
+    return 0;
+}
+
+int64_t sys_get_robust_list(int32_t pid, uintptr_t head_ptr, uintptr_t len_ptr) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr || pid < 0) {
+        return ERR_EINVAL;
+    }
+    const Kernel::Process::Process* target =
+        (pid == 0) ? proc : Kernel::Process::Process::find_by_pid(static_cast<uint32_t>(pid));
+    if (target == nullptr || target->state() == Kernel::Process::ProcessState::Unused ||
+        target->state() == Kernel::Process::ProcessState::Zombie) {
+        return ERR_ESRCH;
+    }
+    if (head_ptr == 0U || len_ptr == 0U) {
+        return ERR_EFAULT;
+    }
+    const uint64_t head_val = target->robust_list_head();
+    const uint64_t len_val = target->robust_list_len();
+    if (Kernel::MM::copy_to_user(proc->address_space(), head_ptr, &head_val, sizeof(head_val)) <
+            0 ||
+        Kernel::MM::copy_to_user(proc->address_space(), len_ptr, &len_val, sizeof(len_val)) < 0) {
+        return ERR_EFAULT;
+    }
+    return 0;
+}
+
+int64_t sys_rseq(uintptr_t /*rseq*/, uint32_t /*rseq_len*/, int32_t /*flags*/,
+                 uint32_t /*sig*/) noexcept {
     return ERR_ENOSYS;
 }
 

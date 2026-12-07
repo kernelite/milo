@@ -23,11 +23,17 @@
 #undef CSIGNAL_MASK
 #undef FUTEX_WAIT
 #undef FUTEX_WAKE
+#undef FUTEX_REQUEUE
+#undef FUTEX_CMP_REQUEUE
 #undef FUTEX_WAIT_BITSET
 #undef FUTEX_WAKE_BITSET
 #undef FUTEX_PRIVATE_FLAG
 #undef FUTEX_CLOCK_REALTIME
 #undef FUTEX_CMD_MASK
+#undef FUTEX_BITSET_MATCH_ANY
+#undef FUTEX_WAITERS
+#undef FUTEX_OWNER_DIED
+#undef FUTEX_TID_MASK
 #undef PROT_NONE
 #undef PROT_READ
 #undef PROT_WRITE
@@ -69,11 +75,17 @@ inline constexpr uint64_t CSIGNAL_MASK = 0x000000FFULL;
 // Linux futex() operations & flags
 inline constexpr uint32_t FUTEX_WAIT = 0U;
 inline constexpr uint32_t FUTEX_WAKE = 1U;
+inline constexpr uint32_t FUTEX_REQUEUE = 3U;
+inline constexpr uint32_t FUTEX_CMP_REQUEUE = 4U;
 inline constexpr uint32_t FUTEX_WAIT_BITSET = 9U;
 inline constexpr uint32_t FUTEX_WAKE_BITSET = 10U;
 inline constexpr uint32_t FUTEX_PRIVATE_FLAG = 128U;
 inline constexpr uint32_t FUTEX_CLOCK_REALTIME = 256U;
 inline constexpr uint32_t FUTEX_CMD_MASK = ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
+inline constexpr uint32_t FUTEX_BITSET_MATCH_ANY = 0xFFFFFFFFU;
+inline constexpr uint32_t FUTEX_WAITERS = 0x80000000U;
+inline constexpr uint32_t FUTEX_OWNER_DIED = 0x40000000U;
+inline constexpr uint32_t FUTEX_TID_MASK = 0x3FFFFFFFU;
 
 // Linux wait4() options
 inline constexpr uint64_t WAIT_WNOHANG = 0x00000001ULL;
@@ -173,3 +185,54 @@ static_assert(sizeof(linux_pollfd) == 8U, "linux_pollfd must be 8 bytes");
 static_assert(offsetof(linux_pollfd, fd) == 0U);
 static_assert(offsetof(linux_pollfd, events) == 4U);
 static_assert(offsetof(linux_pollfd, revents) == 6U);
+
+extern "C" struct linux_clone_args {
+    uint64_t flags;
+    uint64_t pidfd;
+    uint64_t child_tid;
+    uint64_t parent_tid;
+    uint64_t exit_signal;
+    uint64_t stack;
+    uint64_t stack_size;
+    uint64_t tls;
+    uint64_t set_tid;
+    uint64_t set_tid_size;
+    uint64_t cgroup;
+};
+static_assert(std::is_standard_layout_v<linux_clone_args>,
+              "linux_clone_args must be standard layout");
+static_assert(std::is_trivial_v<linux_clone_args>, "linux_clone_args must be trivial");
+static_assert(sizeof(linux_clone_args) == 88U, "linux_clone_args must be 88 bytes");
+static_assert(offsetof(linux_clone_args, flags) == 0U);
+static_assert(offsetof(linux_clone_args, pidfd) == 8U);
+static_assert(offsetof(linux_clone_args, child_tid) == 16U);
+static_assert(offsetof(linux_clone_args, parent_tid) == 24U);
+static_assert(offsetof(linux_clone_args, exit_signal) == 32U);
+static_assert(offsetof(linux_clone_args, stack) == 40U);
+static_assert(offsetof(linux_clone_args, stack_size) == 48U);
+static_assert(offsetof(linux_clone_args, tls) == 56U);
+static_assert(offsetof(linux_clone_args, set_tid) == 64U);
+static_assert(offsetof(linux_clone_args, set_tid_size) == 72U);
+static_assert(offsetof(linux_clone_args, cgroup) == 80U);
+
+extern "C" struct linux_robust_list {
+    uint64_t next;
+};
+static_assert(std::is_standard_layout_v<linux_robust_list>,
+              "linux_robust_list must be standard layout");
+static_assert(std::is_trivial_v<linux_robust_list>, "linux_robust_list must be trivial");
+static_assert(sizeof(linux_robust_list) == 8U, "linux_robust_list must be 8 bytes");
+static_assert(offsetof(linux_robust_list, next) == 0U);
+
+extern "C" struct linux_robust_list_head {
+    linux_robust_list list;
+    int64_t futex_offset;
+    uint64_t list_op_pending;
+};
+static_assert(std::is_standard_layout_v<linux_robust_list_head>,
+              "linux_robust_list_head must be standard layout");
+static_assert(std::is_trivial_v<linux_robust_list_head>, "linux_robust_list_head must be trivial");
+static_assert(sizeof(linux_robust_list_head) == 24U, "linux_robust_list_head must be 24 bytes");
+static_assert(offsetof(linux_robust_list_head, list) == 0U);
+static_assert(offsetof(linux_robust_list_head, futex_offset) == 8U);
+static_assert(offsetof(linux_robust_list_head, list_op_pending) == 16U);
