@@ -223,4 +223,15 @@ void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept;
 [[nodiscard]] int64_t sys_futex(uintptr_t uaddr, uint32_t op, uint32_t val, uintptr_t user_timeout,
                                 uintptr_t uaddr2, uint32_t val3) noexcept;
 
+// Core microkernel IPC endpoint syscalls (IpcSyscalls.cpp)
+[[nodiscard]] int64_t sys_milo_ipc_create(uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_ipc_send(int32_t fd, uintptr_t user_msg,
+                                        uint64_t timeout_ns) noexcept;
+[[nodiscard]] int64_t sys_milo_ipc_recv(int32_t fd, uintptr_t user_msg_out,
+                                        uint64_t timeout_ns) noexcept;
+[[nodiscard]] int64_t sys_milo_ipc_call(int32_t fd, uintptr_t user_req, uintptr_t user_resp_out,
+                                        uint64_t timeout_ns) noexcept;
+[[nodiscard]] int64_t sys_milo_ipc_reply(int32_t fd, uintptr_t user_reply) noexcept;
+[[nodiscard]] int64_t sys_milo_ipc_close(int32_t fd) noexcept;
+
 } // namespace Kernel::Syscalls
