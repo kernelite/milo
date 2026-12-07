@@ -10,6 +10,9 @@
 #ifdef HOST_TEST
 #undef AF_UNIX
 #undef AF_LOCAL
+#undef AF_INET
+#undef AF_INET6
+#undef AF_PACKET
 #undef SOCK_STREAM
 #undef SOCK_DGRAM
 #undef SOCK_NONBLOCK
@@ -30,6 +33,9 @@ namespace Kernel::UAPI {
 // Address families
 inline constexpr int32_t AF_UNIX = 1;
 inline constexpr int32_t AF_LOCAL = 1;
+inline constexpr int32_t AF_INET = 2;
+inline constexpr int32_t AF_INET6 = 10;
+inline constexpr int32_t AF_PACKET = 17;
 
 // Socket types & creation flags
 inline constexpr int32_t SOCK_STREAM = 1;

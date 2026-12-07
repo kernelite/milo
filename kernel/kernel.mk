@@ -39,6 +39,7 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/ipc/Endpoint.cpp \
     kernel/ipc/EventLoop.cpp \
     kernel/ipc/Pipe.cpp \
+    kernel/ipc/ServiceRegistry.cpp \
     kernel/ipc/ShmRegion.cpp \
     kernel/loader/elf64.cpp \
     kernel/loader/elf_loader.cpp \
@@ -57,6 +58,7 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/syscalls/EventSyscalls.cpp \
     kernel/syscalls/IpcSyscalls.cpp \
     kernel/syscalls/MemorySyscalls.cpp \
+    kernel/syscalls/ServiceSyscalls.cpp \
     kernel/syscalls/ShmSyscalls.cpp \
     kernel/syscalls/SyscallHelpers.cpp
 

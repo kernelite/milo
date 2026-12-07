@@ -184,6 +184,36 @@ Endpoint* Endpoint::create(uint32_t owner_pid) noexcept {
     return new (std::nothrow) Endpoint(owner_pid);
 }
 
+int32_t Endpoint::create_file_for_endpoint(Endpoint* ep, uint32_t open_flags,
+                                           Kernel::FS::File** out_file) noexcept {
+    if (ep == nullptr || out_file == nullptr) {
+        return Kernel::FS::kEinval;
+    }
+    *out_file = nullptr;
+
+    auto* const inode = Kernel::FS::vfs_alloc_inode(nullptr);
+    if (inode == nullptr) {
+        return Kernel::FS::kEnomem;
+    }
+    inode->set_ino(7ULL);
+    inode->set_mode(Kernel::FS::kModeReg | 0600U);
+    inode->set_f_ops(&kEndpointFileOps);
+
+    auto* const file = Kernel::FS::vfs_alloc_file();
+    if (file == nullptr) {
+        inode->release();
+        return Kernel::FS::kEnfile;
+    }
+
+    ep->retain();
+    file->set_inode(inode);
+    file->set_flags(Kernel::FS::kOpenReadWrite | (open_flags & Kernel::FS::kOpenNonBlock));
+    file->set_f_ops(&kEndpointFileOps);
+    file->set_private_data(ep);
+    *out_file = file;
+    return Kernel::FS::kOk;
+}
+
 int32_t Endpoint::create_file(uint32_t open_flags, uint32_t owner_pid,
                               Kernel::FS::File** out_file) noexcept {
     if (out_file == nullptr) {
@@ -196,28 +226,9 @@ int32_t Endpoint::create_file(uint32_t open_flags, uint32_t owner_pid,
         return Kernel::FS::kEnomem;
     }
 
-    auto* const inode = Kernel::FS::vfs_alloc_inode(nullptr);
-    if (inode == nullptr) {
-        ep->release();
-        return Kernel::FS::kEnomem;
-    }
-    inode->set_ino(7ULL);
-    inode->set_mode(Kernel::FS::kModeReg | 0600U);
-    inode->set_f_ops(&kEndpointFileOps);
-
-    auto* const file = Kernel::FS::vfs_alloc_file();
-    if (file == nullptr) {
-        inode->release();
-        ep->release();
-        return Kernel::FS::kEnfile;
-    }
-
-    file->set_inode(inode);
-    file->set_flags(Kernel::FS::kOpenReadWrite | (open_flags & Kernel::FS::kOpenNonBlock));
-    file->set_f_ops(&kEndpointFileOps);
-    file->set_private_data(ep);
-    *out_file = file;
-    return Kernel::FS::kOk;
+    const int32_t rc = create_file_for_endpoint(ep, open_flags, out_file);
+    ep->release(); // File now owns the active reference (or drops it on failure)
+    return rc;
 }
 
 Endpoint* Endpoint::from_file(Kernel::FS::File* file) noexcept {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#include "ipc/ServiceRegistry.hpp"
 #include "net/af_unix.hpp"
 #include "syscalls/SyscallInternal.hpp"
 
@@ -171,6 +172,19 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
         return ERR_EINVAL;
     }
 
+    if (domain == Kernel::UAPI::AF_INET || domain == Kernel::UAPI::AF_INET6) {
+        const auto net_state =
+            Kernel::IPC::ServiceRegistry::query_state(Kernel::UAPI::SVC_NAME_NET_TCPIP);
+        if (net_state == Kernel::UAPI::ServiceState::Starting ||
+            net_state == Kernel::UAPI::ServiceState::Stopped) {
+            return ERR_ENETDOWN;
+        }
+        if (net_state == Kernel::UAPI::ServiceState::Ready) {
+            return ERR_ENOSYS;
+        }
+        return ERR_EAFNOSUPPORT;
+    }
+
     if (domain != Kernel::UAPI::AF_UNIX) {
         return ERR_EAFNOSUPPORT;
     }
@@ -229,6 +243,19 @@ int64_t sys_socketpair(int32_t domain, int32_t raw_type, int32_t protocol,
     if (user_sv == 0U) {
         return ERR_EFAULT;
     }
+    if (domain == Kernel::UAPI::AF_INET || domain == Kernel::UAPI::AF_INET6) {
+        const auto net_state =
+            Kernel::IPC::ServiceRegistry::query_state(Kernel::UAPI::SVC_NAME_NET_TCPIP);
+        if (net_state == Kernel::UAPI::ServiceState::Starting ||
+            net_state == Kernel::UAPI::ServiceState::Stopped) {
+            return ERR_ENETDOWN;
+        }
+        if (net_state == Kernel::UAPI::ServiceState::Ready) {
+            return ERR_ENOSYS;
+        }
+        return ERR_EAFNOSUPPORT;
+    }
+
     if (domain != Kernel::UAPI::AF_UNIX) {
         return ERR_EAFNOSUPPORT;
     }

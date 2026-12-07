@@ -8,6 +8,7 @@
 #include "syscalls/SyscallInternal.hpp"
 #include "uapi/device.hpp"
 #include "uapi/ipc.hpp"
+#include "uapi/service.hpp"
 #include "uapi/shm.hpp"
 
 #include <cstdint>
@@ -694,6 +695,31 @@ class SyscallDispatcher : public HAL::TrapHandler {
 
         case SYS_MILO_DEV_REVOKE:
             ret_val = sys_milo_dev_revoke(cpu.get_syscall_arg(ctx, 0U));
+            break;
+
+        case SYS_MILO_SVC_REGISTER:
+            ret_val = sys_milo_svc_register(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)));
+            break;
+
+        case SYS_MILO_SVC_UNREGISTER:
+            ret_val = sys_milo_svc_unregister(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)));
+            break;
+
+        case SYS_MILO_SVC_LOOKUP:
+            ret_val = sys_milo_svc_lookup(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                          static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_MILO_SVC_STAT:
+            ret_val = sys_milo_svc_stat(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                        static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_MILO_SVC_SPAWN:
+            ret_val = sys_milo_svc_spawn(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                         static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                         static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U)),
+                                         static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U)));
             break;
 
         default: {

@@ -26,6 +26,8 @@ class Endpoint final {
     [[nodiscard]] static Endpoint* create(uint32_t owner_pid = 0U) noexcept;
     [[nodiscard]] static int32_t create_file(uint32_t open_flags, uint32_t owner_pid,
                                              Kernel::FS::File** out_file) noexcept;
+    [[nodiscard]] static int32_t create_file_for_endpoint(Endpoint* ep, uint32_t open_flags,
+                                                          Kernel::FS::File** out_file) noexcept;
     [[nodiscard]] static Endpoint* from_file(Kernel::FS::File* file) noexcept;
 
     void retain() noexcept;
