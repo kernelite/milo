@@ -90,7 +90,7 @@ HOST_COV_OBJS := $(patsubst %.cpp, $(HOST_COV_DIR)/%.o, $(HOST_TEST_SRCS))
 HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
-.PHONY: all kernel kernel-minimal modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
+.PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
         test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-hooks loc export-ddk
 
 all: kernel $(INITRD)
@@ -105,6 +105,15 @@ kernel-minimal:
 		ENABLE_VIRTIO_GPU=0 ENABLE_VIRTIO_INPUT=0 \
 		kernel
 	@echo "[KERNEL-MINIMAL] Built slimmed Ring-0 image: $(BUILD_DIR)/minimal/$(TARGET)"
+
+kernel-slim-desktop:
+	@$(MAKE) BUILD_DIR=$(BUILD_DIR)/slim-desktop \
+		ENABLE_EXT2=0 ENABLE_VIRTIO_NET=0 ENABLE_VIRTIO_BLK=0 \
+		kernel
+	@echo "[KERNEL-SLIM] Built slimmed desktop image: $(BUILD_DIR)/slim-desktop/$(TARGET)"
+
+verify-qemu: all kernel-minimal kernel-slim-desktop
+	@python3 scripts/verify_qemu_microkernel.py --qemu "$(QEMU)"
 
 modules: export-ddk
 	@$(MAKE) -C drivers/dummy \
@@ -426,7 +435,7 @@ setup-debian-bash: $(DEBIAN_BASH_CPIO)
 -include $(HOST_COV_DEPS)
 
 clean:
-	rm -rf $(BUILD_DIR)/kernel $(BUILD_DIR)/arch $(BUILD_DIR)/drivers $(BUILD_DIR)/minimal \
+	rm -rf $(BUILD_DIR)/kernel $(BUILD_DIR)/arch $(BUILD_DIR)/drivers $(BUILD_DIR)/minimal $(BUILD_DIR)/slim-desktop \
 	       $(MODULES_DIR) $(DDK_EXPORT_DIR) \
 	       $(BUILD_DIR)/$(TARGET) $(BUILD_DIR)/kernel.elf \
 	       $(HOST_BUILD_DIR) $(HOST_COV_DIR) $(REPORTS_DIR) \
