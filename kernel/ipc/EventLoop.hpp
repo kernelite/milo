@@ -60,6 +60,7 @@ class TimerFd final {
     void retain() noexcept;
     void release() noexcept;
 
+    [[nodiscard]] int32_t clockid() const noexcept { return m_clockid; }
     [[nodiscard]] int32_t settime(uint32_t flags, const linux_itimerspec& new_spec,
                                   linux_itimerspec* old_spec) noexcept;
     void gettime(linux_itimerspec& out_spec) noexcept;

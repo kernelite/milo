@@ -3,6 +3,8 @@
 
 # Optional in-tree subsystem toggles (default 1 for full QEMU + test parity; set 0 for minimal Ring-0 builds)
 ENABLE_KERNEL_SHELL ?= 1
+ENABLE_IN_TREE_BOOT ?= 1
+ENABLE_AF_UNIX      ?= 1
 ENABLE_EXT2         ?= 1
 ENABLE_VIRTIO_NET   ?= 1
 ENABLE_VIRTIO_BLK   ?= 1
@@ -16,6 +18,8 @@ ENABLE_VIRTIO_BUS := 0
 endif
 
 CXXFLAGS += -DMILO_ENABLE_KERNEL_SHELL=$(ENABLE_KERNEL_SHELL) \
+            -DMILO_ENABLE_IN_TREE_BOOT=$(ENABLE_IN_TREE_BOOT) \
+            -DMILO_ENABLE_AF_UNIX=$(ENABLE_AF_UNIX) \
             -DMILO_ENABLE_EXT2=$(ENABLE_EXT2) \
             -DMILO_ENABLE_VIRTIO_NET=$(ENABLE_VIRTIO_NET) \
             -DMILO_ENABLE_VIRTIO_BLK=$(ENABLE_VIRTIO_BLK) \
@@ -27,6 +31,7 @@ CXXFLAGS += -DMILO_ENABLE_KERNEL_SHELL=$(ENABLE_KERNEL_SHELL) \
 KERNEL_RING0_CORE_SRCS := \
     kernel/boot/fdt.cpp \
     kernel/core/log.cpp \
+    kernel/core/subsystems.cpp \
     kernel/ddk/KernelPlatformServices.cpp \
     kernel/drivers/irq/gicv2.cpp \
     kernel/drivers/uart/pl011.cpp \
@@ -115,7 +120,10 @@ KERNEL_IN_TREE_MOD_CORE_SRCS := \
     $(KERNEL_MOD_GPU_CORE_SRCS) \
     $(KERNEL_MOD_INPUT_CORE_SRCS)
 
+KERNEL_MOD_IN_TREE_BOOT_TARGET_SRCS := kernel/hal/targets/qemu_virt/in_tree_subsystems.cpp
+
 KERNEL_IN_TREE_MOD_TARGET_SRCS := \
+    $(KERNEL_MOD_IN_TREE_BOOT_TARGET_SRCS) \
     $(KERNEL_MOD_BLK_TARGET_SRCS) \
     $(KERNEL_MOD_GPU_TARGET_SRCS) \
     $(KERNEL_MOD_INPUT_TARGET_SRCS) \
@@ -135,8 +143,14 @@ ALL_KERNEL_CXX_SRCS := \
 KERNEL_ACTIVE_CXX_SRCS := \
     $(KERNEL_RING0_CORE_SRCS) \
     $(KERNEL_RING0_TARGET_SRCS) \
-    $(KERNEL_MOD_FS_SRCS) \
-    $(KERNEL_MOD_SOCKET_SRCS)
+    $(KERNEL_MOD_FS_SRCS)
+
+ifeq ($(ENABLE_IN_TREE_BOOT),1)
+KERNEL_ACTIVE_CXX_SRCS += $(KERNEL_MOD_IN_TREE_BOOT_TARGET_SRCS)
+endif
+ifeq ($(ENABLE_AF_UNIX),1)
+KERNEL_ACTIVE_CXX_SRCS += $(KERNEL_MOD_SOCKET_SRCS)
+endif
 
 ifeq ($(ENABLE_EXT2),1)
 KERNEL_ACTIVE_CXX_SRCS += $(KERNEL_MOD_EXT2_SRCS)

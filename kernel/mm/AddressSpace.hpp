@@ -136,7 +136,13 @@ class AddressSpace {
     static bool remap_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
                                 HAL::PageFlags flags) noexcept;
 
-    // Resolves a translation fault on a file-backed VMA via PageCache and MAP_PRIVATE / CoW rules.
+    // Pluggable fallback pager for file-backed VMAs whose Inode does not provide get_page().
+    using FilePageResolverFn = int32_t (*)(Kernel::FS::Inode* inode, uint64_t page_offset,
+                                           size_t page_size, uintptr_t& out_paddr) noexcept;
+    static void set_default_file_page_resolver(FilePageResolverFn resolver) noexcept;
+    [[nodiscard]] static FilePageResolverFn default_file_page_resolver() noexcept;
+
+    // Resolves a translation fault on a file-backed VMA via Inode::get_page or fallback pager.
     [[nodiscard]] static bool resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vaddr,
                                                        bool require_write, bool require_exec,
                                                        uintptr_t& out_paddr) noexcept;

@@ -3,6 +3,7 @@
 
 #include "boot/fdt.hpp"
 #include "core/log.hpp"
+#include "drivers/video/framebuffer.hpp"
 #include "drivers/virtio/virtio_input.hpp"
 #include "fs/Vfs.hpp"
 #include "fs/cpio.hpp"

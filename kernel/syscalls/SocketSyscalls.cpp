@@ -1264,4 +1264,125 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
     return static_cast<int64_t>(total_read);
 }
 
+namespace {
+
+// Linux AArch64 socket syscall numbers handled by the optional AF_UNIX subsystem.
+constexpr uint64_t kSysSocket = 198U;
+constexpr uint64_t kSysSocketpair = 199U;
+constexpr uint64_t kSysBind = 200U;
+constexpr uint64_t kSysListen = 201U;
+constexpr uint64_t kSysAccept = 202U;
+constexpr uint64_t kSysConnect = 203U;
+constexpr uint64_t kSysGetsockname = 204U;
+constexpr uint64_t kSysGetpeername = 205U;
+constexpr uint64_t kSysSendto = 206U;
+constexpr uint64_t kSysRecvfrom = 207U;
+constexpr uint64_t kSysSetsockopt = 208U;
+constexpr uint64_t kSysGetsockopt = 209U;
+constexpr uint64_t kSysShutdown = 210U;
+constexpr uint64_t kSysSendmsg = 211U;
+constexpr uint64_t kSysRecvmsg = 212U;
+constexpr uint64_t kSysAccept4 = 242U;
+
+[[nodiscard]] bool dispatch_socket_syscall(uint64_t syscall_num, const uint64_t args[6],
+                                           int64_t& out_ret) noexcept {
+    switch (syscall_num) {
+    case kSysSocket:
+        out_ret = sys_socket(static_cast<int32_t>(static_cast<uint32_t>(args[0])),
+                             static_cast<int32_t>(static_cast<uint32_t>(args[1])),
+                             static_cast<int32_t>(static_cast<uint32_t>(args[2])));
+        return true;
+
+    case kSysSocketpair:
+        out_ret = sys_socketpair(static_cast<int32_t>(static_cast<uint32_t>(args[0])),
+                                 static_cast<int32_t>(static_cast<uint32_t>(args[1])),
+                                 static_cast<int32_t>(static_cast<uint32_t>(args[2])),
+                                 static_cast<uintptr_t>(args[3]));
+        return true;
+
+    case kSysBind:
+        out_ret = sys_bind(args[0], static_cast<uintptr_t>(args[1]), args[2]);
+        return true;
+
+    case kSysListen:
+        out_ret = sys_listen(args[0], static_cast<int32_t>(static_cast<uint32_t>(args[1])));
+        return true;
+
+    case kSysAccept:
+        out_ret =
+            sys_accept(args[0], static_cast<uintptr_t>(args[1]), static_cast<uintptr_t>(args[2]));
+        return true;
+
+    case kSysAccept4:
+        out_ret =
+            sys_accept4(args[0], static_cast<uintptr_t>(args[1]), static_cast<uintptr_t>(args[2]),
+                        static_cast<int32_t>(static_cast<uint32_t>(args[3])));
+        return true;
+
+    case kSysConnect:
+        out_ret = sys_connect(args[0], static_cast<uintptr_t>(args[1]), args[2]);
+        return true;
+
+    case kSysGetsockname:
+        out_ret = sys_getsockname(args[0], static_cast<uintptr_t>(args[1]),
+                                  static_cast<uintptr_t>(args[2]));
+        return true;
+
+    case kSysGetpeername:
+        out_ret = sys_getpeername(args[0], static_cast<uintptr_t>(args[1]),
+                                  static_cast<uintptr_t>(args[2]));
+        return true;
+
+    case kSysSendto:
+        out_ret = sys_sendto(args[0], static_cast<uintptr_t>(args[1]), args[2],
+                             static_cast<int32_t>(static_cast<uint32_t>(args[3])),
+                             static_cast<uintptr_t>(args[4]), args[5]);
+        return true;
+
+    case kSysRecvfrom:
+        out_ret = sys_recvfrom(args[0], static_cast<uintptr_t>(args[1]), args[2],
+                               static_cast<int32_t>(static_cast<uint32_t>(args[3])),
+                               static_cast<uintptr_t>(args[4]), static_cast<uintptr_t>(args[5]));
+        return true;
+
+    case kSysSetsockopt:
+        out_ret = sys_setsockopt(args[0], static_cast<int32_t>(static_cast<uint32_t>(args[1])),
+                                 static_cast<int32_t>(static_cast<uint32_t>(args[2])),
+                                 static_cast<uintptr_t>(args[3]), args[4]);
+        return true;
+
+    case kSysGetsockopt:
+        out_ret = sys_getsockopt(args[0], static_cast<int32_t>(static_cast<uint32_t>(args[1])),
+                                 static_cast<int32_t>(static_cast<uint32_t>(args[2])),
+                                 static_cast<uintptr_t>(args[3]), static_cast<uintptr_t>(args[4]));
+        return true;
+
+    case kSysShutdown:
+        out_ret = sys_shutdown(args[0], static_cast<int32_t>(static_cast<uint32_t>(args[1])));
+        return true;
+
+    case kSysSendmsg:
+        out_ret = sys_sendmsg(args[0], static_cast<uintptr_t>(args[1]),
+                              static_cast<int32_t>(static_cast<uint32_t>(args[2])));
+        return true;
+
+    case kSysRecvmsg:
+        out_ret = sys_recvmsg(args[0], static_cast<uintptr_t>(args[1]),
+                              static_cast<int32_t>(static_cast<uint32_t>(args[2])));
+        return true;
+
+    default:
+        return false;
+    }
+}
+
+class SocketSyscallRegistrar final {
+  public:
+    SocketSyscallRegistrar() noexcept { register_socket_syscall_handler(dispatch_socket_syscall); }
+};
+
+const SocketSyscallRegistrar kSocketSyscallRegistrar{};
+
+} // namespace
+
 } // namespace Kernel::Syscalls

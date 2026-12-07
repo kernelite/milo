@@ -167,45 +167,48 @@ flowchart TB
 
 ---
 
-## 5. Direct Ring-0 Coupling Inventory (Actionable Backlog for #311)
+## 5. Direct Ring-0 Coupling Inventory (Tracked & Resolved in #310 / #311)
 
-The following table enumerates **every current `#include` edge** from non-test Ring-0 files into extractable subsystems (`fs/`, `drivers/`, `net/`, `input/`, `shell/`), captured directly from the repository source tree:
+The following table tracks direct `#include` and call edges from non-test Ring-0 files into extractable subsystems (`fs/`, `drivers/`, `net/`, `input/`, `shell/`):
 
-| Ring-0 Source File | Extractable Header(s) Currently Included | Decoupling Action (for #310 / #311) |
+| Ring-0 Source File | Extractable Header(s) / Dependency | Status & Decoupling Mechanism |
 | :--- | :--- | :--- |
-| `kernel/main.cpp` | `drivers/block/block_device.hpp`, `drivers/firmware/fw_cfg.hpp`, `drivers/video/ramfb.hpp`, `drivers/virtio/{VirtioMmioBus,VirtioMmioTransport,virtio_blk,virtio_gpu,virtio_input,virtio_net}.hpp`, `fs/{devfs,ext2,rootfs,tmpfs}/*.hpp`, `shell/shell.hpp` | Replace direct driver/FS bring-up with a pluggable boot-module / init-server launch hook; guard `shell.hpp` behind an optional build flag (`MILO_ENABLE_KERNEL_SHELL`). |
-| `kernel/hal/platform.hpp` | `drivers/block/block_device.hpp`, `drivers/video/framebuffer.hpp`, `net/NetworkDevice.hpp` *(plus `gicv2.hpp`, `pl011.hpp` which stay `EL1`)* | Remove concrete peripheral getters (`primary_block_device`, `primary_framebuffer`, `primary_network_device`, `input_device`) from core `HAL::Platform`; expose only generic MMIO/IRQ/timer/console discovery. |
-| `kernel/hal/targets/qemu_virt/platform_{block,gpu,input,net}.cpp` & `fw_cfg.hpp` | `drivers/virtio/*`, `drivers/firmware/fw_cfg.hpp`, `fs/devfs/devfs.hpp` | Move out of `KERNEL_RING0_SRCS` into optional legacy/in-tree driver target until replaced by `EL0` driver servers. |
-| `kernel/mm/AddressSpace.{hpp,cpp}` | `fs/Inode.hpp`, `fs/PageCache.hpp` | Replace `Inode*` in `Vma` and `PageCache::instance()` in `resolve_file_backed_page()` with a generic Ring-0 `MemoryObject` / external-pager interface (`get_page()` / fault upcall). |
-| `kernel/process/FileDescriptor.hpp` & `FdTable.cpp` | `fs/File.hpp`, `fs/Inode.hpp`, `fs/Vfs.hpp` | Generalize `FdTable` entries from `FS::File*` to a refcounted `KernelHandle` base interface implemented by IPC endpoints, pipes, event/timer FDs, and (transitionally) VFS files. |
-| `kernel/process/Process.cpp` | `fs/devfs/devfs.hpp` (`console_set_foreground_pgid` / `console_get_foreground_pgid`) | Route foreground process-group tracking through a Ring-0 terminal/session handle or console HAL callback instead of reaching into `devfs`. |
-| `kernel/ipc/Pipe.hpp`, `EventLoop.{hpp,cpp}` | `fs/Vfs.hpp`, `fs/File.hpp` | Implement `Pipe`, `EventFd`, `TimerFd`, and `EpollInstance` directly on the generalized `KernelHandle` interface rather than allocating dummy VFS `Inode`s. |
-| `kernel/syscalls/SyscallInternal.hpp` | `fs/Vfs.hpp` | Remove VFS header dependency; pass handle abstractions and opaque error codes (`Kernel::UAPI::ERR_*`). |
-| `kernel/syscalls/FileSyscalls.cpp` | `fs/devfs/devfs.hpp`, `fs/tmpfs/tmpfs.hpp` (`tmpfs_create_anon_file`) | Back `memfd_create` with a Ring-0 anonymous `ShmObject` rather than `tmpfs`, and route filesystem syscalls through an abstract `VfsBackend` / IPC proxy interface. |
-| `kernel/syscalls/SocketSyscalls.cpp` | `net/af_unix.hpp` | Route socket syscalls through an abstract `SocketDomainBackend` / IPC proxy interface so `AF_UNIX` and future `AF_INET` servers plug in without hardcoding `kernel/net/` into Ring 0. |
+| `kernel/main.cpp` | `drivers/*`, `fs/{devfs,ext2,rootfs,tmpfs}/*.hpp`, `shell/shell.hpp` | **Decoupled (#311):** Pure Ring-0 bootstrapper with zero subsystem includes; invokes staged hooks via `Kernel::Core::SubsystemRegistry`. All in-tree subsystem bring-up lives in `kernel/hal/targets/qemu_virt/in_tree_subsystems.cpp` (gated by `ENABLE_IN_TREE_BOOT`). |
+| `kernel/hal/platform.hpp` | `drivers/block/block_device.hpp`, `drivers/video/framebuffer.hpp`, `net/NetworkDevice.hpp` *(plus `gicv2.hpp`, `pl011.hpp` which stay `EL1`)* | **Decoupled (#311):** Replaced concrete peripheral header includes with forward declarations; `primary_framebuffer()` moved into `platform_gpu.cpp`. |
+| `kernel/hal/targets/qemu_virt/platform_{block,gpu,input,net}.cpp`, `in_tree_subsystems.cpp` & `fw_cfg.hpp` | `drivers/virtio/*`, `drivers/firmware/fw_cfg.hpp`, `fs/devfs/devfs.hpp` | **Separated (#310/#311):** Moved out of `KERNEL_RING0_*_SRCS` into `KERNEL_IN_TREE_MOD_TARGET_SRCS`, gated by `ENABLE_*` toggles and omitted from `kernel-minimal`. |
+| `kernel/mm/AddressSpace.{hpp,cpp}` | `fs/PageCache.hpp` *(resolved)*; `fs/Inode.hpp` *(deferred)* | **Partially decoupled (#311):** Removed `fs/PageCache.hpp` include from `AddressSpace.cpp` via pluggable `AddressSpace::FilePageResolverFn` (self-registered by `PageCache.cpp`). Replacing `Inode*` in `Vma` with a generic `MemoryObject` / external-pager interface remains for Workstream 3. |
+| `kernel/mm/heap.cpp` & `arch/aarch64-linux-gnu/{arch_test.cpp,user_test.s}` | Kernel-thread self-test harness (`HAL::Test`) | **Decoupled (#311):** Moved `kthread_exit_trampoline` to `arch/aarch64-linux-gnu/cpu.cpp`, gated `run_concurrent_refcount_test()` on `HOST_TEST || MILO_ENABLE_KERNEL_SHELL`, and gated `arch_test.cpp` / `user_test.s` on `ENABLE_KERNEL_SHELL=1`. |
+| `kernel/process/Process.cpp` | `fs/devfs/devfs.hpp` (`console_{set,get}_foreground_pgid`, `devfs_open_console`) | **Decoupled (#311):** Foreground PGID state now lives in Ring-0 `Process.cpp` (`devfs` delegates to it), and stdio FD setup uses pluggable `Kernel::Process::StdioInitFn` self-registered by `devfs.cpp`. |
+| `kernel/syscalls/SyscallDispatcher.cpp` | Direct calls into `SocketSyscalls.cpp` (`sys_socket`..`sys_recvmsg`) | **Decoupled (#311):** Socket syscalls dispatch via pluggable `Kernel::Syscalls::SyscallDomainHandler` (`register_socket_syscall_handler`), self-registered by `SocketSyscalls.cpp` when `ENABLE_AF_UNIX=1` and returning `ERR_ENOSYS` when omitted (`kernel-minimal`). |
+| `kernel/process/FileDescriptor.hpp` & `FdTable.cpp` | `fs/File.hpp`, `fs/Inode.hpp`, `fs/Vfs.hpp` | **Planned (Workstream 2/3):** Generalize `FdTable` entries from `FS::File*` to a refcounted `KernelHandle` base interface implemented by IPC endpoints, pipes, event/timer FDs, and (transitionally) VFS files. |
+| `kernel/ipc/Pipe.hpp`, `EventLoop.{hpp,cpp}` | `fs/Vfs.hpp`, `fs/File.hpp` | **Planned (Workstream 2/3):** Implement `Pipe`, `EventFd`, `TimerFd`, and `EpollInstance` directly on the generalized `KernelHandle` interface rather than allocating dummy VFS `Inode`s. |
+| `kernel/syscalls/SyscallInternal.hpp` | `fs/Vfs.hpp` | **Planned (Workstream 2/3):** Remove VFS header dependency once handle abstractions replace `FS::File*` / `FS::Dentry*`. |
+| `kernel/syscalls/FileSyscalls.cpp` | `fs/devfs/devfs.hpp`, `fs/tmpfs/tmpfs.hpp` (`tmpfs_create_anon_file`) | **Planned (Workstream 3):** Back `memfd_create` with a Ring-0 anonymous `ShmObject` rather than `tmpfs`, and route filesystem syscalls through an abstract `VfsBackend` / IPC proxy interface. |
+| `kernel/syscalls/SocketSyscalls.cpp` | `net/af_unix.hpp` | **Planned (Workstream 4):** Transition `SocketSyscalls.cpp` from direct `af_unix.cpp` calls to an IPC proxy forwarding to an `EL0` socket/network server (`ENABLE_AF_UNIX=0` already compiles and links cleanly without it). |
 
 ---
 
-## 6. Build-Target Separation (Implemented in #310)
+## 6. Build-Target Separation (Implemented in #310 & #311)
 
 In [`kernel/kernel.mk`](../kernel/kernel.mk) and [`Makefile`](../Makefile), compilation sources and targets are separated into distinct groups while preserving full `HOST_TEST` coverage:
 
 1. **`KERNEL_RING0_CORE_SRCS` / `KERNEL_RING0_TARGET_SRCS`** *(always linked into `kernel.elf` and `kernel_host_tests`)*:
-   - `kernel/boot/fdt.cpp`, `kernel/core/log.cpp`, `kernel/ddk/KernelPlatformServices.cpp`
+   - `kernel/boot/fdt.cpp`, `kernel/core/{log,subsystems}.cpp`, `kernel/ddk/KernelPlatformServices.cpp`
    - `kernel/drivers/irq/gicv2.cpp`, `kernel/drivers/uart/pl011.cpp`
    - `kernel/mm/{AddressSpace,heap,pfa}.cpp`
    - `kernel/process/{FdTable,Process,Signal,resource,scheduler,stack_builder,wait_queue}.cpp`
    - `kernel/sync/Futex.cpp`, `kernel/ipc/{EventLoop,Pipe}.cpp`, `kernel/loader/{elf64,elf_loader}.cpp`
    - `kernel/syscalls/{EventSyscalls,MemorySyscalls,SyscallHelpers}.cpp`
    - Plus target-only Ring-0 files: `arch/$(ARCH)/cpu.cpp`, `kernel/hal/targets/qemu_virt/{platform_board,timer}.cpp`, `kernel/main.cpp`, `kernel/runtime/cxx_abi.cpp`, `kernel/syscalls/{ProcessSyscalls,SignalSyscalls,SyscallDispatcher,TimeSyscalls}.cpp`.
-2. **`KERNEL_MOD_*_SRCS`** *(transitional in-tree subsystems gated by `ENABLE_EXT2`, `ENABLE_VIRTIO_NET`, `ENABLE_VIRTIO_BLK`, `ENABLE_VIRTIO_GPU`, `ENABLE_VIRTIO_INPUT`, and derived `ENABLE_VIRTIO_BUS`)*:
+2. **`KERNEL_MOD_*_SRCS`** *(transitional in-tree subsystems gated by `ENABLE_IN_TREE_BOOT`, `ENABLE_AF_UNIX`, `ENABLE_EXT2`, `ENABLE_VIRTIO_NET`, `ENABLE_VIRTIO_BLK`, `ENABLE_VIRTIO_GPU`, `ENABLE_VIRTIO_INPUT`, and derived `ENABLE_VIRTIO_BUS`)*:
+   - `kernel/hal/targets/qemu_virt/in_tree_subsystems.cpp` *(staged boot hooks for transitional in-tree mounts, drivers, and shell)*
    - `kernel/fs/**`, `kernel/net/af_unix.cpp`, `kernel/input/InputQueue.cpp`
    - `kernel/drivers/{firmware,video,virtio}/**`, `kernel/hal/targets/qemu_virt/platform_{block,gpu,input,net}.cpp`
    - `kernel/syscalls/{FileSyscalls,SocketSyscalls}.cpp` *(shrinking into thin IPC proxies as servers move to `EL0`)*.
 3. **Standalone Build Targets (`Makefile`)**:
    - `make kernel`: builds only `build/kernel.bin` (default full configuration).
-   - `make kernel-minimal`: builds a slimmed Ring-0 image into `build/minimal/kernel.bin` with `ENABLE_KERNEL_SHELL=0 ENABLE_EXT2=0 ENABLE_VIRTIO_NET=0 ENABLE_VIRTIO_BLK=0 ENABLE_VIRTIO_GPU=0 ENABLE_VIRTIO_INPUT=0` (and omits `DummyDriver` from `kernel.elf`).
+   - `make kernel-minimal`: builds a slimmed Ring-0 image into `build/minimal/kernel.bin` with `ENABLE_KERNEL_SHELL=0 ENABLE_IN_TREE_BOOT=0 ENABLE_AF_UNIX=0 ENABLE_EXT2=0 ENABLE_VIRTIO_NET=0 ENABLE_VIRTIO_BLK=0 ENABLE_VIRTIO_GPU=0 ENABLE_VIRTIO_INPUT=0` (and omits `DummyDriver`, `arch_test.cpp`, and `user_test.s` from `kernel.elf`).
    - `make modules`: exports the standalone DDK SDK (`build/ddk/`) and builds out-of-tree DDK module archives (`build/modules/dummy/libdummy_driver.a`) strictly against `-Ibuild/ddk/include`.
    - `make servers` / `make userspace`: builds `USERSPACE_SERVER_BINS` (`wl_compositor`, `unix_echo_server`) and `USERSPACE_APP_BINS` independently of `kernel.elf`.
 4. **`KERNEL_SHELL_SRCS` / `KERNEL_SHELL_TEST_SRCS`** *(gated by `ENABLE_KERNEL_SHELL`, default `1`)*:
-   - `kernel/shell/shell.cpp` and `kernel/shell/tests/*.cpp`, omitted when `ENABLE_KERNEL_SHELL=0`.
+   - `kernel/shell/shell.cpp`, `kernel/shell/tests/*.cpp`, `arch/$(ARCH)/arch_test.cpp`, and `arch/$(ARCH)/user_test.s`, omitted when `ENABLE_KERNEL_SHELL=0`.

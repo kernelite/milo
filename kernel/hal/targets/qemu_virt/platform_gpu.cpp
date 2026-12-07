@@ -11,11 +11,20 @@
 namespace {
 
 Kernel::Drivers::Virtio::VirtioGpuDevice g_primary_virtio_gpu{};
+Kernel::Drivers::Video::Framebuffer* g_primary_fb = nullptr;
 bool g_gpu_probed = false;
 
 } // namespace
 
 namespace HAL::Platform {
+
+Kernel::Drivers::Video::Framebuffer* primary_framebuffer() noexcept {
+    return g_primary_fb;
+}
+
+void set_primary_framebuffer(Kernel::Drivers::Video::Framebuffer* fb) noexcept {
+    g_primary_fb = fb;
+}
 
 void init_gpu_devices(uintptr_t dtb_paddr) noexcept {
     if (g_gpu_probed) {
