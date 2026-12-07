@@ -117,8 +117,11 @@ int64_t sys_epoll_ctl(int32_t epfd, int32_t op, int32_t target_fd, uintptr_t use
     return ep->ctl(op, target_fd, target_handle, ev_ptr);
 }
 
-int64_t sys_epoll_pwait(int32_t epfd, uintptr_t user_events, int32_t maxevents, int32_t timeout_ms,
-                        uintptr_t user_sigmask, uint64_t sigsetsize) noexcept {
+namespace {
+
+int64_t epoll_pwait_impl(int32_t epfd, uintptr_t user_events, int32_t maxevents, bool zero_timeout,
+                         bool has_timeout, const Kernel::Time::Duration& timeout_dur,
+                         uintptr_t user_sigmask, uint64_t sigsetsize) noexcept {
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return ERR_EINVAL;
@@ -178,15 +181,11 @@ int64_t sys_epoll_pwait(int32_t epfd, uintptr_t user_events, int32_t maxevents, 
         }
     };
 
-    const bool zero_timeout = (timeout_ms == 0);
-    const bool has_timeout = (timeout_ms > 0);
     uint64_t deadline_ticks = 0ULL;
     if (has_timeout) {
         const uint64_t freq = HAL::Platform::timer_frequency_hz();
         const uint64_t start_ticks = HAL::Platform::timer_counter_ticks();
-        const uint64_t wait_ticks = Kernel::Time::Duration::from_microseconds(
-                                        static_cast<uint64_t>(timeout_ms) * uint64_t{1000})
-                                        .to_timer_ticks(freq);
+        const uint64_t wait_ticks = timeout_dur.to_timer_ticks(freq);
         deadline_ticks = start_ticks + wait_ticks;
     }
 
@@ -214,6 +213,53 @@ int64_t sys_epoll_pwait(int32_t epfd, uintptr_t user_events, int32_t maxevents, 
         }
         wait_for_event_or_tick();
     }
+}
+
+} // namespace
+
+int64_t sys_epoll_pwait(int32_t epfd, uintptr_t user_events, int32_t maxevents, int32_t timeout_ms,
+                        uintptr_t user_sigmask, uint64_t sigsetsize) noexcept {
+    const bool zero_timeout = (timeout_ms == 0);
+    const bool has_timeout = (timeout_ms > 0);
+    const Kernel::Time::Duration timeout_dur =
+        has_timeout ? Kernel::Time::Duration::from_microseconds(static_cast<uint64_t>(timeout_ms) *
+                                                                uint64_t{1000})
+                    : Kernel::Time::Duration::zero();
+    return epoll_pwait_impl(epfd, user_events, maxevents, zero_timeout, has_timeout, timeout_dur,
+                            user_sigmask, sigsetsize);
+}
+
+int64_t sys_epoll_pwait2(int32_t epfd, uintptr_t user_events, int32_t maxevents,
+                         uintptr_t user_timeout, uintptr_t user_sigmask,
+                         uint64_t sigsetsize) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    bool zero_timeout = false;
+    bool has_timeout = false;
+    Kernel::Time::Duration timeout_dur = Kernel::Time::Duration::zero();
+    if (user_timeout != 0U) {
+        linux_timespec ts{};
+        if (Kernel::MM::copy_from_user(proc->address_space(), &ts, user_timeout, sizeof(ts)) < 0) {
+            return ERR_EFAULT;
+        }
+        if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000LL) {
+            return ERR_EINVAL;
+        }
+        if (ts.tv_sec == 0 && ts.tv_nsec == 0) {
+            zero_timeout = true;
+        } else {
+            has_timeout = true;
+            const uint64_t total_ns = (static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL) +
+                                      static_cast<uint64_t>(ts.tv_nsec);
+            timeout_dur = Kernel::Time::Duration::from_nanoseconds(total_ns);
+        }
+    }
+
+    return epoll_pwait_impl(epfd, user_events, maxevents, zero_timeout, has_timeout, timeout_dur,
+                            user_sigmask, sigsetsize);
 }
 
 int64_t sys_timerfd_create(int32_t clockid, uint32_t flags) noexcept {
@@ -417,6 +463,66 @@ int64_t sys_get_robust_list(int32_t pid, uintptr_t head_ptr, uintptr_t len_ptr) 
 int64_t sys_rseq(uintptr_t /*rseq*/, uint32_t /*rseq_len*/, int32_t /*flags*/,
                  uint32_t /*sig*/) noexcept {
     return ERR_ENOSYS;
+}
+
+int64_t sys_signalfd4(int32_t ufd, uintptr_t user_mask, uint64_t sizemask,
+                      uint32_t flags) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (sizemask != sizeof(uint64_t)) {
+        return ERR_EINVAL;
+    }
+    constexpr uint32_t kAllowedFlags = Kernel::UAPI::SFD_NONBLOCK | Kernel::UAPI::SFD_CLOEXEC;
+    if ((flags & ~kAllowedFlags) != 0U) {
+        return ERR_EINVAL;
+    }
+
+    uint64_t mask = 0ULL;
+    if (Kernel::MM::copy_from_user(proc->address_space(), &mask, user_mask, sizeof(mask)) < 0) {
+        return ERR_EFAULT;
+    }
+
+    const uint32_t open_flags =
+        ((flags & Kernel::UAPI::SFD_NONBLOCK) != 0U) ? Kernel::Core::kHandleNonBlock : 0U;
+    const uint32_t fd_flags =
+        ((flags & Kernel::UAPI::SFD_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
+
+    if (ufd != -1) {
+        if (ufd < 0) {
+            return ERR_EBADF;
+        }
+        auto* const desc = proc->fds().at(static_cast<size_t>(ufd));
+        if (desc == nullptr || !desc->is_open() || desc->handle() == nullptr) {
+            return ERR_EBADF;
+        }
+        auto* const sfd = Kernel::IPC::SignalFd::from_handle(desc->handle());
+        if (sfd == nullptr) {
+            return ERR_EINVAL;
+        }
+        sfd->set_mask(mask);
+        desc->handle()->set_status_flags(open_flags);
+        desc->set_cloexec((flags & Kernel::UAPI::SFD_CLOEXEC) != 0U);
+        return ufd;
+    }
+
+    const int fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
+    if (fd < 0) {
+        return fd;
+    }
+
+    Kernel::Core::KernelHandle* sfd_handle = nullptr;
+    const int32_t rc = Kernel::IPC::SignalFd::create_handle(mask, open_flags, &sfd_handle);
+    if (rc != 0 || sfd_handle == nullptr) {
+        return (rc != 0) ? rc : ERR_ENOMEM;
+    }
+
+    if (!proc->fds().install(static_cast<size_t>(fd), sfd_handle, fd_flags)) {
+        sfd_handle->release();
+        return ERR_EMFILE;
+    }
+    return fd;
 }
 
 } // namespace Kernel::Syscalls
