@@ -3,7 +3,6 @@
 
 #include "ipc/Endpoint.hpp"
 
-#include "fs/Vfs.hpp"
 #include "hal/cpu.hpp"
 #include "hal/platform.hpp"
 #include "process/Process.hpp"
@@ -11,6 +10,7 @@
 #include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
 #include "uapi/errno.hpp"
+#include "uapi/event.hpp"
 #include "uapi/sys.hpp"
 
 #include <cstring>
@@ -94,39 +94,51 @@ void copy_message_clean(Kernel::UAPI::ipc_message& dst,
     }
 }
 
-int32_t endpoint_file_release(Kernel::FS::Inode* /*inode*/, Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::FS::kOk;
+class EndpointHandle final : public Kernel::Core::KernelHandle {
+  public:
+    EndpointHandle(Endpoint* ep, uint32_t open_flags) noexcept
+        : m_ep(ep), m_open_flags(Kernel::Core::kHandleReadWrite |
+                                 (open_flags & Kernel::Core::kHandleNonBlock)) {
+        if (m_ep != nullptr) {
+            m_ep->retain();
+        }
     }
-    auto* const ep = static_cast<Endpoint*>(file->get_private_data());
-    file->set_private_data(nullptr);
-    ep->release();
-    return Kernel::FS::kOk;
-}
-
-int64_t endpoint_file_lseek(Kernel::FS::File* /*file*/, int64_t /*offset*/,
-                            Kernel::FS::SeekWhence /*whence*/) noexcept {
-    return Kernel::FS::kEspipe;
-}
-
-int16_t endpoint_file_poll(Kernel::FS::File* file, int16_t events) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::UAPI::POLLNVAL;
+    ~EndpointHandle() noexcept override {
+        if (m_ep != nullptr) {
+            m_ep->release();
+            m_ep = nullptr;
+        }
     }
-    const auto* const ep = static_cast<const Endpoint*>(file->get_private_data());
-    return ep->poll(events);
-}
 
-const Kernel::FS::FileOperations kEndpointFileOps{
-    .read = nullptr,
-    .write = nullptr,
-    .open = nullptr,
-    .release = endpoint_file_release,
-    .lseek = endpoint_file_lseek,
-    .ioctl = nullptr,
-    .fsync = nullptr,
-    .readdir = nullptr,
-    .poll = endpoint_file_poll,
+    EndpointHandle(const EndpointHandle&) = delete;
+    EndpointHandle& operator=(const EndpointHandle&) = delete;
+    EndpointHandle(EndpointHandle&&) = delete;
+    EndpointHandle& operator=(EndpointHandle&&) = delete;
+
+    void retain() noexcept override { m_refs.fetch_add(1U, std::memory_order_relaxed); }
+    void release() noexcept override {
+        if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+            delete this;
+        }
+    }
+
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::Endpoint;
+    }
+    [[nodiscard]] uint32_t open_flags() const noexcept override { return m_open_flags; }
+    void set_status_flags(uint32_t status_flags) noexcept override {
+        m_open_flags = (m_open_flags & ~Kernel::Core::kHandleNonBlock) |
+                       (status_flags & Kernel::Core::kHandleNonBlock);
+    }
+    [[nodiscard]] int16_t poll(int16_t events) noexcept override {
+        return (m_ep != nullptr) ? m_ep->poll(events) : Kernel::UAPI::POLLNVAL;
+    }
+    [[nodiscard]] Endpoint* endpoint() const noexcept { return m_ep; }
+
+  private:
+    std::atomic<uint32_t> m_refs{1U};
+    Endpoint* m_ep{nullptr};
+    uint32_t m_open_flags{Kernel::Core::kHandleReadWrite};
 };
 
 } // namespace
@@ -184,58 +196,44 @@ Endpoint* Endpoint::create(uint32_t owner_pid) noexcept {
     return new (std::nothrow) Endpoint(owner_pid);
 }
 
-int32_t Endpoint::create_file_for_endpoint(Endpoint* ep, uint32_t open_flags,
-                                           Kernel::FS::File** out_file) noexcept {
-    if (ep == nullptr || out_file == nullptr) {
-        return Kernel::FS::kEinval;
+int32_t Endpoint::create_handle_for_endpoint(Endpoint* ep, uint32_t open_flags,
+                                             Kernel::Core::KernelHandle** out_handle) noexcept {
+    if (ep == nullptr || out_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
-    *out_file = nullptr;
+    *out_handle = nullptr;
 
-    auto* const inode = Kernel::FS::vfs_alloc_inode(nullptr);
-    if (inode == nullptr) {
-        return Kernel::FS::kEnomem;
+    auto* const handle = new (std::nothrow) EndpointHandle(ep, open_flags);
+    if (handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
-    inode->set_ino(7ULL);
-    inode->set_mode(Kernel::FS::kModeReg | 0600U);
-    inode->set_f_ops(&kEndpointFileOps);
-
-    auto* const file = Kernel::FS::vfs_alloc_file();
-    if (file == nullptr) {
-        inode->release();
-        return Kernel::FS::kEnfile;
-    }
-
-    ep->retain();
-    file->set_inode(inode);
-    file->set_flags(Kernel::FS::kOpenReadWrite | (open_flags & Kernel::FS::kOpenNonBlock));
-    file->set_f_ops(&kEndpointFileOps);
-    file->set_private_data(ep);
-    *out_file = file;
-    return Kernel::FS::kOk;
+    *out_handle = handle;
+    return 0;
 }
 
-int32_t Endpoint::create_file(uint32_t open_flags, uint32_t owner_pid,
-                              Kernel::FS::File** out_file) noexcept {
-    if (out_file == nullptr) {
-        return Kernel::FS::kEinval;
+int32_t Endpoint::create_handle(uint32_t open_flags, uint32_t owner_pid,
+                                Kernel::Core::KernelHandle** out_handle) noexcept {
+    if (out_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
-    *out_file = nullptr;
+    *out_handle = nullptr;
 
     auto* const ep = create(owner_pid);
     if (ep == nullptr) {
-        return Kernel::FS::kEnomem;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
 
-    const int32_t rc = create_file_for_endpoint(ep, open_flags, out_file);
-    ep->release(); // File now owns the active reference (or drops it on failure)
+    const int32_t rc = create_handle_for_endpoint(ep, open_flags, out_handle);
+    ep->release(); // Handle now owns the active reference (or drops it on failure)
     return rc;
 }
 
-Endpoint* Endpoint::from_file(Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_f_ops() != &kEndpointFileOps) {
+Endpoint* Endpoint::from_handle(Kernel::Core::KernelHandle* handle) noexcept {
+    if (handle == nullptr || handle->handle_kind() != Kernel::Core::HandleKind::Endpoint) {
         return nullptr;
     }
-    return static_cast<Endpoint*>(file->get_private_data());
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+    return static_cast<EndpointHandle*>(handle)->endpoint();
 }
 
 void Endpoint::retain() noexcept {

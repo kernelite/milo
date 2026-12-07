@@ -7,13 +7,26 @@
 #include "process/scheduler.hpp"
 #include "syscalls/SyscallInternal.hpp"
 
+#if !defined(MILO_ENABLE_VFS) || MILO_ENABLE_VFS
+#include "fs/Vfs.hpp"
+#endif
+
 namespace Kernel::Syscalls {
 
 namespace {
 
 SyscallDomainHandler g_socket_syscall_handler = nullptr;
+ExecBinaryReaderFn g_exec_binary_reader = nullptr;
 
 } // namespace
+
+void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept {
+    g_exec_binary_reader = reader;
+}
+
+ExecBinaryReaderFn exec_binary_reader() noexcept {
+    return g_exec_binary_reader;
+}
 
 void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept {
     g_socket_syscall_handler = handler;
@@ -163,13 +176,15 @@ bool normalize_vfs_path(const char* base_dir, const char* input, char* out,
     return true;
 }
 
-Kernel::FS::File* get_proc_file(Kernel::Process::Process* proc, uint64_t raw_fd) noexcept {
+Kernel::Core::KernelHandle* get_proc_handle(Kernel::Process::Process* proc,
+                                            uint64_t raw_fd) noexcept {
     if (proc == nullptr) {
         return nullptr;
     }
-    return proc->fds().get_file(raw_fd);
+    return proc->fds().get_handle(raw_fd);
 }
 
+#if !defined(MILO_ENABLE_VFS) || MILO_ENABLE_VFS
 linux_stat inode_to_linux_stat(const Kernel::FS::Inode& inode) noexcept {
     const linux_timespec atime =
         Kernel::Time::Duration::from_nanoseconds(inode.get_atime_ns()).to_linux_timespec();
@@ -197,6 +212,7 @@ linux_stat inode_to_linux_stat(const Kernel::FS::Inode& inode) noexcept {
     stat_out.st_ctime_nsec = ctime.tv_nsec;
     return stat_out;
 }
+#endif // MILO_ENABLE_VFS
 
 void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr,
                           uintptr_t end_vaddr, size_t page_size) noexcept {
@@ -248,7 +264,7 @@ bool validate_user_range(uintptr_t root_paddr, uintptr_t user_buf, size_t count,
                          root_paddr)
                         ? Kernel::Process::Process::current()->address_space().find_vma(page_vaddr)
                         : nullptr;
-                if (vma == nullptr || !vma->is_file_backed() || vma->inode == nullptr) {
+                if (vma == nullptr || !vma->is_file_backed() || vma->backing_obj == nullptr) {
                     return false;
                 }
                 flags = vma->page_flags;
@@ -338,12 +354,14 @@ int64_t stage_user_string_array(uintptr_t root_paddr, uintptr_t user_array, cons
     return ERR_E2BIG;
 }
 
+#if !defined(MILO_ENABLE_VFS) || MILO_ENABLE_VFS
 int64_t resolve_dirfd_dentry(Kernel::Process::Process& proc, int32_t dirfd,
                              Kernel::FS::Dentry*& out_base) noexcept {
     if (dirfd == AT_FDCWD) {
         return Kernel::FS::vfs_namei(Kernel::FS::StringView(proc.cwd()), nullptr, &out_base);
     }
-    Kernel::FS::File* dir_file = get_proc_file(&proc, static_cast<uint64_t>(dirfd));
+    Kernel::FS::File* dir_file =
+        Kernel::FS::File::from_handle(get_proc_handle(&proc, static_cast<uint64_t>(dirfd)));
     if (dir_file == nullptr) {
         return ERR_EBADF;
     }
@@ -387,5 +405,6 @@ void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) 
     }
     out[pos] = '\0';
 }
+#endif // MILO_ENABLE_VFS
 
 } // namespace Kernel::Syscalls

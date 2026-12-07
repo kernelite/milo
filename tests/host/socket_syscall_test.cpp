@@ -127,7 +127,7 @@ TEST_CASE("Socket syscalls validate FDs, families, truncated sockaddr_un, and no
     const auto* const srv_desc = proc->fds().at(static_cast<size_t>(srv_fd));
     REQUIRE(srv_desc != nullptr);
     CHECK(srv_desc->has_cloexec());
-    CHECK((srv_desc->file()->get_flags() & kOpenNonBlock) != 0U);
+    CHECK((srv_desc->handle()->open_flags() & kOpenNonBlock) != 0U);
 
     // Unmapped / null pointers & truncated addrlen checks
     CHECK(sys_bind(static_cast<uint64_t>(srv_fd), 0U, sizeof(linux_sockaddr_un)) == ERR_EFAULT);

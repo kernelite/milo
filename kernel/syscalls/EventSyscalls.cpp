@@ -26,19 +26,20 @@ int64_t sys_eventfd2(uint32_t initval, uint32_t flags) noexcept {
     }
 
     const uint32_t open_flags =
-        ((flags & Kernel::UAPI::EFD_NONBLOCK) != 0U) ? Kernel::FS::kOpenNonBlock : 0U;
+        ((flags & Kernel::UAPI::EFD_NONBLOCK) != 0U) ? Kernel::Core::kHandleNonBlock : 0U;
     const bool semaphore = (flags & Kernel::UAPI::EFD_SEMAPHORE) != 0U;
 
-    Kernel::FS::File* efd_file = nullptr;
-    const int32_t rc = Kernel::IPC::EventFd::create_file(initval, open_flags, semaphore, &efd_file);
-    if (rc != Kernel::FS::kOk || efd_file == nullptr) {
-        return (rc != Kernel::FS::kOk) ? rc : ERR_ENOMEM;
+    Kernel::Core::KernelHandle* efd_handle = nullptr;
+    const int32_t rc =
+        Kernel::IPC::EventFd::create_handle(initval, open_flags, semaphore, &efd_handle);
+    if (rc != 0 || efd_handle == nullptr) {
+        return (rc != 0) ? rc : ERR_ENOMEM;
     }
 
     const uint32_t fd_flags =
         ((flags & Kernel::UAPI::EFD_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), efd_file, fd_flags)) {
-        (void)Kernel::FS::vfs_close(efd_file);
+    if (!proc->fds().install(static_cast<size_t>(fd), efd_handle, fd_flags)) {
+        efd_handle->release();
         return ERR_EMFILE;
     }
     return fd;
@@ -58,16 +59,16 @@ int64_t sys_epoll_create1(uint32_t flags) noexcept {
         return fd;
     }
 
-    Kernel::FS::File* ep_file = nullptr;
-    const int32_t rc = Kernel::IPC::EpollInstance::create_file(&ep_file);
-    if (rc != Kernel::FS::kOk || ep_file == nullptr) {
-        return (rc != Kernel::FS::kOk) ? rc : ERR_ENOMEM;
+    Kernel::Core::KernelHandle* ep_handle = nullptr;
+    const int32_t rc = Kernel::IPC::EpollInstance::create_handle(&ep_handle);
+    if (rc != 0 || ep_handle == nullptr) {
+        return (rc != 0) ? rc : ERR_ENOMEM;
     }
 
     const uint32_t fd_flags =
         ((flags & Kernel::UAPI::EPOLL_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), ep_file, fd_flags)) {
-        (void)Kernel::FS::vfs_close(ep_file);
+    if (!proc->fds().install(static_cast<size_t>(fd), ep_handle, fd_flags)) {
+        ep_handle->release();
         return ERR_EMFILE;
     }
     return fd;
@@ -85,17 +86,19 @@ int64_t sys_epoll_ctl(int32_t epfd, int32_t op, int32_t target_fd, uintptr_t use
         return ERR_EINVAL;
     }
 
-    Kernel::FS::File* const ep_file = proc->fds().get_file(static_cast<uint64_t>(epfd));
-    if (ep_file == nullptr) {
+    Kernel::Core::KernelHandle* const ep_handle =
+        proc->fds().get_handle(static_cast<uint64_t>(epfd));
+    if (ep_handle == nullptr) {
         return ERR_EBADF;
     }
-    auto* const ep = Kernel::IPC::EpollInstance::from_file(ep_file);
+    auto* const ep = Kernel::IPC::EpollInstance::from_handle(ep_handle);
     if (ep == nullptr) {
         return ERR_EINVAL;
     }
 
-    Kernel::FS::File* const target_file = proc->fds().get_file(static_cast<uint64_t>(target_fd));
-    if (target_file == nullptr) {
+    Kernel::Core::KernelHandle* const target_handle =
+        proc->fds().get_handle(static_cast<uint64_t>(target_fd));
+    if (target_handle == nullptr) {
         return ERR_EBADF;
     }
 
@@ -111,7 +114,7 @@ int64_t sys_epoll_ctl(int32_t epfd, int32_t op, int32_t target_fd, uintptr_t use
         ev_ptr = &ev;
     }
 
-    return ep->ctl(op, target_fd, target_file, ev_ptr);
+    return ep->ctl(op, target_fd, target_handle, ev_ptr);
 }
 
 int64_t sys_epoll_pwait(int32_t epfd, uintptr_t user_events, int32_t maxevents, int32_t timeout_ms,
@@ -130,11 +133,12 @@ int64_t sys_epoll_pwait(int32_t epfd, uintptr_t user_events, int32_t maxevents, 
         return ERR_EFAULT;
     }
 
-    Kernel::FS::File* const ep_file = proc->fds().get_file(static_cast<uint64_t>(epfd));
-    if (ep_file == nullptr) {
+    Kernel::Core::KernelHandle* const ep_handle =
+        proc->fds().get_handle(static_cast<uint64_t>(epfd));
+    if (ep_handle == nullptr) {
         return ERR_EBADF;
     }
-    auto* const ep = Kernel::IPC::EpollInstance::from_file(ep_file);
+    auto* const ep = Kernel::IPC::EpollInstance::from_handle(ep_handle);
     if (ep == nullptr) {
         return ERR_EINVAL;
     }
@@ -231,17 +235,17 @@ int64_t sys_timerfd_create(int32_t clockid, uint32_t flags) noexcept {
     }
 
     const uint32_t open_flags =
-        ((flags & Kernel::UAPI::TFD_NONBLOCK) != 0U) ? Kernel::FS::kOpenNonBlock : 0U;
-    Kernel::FS::File* tfd_file = nullptr;
-    const int32_t rc = Kernel::IPC::TimerFd::create_file(clockid, open_flags, &tfd_file);
-    if (rc != Kernel::FS::kOk || tfd_file == nullptr) {
-        return (rc != Kernel::FS::kOk) ? rc : ERR_ENOMEM;
+        ((flags & Kernel::UAPI::TFD_NONBLOCK) != 0U) ? Kernel::Core::kHandleNonBlock : 0U;
+    Kernel::Core::KernelHandle* tfd_handle = nullptr;
+    const int32_t rc = Kernel::IPC::TimerFd::create_handle(clockid, open_flags, &tfd_handle);
+    if (rc != 0 || tfd_handle == nullptr) {
+        return (rc != 0) ? rc : ERR_ENOMEM;
     }
 
     const uint32_t fd_flags =
         ((flags & Kernel::UAPI::TFD_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), tfd_file, fd_flags)) {
-        (void)Kernel::FS::vfs_close(tfd_file);
+    if (!proc->fds().install(static_cast<size_t>(fd), tfd_handle, fd_flags)) {
+        tfd_handle->release();
         return ERR_EMFILE;
     }
     return fd;
@@ -260,11 +264,12 @@ int64_t sys_timerfd_settime(int32_t fd, uint32_t flags, uintptr_t user_new_value
         return ERR_EFAULT;
     }
 
-    Kernel::FS::File* const tfd_file = proc->fds().get_file(static_cast<uint64_t>(fd));
-    if (tfd_file == nullptr) {
+    Kernel::Core::KernelHandle* const tfd_handle =
+        proc->fds().get_handle(static_cast<uint64_t>(fd));
+    if (tfd_handle == nullptr) {
         return ERR_EBADF;
     }
-    auto* const tfd = Kernel::IPC::TimerFd::from_file(tfd_file);
+    auto* const tfd = Kernel::IPC::TimerFd::from_handle(tfd_handle);
     if (tfd == nullptr) {
         return ERR_EINVAL;
     }
@@ -299,11 +304,12 @@ int64_t sys_timerfd_gettime(int32_t fd, uintptr_t user_curr_value) noexcept {
         return ERR_EFAULT;
     }
 
-    Kernel::FS::File* const tfd_file = proc->fds().get_file(static_cast<uint64_t>(fd));
-    if (tfd_file == nullptr) {
+    Kernel::Core::KernelHandle* const tfd_handle =
+        proc->fds().get_handle(static_cast<uint64_t>(fd));
+    if (tfd_handle == nullptr) {
         return ERR_EBADF;
     }
-    auto* const tfd = Kernel::IPC::TimerFd::from_file(tfd_file);
+    auto* const tfd = Kernel::IPC::TimerFd::from_handle(tfd_handle);
     if (tfd == nullptr) {
         return ERR_EINVAL;
     }

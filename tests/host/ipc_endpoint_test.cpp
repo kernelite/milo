@@ -256,14 +256,15 @@ TEST_CASE("IPC Endpoint teardown and process exit close owner endpoints and fail
     REQUIRE(ep_fd >= 0);
 
     // Duplicate handle into client's FdTable to simulate server->client handle sharing
-    Kernel::FS::File* const shared_file = srv->fds().get_file(static_cast<uint64_t>(ep_fd));
-    REQUIRE(shared_file != nullptr);
-    auto* const ep = Endpoint::from_file(shared_file);
+    Kernel::Core::KernelHandle* const shared_handle =
+        srv->fds().get_handle(static_cast<uint64_t>(ep_fd));
+    REQUIRE(shared_handle != nullptr);
+    auto* const ep = Endpoint::from_handle(shared_handle);
     REQUIRE(ep != nullptr);
     CHECK(ep->owner_pid() == srv->tgid());
 
-    shared_file->retain();
-    REQUIRE(cli->fds().install(0U, shared_file, 0U));
+    shared_handle->retain();
+    REQUIRE(cli->fds().install(0U, shared_handle, 0U));
 
     // Non-owner client cannot shut down server's endpoint via sys_milo_ipc_close
     Kernel::Process::Process::set_current(cli);
@@ -335,13 +336,13 @@ TEST_CASE("IPC syscalls validate handles, flags, pointers, nonblock mode, and ow
     CHECK(Kernel::Syscalls::sys_milo_ipc_close(99) == ERR_EBADF);
 
     // Non-IPC FD (pipe) -> ERR_EINVAL
-    Kernel::FS::File* pipe_r = nullptr;
-    Kernel::FS::File* pipe_w = nullptr;
-    REQUIRE(Kernel::IPC::create_pipe_files(&pipe_r, &pipe_w) == Kernel::FS::kOk);
+    Kernel::Core::KernelHandle* pipe_r = nullptr;
+    Kernel::Core::KernelHandle* pipe_w = nullptr;
+    REQUIRE(Kernel::IPC::create_pipe_handles(&pipe_r, &pipe_w) == 0);
     const int pipe_fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
     REQUIRE(pipe_fd >= 0);
     REQUIRE(proc->fds().install(static_cast<size_t>(pipe_fd), pipe_r, 0U));
-    (void)Kernel::FS::vfs_close(pipe_w);
+    pipe_w->release();
     CHECK(Kernel::Syscalls::sys_milo_ipc_send(pipe_fd, user_page, IPC_TIMEOUT_IMMEDIATE) ==
           ERR_EINVAL);
     CHECK(Kernel::Syscalls::sys_milo_ipc_close(pipe_fd) == ERR_EINVAL);

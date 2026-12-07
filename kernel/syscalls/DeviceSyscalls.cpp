@@ -22,16 +22,16 @@ namespace {
     if (fd < 0) {
         return ERR_EBADF;
     }
-    Kernel::FS::File* const file = proc.fds().get_file(static_cast<uint64_t>(fd));
-    if (file == nullptr) {
+    Kernel::Core::KernelHandle* const handle = proc.fds().get_handle(static_cast<uint64_t>(fd));
+    if (handle == nullptr) {
         return ERR_EBADF;
     }
-    auto* const grant = Kernel::IPC::DeviceGrant::from_file(file);
+    auto* const grant = Kernel::IPC::DeviceGrant::from_handle(handle);
     if (grant == nullptr) {
         return ERR_EINVAL;
     }
     if (out_nonblock != nullptr) {
-        *out_nonblock = (file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U;
+        *out_nonblock = (handle->open_flags() & Kernel::Core::kHandleNonBlock) != 0U;
     }
     grant->retain();
     out_grant = grant;
@@ -74,12 +74,12 @@ int64_t sys_milo_dev_grant(uint32_t target_pid, uintptr_t user_desc) noexcept {
 
     Kernel::IPC::Endpoint* attached_ep = nullptr;
     if (desc.endpoint_fd >= 0) {
-        Kernel::FS::File* const ep_file =
-            proc->fds().get_file(static_cast<uint64_t>(desc.endpoint_fd));
-        if (ep_file == nullptr) {
+        Kernel::Core::KernelHandle* const ep_handle =
+            proc->fds().get_handle(static_cast<uint64_t>(desc.endpoint_fd));
+        if (ep_handle == nullptr) {
             return ERR_EBADF;
         }
-        attached_ep = Kernel::IPC::Endpoint::from_file(ep_file);
+        attached_ep = Kernel::IPC::Endpoint::from_handle(ep_handle);
         if (attached_ep == nullptr) {
             return ERR_EINVAL;
         }
@@ -111,20 +111,21 @@ int64_t sys_milo_dev_claim(uint64_t grant_id, uint32_t flags) noexcept {
         return fd;
     }
 
-    const uint32_t open_flags =
-        ((flags & Kernel::UAPI::DEV_GRANT_FLAG_NONBLOCK) != 0U) ? Kernel::FS::kOpenNonBlock : 0U;
+    const uint32_t open_flags = ((flags & Kernel::UAPI::DEV_GRANT_FLAG_NONBLOCK) != 0U)
+                                    ? Kernel::Core::kHandleNonBlock
+                                    : 0U;
 
-    Kernel::FS::File* dev_file = nullptr;
-    const int32_t rc = grant->claim_file(proc->tgid(), open_flags, &dev_file);
-    if (rc != Kernel::FS::kOk || dev_file == nullptr) {
-        return (rc != Kernel::FS::kOk) ? rc : ERR_ENOMEM;
+    Kernel::Core::KernelHandle* dev_handle = nullptr;
+    const int32_t rc = grant->claim_handle(proc->tgid(), open_flags, &dev_handle);
+    if (rc != 0 || dev_handle == nullptr) {
+        return (rc != 0) ? rc : ERR_ENOMEM;
     }
 
     const uint32_t fd_flags = ((flags & Kernel::UAPI::DEV_GRANT_FLAG_CLOEXEC) != 0U)
                                   ? Kernel::Process::FD_FLAG_CLOEXEC
                                   : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), dev_file, fd_flags)) {
-        (void)Kernel::FS::vfs_close(dev_file);
+    if (!proc->fds().install(static_cast<size_t>(fd), dev_handle, fd_flags)) {
+        dev_handle->release();
         return ERR_EMFILE;
     }
     return fd;

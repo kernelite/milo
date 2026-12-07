@@ -23,7 +23,7 @@ int32_t page_cache_resolve_file_page(Inode* inode, uint64_t page_offset, size_t 
 
 struct PageCacheResolverRegistrar final {
     PageCacheResolverRegistrar() noexcept {
-        Kernel::MM::AddressSpace::set_default_file_page_resolver(page_cache_resolve_file_page);
+        Inode::set_default_page_resolver(page_cache_resolve_file_page);
     }
 };
 
@@ -40,7 +40,7 @@ PageCache& PageCache::instance() noexcept {
 }
 
 void PageCache::reset() noexcept {
-    Kernel::MM::AddressSpace::set_default_file_page_resolver(page_cache_resolve_file_page);
+    Inode::set_default_page_resolver(page_cache_resolve_file_page);
     for (size_t idx = 0U; idx < kMaxPageCacheEntries; ++idx) {
         release_slot(idx);
     }

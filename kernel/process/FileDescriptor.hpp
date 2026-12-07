@@ -3,8 +3,7 @@
 
 #pragma once
 
-#include "fs/File.hpp"
-#include "fs/Inode.hpp"
+#include "core/KernelHandle.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -21,10 +20,10 @@ constexpr uint32_t FD_FLAG_CLOEXEC = 1U << 3U;
 class FileDescriptor {
   public:
     constexpr FileDescriptor() noexcept = default;
-    constexpr FileDescriptor(Kernel::FS::File* file, uint32_t fd_flags) noexcept
-        : m_file(file), m_fd_flags(fd_flags) {}
+    constexpr FileDescriptor(Kernel::Core::KernelHandle* handle, uint32_t fd_flags) noexcept
+        : m_handle(handle), m_fd_flags(fd_flags) {}
 
-    [[nodiscard]] constexpr Kernel::FS::File* file() const noexcept { return m_file; }
+    [[nodiscard]] constexpr Kernel::Core::KernelHandle* handle() const noexcept { return m_handle; }
     [[nodiscard]] constexpr uint32_t flags() const noexcept { return m_fd_flags; }
 
     [[nodiscard]] constexpr bool has_cloexec() const noexcept {
@@ -40,35 +39,34 @@ class FileDescriptor {
     }
 
     constexpr void reset() noexcept {
-        m_file = nullptr;
+        m_handle = nullptr;
         m_fd_flags = 0U;
     }
 
-    [[nodiscard]] bool is_open() const noexcept { return m_file != nullptr && m_file->is_active(); }
+    [[nodiscard]] bool is_open() const noexcept {
+        return m_handle != nullptr && m_handle->is_active();
+    }
 
     [[nodiscard]] bool is_readable() const noexcept {
         if (!is_open()) {
             return false;
         }
-        const uint32_t acc = m_file->get_flags() & Kernel::FS::kOpenAccessMask;
-        return acc == Kernel::FS::kOpenReadOnly || acc == Kernel::FS::kOpenReadWrite;
+        const uint32_t acc = m_handle->open_flags() & Kernel::Core::kHandleAccessMask;
+        return acc == Kernel::Core::kHandleReadOnly || acc == Kernel::Core::kHandleReadWrite;
     }
 
     [[nodiscard]] bool is_writable() const noexcept {
         if (!is_open()) {
             return false;
         }
-        const uint32_t acc = m_file->get_flags() & Kernel::FS::kOpenAccessMask;
-        return acc == Kernel::FS::kOpenWriteOnly || acc == Kernel::FS::kOpenReadWrite;
+        const uint32_t acc = m_handle->open_flags() & Kernel::Core::kHandleAccessMask;
+        return acc == Kernel::Core::kHandleWriteOnly || acc == Kernel::Core::kHandleReadWrite;
     }
 
-    [[nodiscard]] bool is_tty() const noexcept {
-        return is_open() && m_file->get_inode() != nullptr && m_file->get_inode()->is_chr() &&
-               m_file->get_f_ops() != nullptr && m_file->get_f_ops()->ioctl != nullptr;
-    }
+    [[nodiscard]] bool is_tty() const noexcept { return is_open() && m_handle->is_tty(); }
 
   private:
-    Kernel::FS::File* m_file{nullptr};
+    Kernel::Core::KernelHandle* m_handle{nullptr};
     uint32_t m_fd_flags{0U};
 };
 

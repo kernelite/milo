@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#include "boot/initrd_cpio.hpp"
 #include "core/log.hpp"
 #include "hal/cpu.hpp"
+#include "ipc/ServiceRegistry.hpp"
 #include "loader/elf_loader.hpp"
 #include "mm/pfa.hpp"
 #include "process/resource.hpp"
@@ -470,38 +472,29 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
         out_num_pages = 0U;
         out_file_size = 0U;
 
-        Kernel::FS::File* exec_file = nullptr;
-        const int32_t orc = Kernel::FS::vfs_open(Kernel::FS::StringView(path),
-                                                 Kernel::FS::kOpenReadOnly, 0U, &exec_file);
-        if (orc != Kernel::FS::kOk) {
-            return orc;
-        }
-        if (exec_file->get_inode() == nullptr || !exec_file->get_inode()->is_reg() ||
-            exec_file->get_inode()->get_size() == 0U) {
-            (void)Kernel::FS::vfs_close(exec_file);
-            return ERR_ENOEXEC;
+        if (const auto reader = exec_binary_reader(); reader != nullptr) {
+            return reader(path, page_size, out_buf_paddr, out_num_pages, out_file_size);
         }
 
-        const auto file_size = static_cast<size_t>(exec_file->get_inode()->get_size());
+        const auto* const initrd = Kernel::IPC::ServiceRegistry::get_initrd();
+        const uint8_t* elf_data = nullptr;
+        size_t file_size = 0U;
+        if (initrd == nullptr ||
+            !Kernel::Boot::initrd_lookup_file(*initrd, path, elf_data, file_size) ||
+            elf_data == nullptr || file_size == 0U) {
+            return ERR_ENOENT;
+        }
+
         const size_t num_pages = (file_size + page_size - 1U) / page_size;
         const uintptr_t buf_paddr = Kernel::MM::alloc_frames(num_pages);
         if (buf_paddr == 0U) {
-            (void)Kernel::FS::vfs_close(exec_file);
             return ERR_ENOMEM;
         }
 
         auto* const dst = reinterpret_cast<uint8_t*>(Kernel::MM::phys_to_virt(buf_paddr));
-        size_t total = 0U;
-        while (total < file_size) {
-            const int64_t nread = Kernel::FS::vfs_read(exec_file, dst + total, file_size - total);
-            if (nread <= 0) {
-                Kernel::MM::free_frames(buf_paddr, num_pages);
-                (void)Kernel::FS::vfs_close(exec_file);
-                return (nread < 0) ? nread : ERR_ENOEXEC;
-            }
-            total += static_cast<size_t>(nread);
+        for (size_t idx = 0U; idx < file_size; ++idx) {
+            dst[idx] = elf_data[idx];
         }
-        (void)Kernel::FS::vfs_close(exec_file);
 
         out_buf_paddr = buf_paddr;
         out_num_pages = num_pages;

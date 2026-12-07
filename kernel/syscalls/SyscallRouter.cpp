@@ -3,7 +3,6 @@
 
 #include "syscalls/SyscallRouter.hpp"
 
-#include "fs/Vfs.hpp"
 #include "ipc/ServiceRegistry.hpp"
 #include "mm/AddressSpace.hpp"
 #include "sync/IrqGuard.hpp"
@@ -70,11 +69,7 @@ struct PathRouteSlot {
     bool in_use{false};
 };
 
-struct ServerProxyHandle {
-    Kernel::IPC::Endpoint* endpoint{nullptr};
-    uint64_t remote_handle{0ULL};
-    bool is_socket{false};
-};
+class ServerProxyHandle;
 
 DomainHandlerSlot g_domain_handlers[kMaxDomainHandlers]{};
 SyscallRouteSlot g_syscall_routes[kMaxSyscallRoutes]{};
@@ -190,194 +185,192 @@ std::atomic<size_t> g_proxy_handle_count{0U};
     return 0;
 }
 
-int64_t proxy_file_read(Kernel::FS::File* file, void* buf, size_t count,
-                        uint64_t* /*offset*/) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::UAPI::ERR_EBADF;
-    }
-    if (count == 0U) {
-        return 0;
-    }
-    if (buf == nullptr) {
-        return Kernel::UAPI::ERR_EFAULT;
-    }
-
-    auto* const handle = static_cast<ServerProxyHandle*>(file->get_private_data());
-    if (handle->endpoint == nullptr) {
-        return Kernel::UAPI::ERR_EPIPE;
+class ServerProxyHandle final : public Kernel::Core::KernelHandle {
+  public:
+    ServerProxyHandle(Kernel::IPC::Endpoint* ep, uint64_t remote_handle, uint32_t open_flags,
+                      bool is_socket) noexcept
+        : m_endpoint(ep), m_remote_handle(remote_handle),
+          m_open_flags(Kernel::Core::kHandleReadWrite |
+                       (open_flags & Kernel::Core::kHandleNonBlock)),
+          m_is_socket(is_socket) {
+        if (m_endpoint != nullptr) {
+            m_endpoint->retain();
+        }
+        g_proxy_handle_count.fetch_add(1U, std::memory_order_acq_rel);
     }
 
-    const size_t req_count = (count > Kernel::UAPI::SYSCALL_PROXY_MAX_REPLY_DATA)
-                                 ? Kernel::UAPI::SYSCALL_PROXY_MAX_REPLY_DATA
-                                 : count;
+    ~ServerProxyHandle() noexcept override {
+        if (m_endpoint != nullptr) {
+            if (!m_endpoint->is_closed()) {
+                Kernel::UAPI::syscall_proxy_request req{};
+                req.remote_handle = m_remote_handle;
+                req.caller_pid = current_caller_pid();
 
-    Kernel::UAPI::syscall_proxy_request req{};
-    req.remote_handle = handle->remote_handle;
-    req.args[0] = req_count;
-    req.flags = ((file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U)
-                    ? Kernel::UAPI::SYSCALL_PROXY_REQ_NONBLOCK
-                    : 0U;
-    req.caller_pid = current_caller_pid();
-
-    Kernel::UAPI::syscall_proxy_reply reply{};
-    const int64_t call_rc =
-        invoke_proxy_call(*handle->endpoint, Kernel::UAPI::SYSCALL_PROXY_OP_FD_READ, req, reply);
-    if (call_rc < 0) {
-        return call_rc;
+                Kernel::UAPI::ipc_message close_msg{};
+                close_msg.header.opcode = Kernel::UAPI::SYSCALL_PROXY_OP_FD_CLOSE;
+                close_msg.header.payload_len =
+                    static_cast<uint32_t>(Kernel::UAPI::SYSCALL_PROXY_REQ_HEADER_BYTES);
+                std::memcpy(close_msg.payload, &req, close_msg.header.payload_len);
+                (void)m_endpoint->send(close_msg, Kernel::UAPI::IPC_TIMEOUT_IMMEDIATE);
+            }
+            m_endpoint->release();
+            m_endpoint = nullptr;
+        }
+        g_proxy_handle_count.fetch_sub(1U, std::memory_order_acq_rel);
     }
-    if (reply.result <= 0) {
+
+    ServerProxyHandle(const ServerProxyHandle&) = delete;
+    ServerProxyHandle& operator=(const ServerProxyHandle&) = delete;
+    ServerProxyHandle(ServerProxyHandle&&) = delete;
+    ServerProxyHandle& operator=(ServerProxyHandle&&) = delete;
+
+    void retain() noexcept override { m_refs.fetch_add(1U, std::memory_order_relaxed); }
+    void release() noexcept override {
+        if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+            delete this;
+        }
+    }
+
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::ServerProxy;
+    }
+    [[nodiscard]] uint32_t open_flags() const noexcept override { return m_open_flags; }
+    void set_status_flags(uint32_t status_flags) noexcept override {
+        m_open_flags = (m_open_flags & ~Kernel::Core::kHandleNonBlock) |
+                       (status_flags & Kernel::Core::kHandleNonBlock);
+    }
+
+    [[nodiscard]] int64_t read(void* buf, size_t count) noexcept override {
+        if (count == 0U) {
+            return 0;
+        }
+        if (buf == nullptr) {
+            return Kernel::UAPI::ERR_EFAULT;
+        }
+        if (m_endpoint == nullptr) {
+            return Kernel::UAPI::ERR_EPIPE;
+        }
+
+        const size_t req_count = (count > Kernel::UAPI::SYSCALL_PROXY_MAX_REPLY_DATA)
+                                     ? Kernel::UAPI::SYSCALL_PROXY_MAX_REPLY_DATA
+                                     : count;
+
+        Kernel::UAPI::syscall_proxy_request req{};
+        req.remote_handle = m_remote_handle;
+        req.args[0] = req_count;
+        req.flags = ((m_open_flags & Kernel::Core::kHandleNonBlock) != 0U)
+                        ? Kernel::UAPI::SYSCALL_PROXY_REQ_NONBLOCK
+                        : 0U;
+        req.caller_pid = current_caller_pid();
+
+        Kernel::UAPI::syscall_proxy_reply reply{};
+        const int64_t call_rc =
+            invoke_proxy_call(*m_endpoint, Kernel::UAPI::SYSCALL_PROXY_OP_FD_READ, req, reply);
+        if (call_rc < 0) {
+            return call_rc;
+        }
+        if (reply.result <= 0) {
+            return reply.result;
+        }
+
+        size_t nbytes = static_cast<size_t>(reply.result);
+        if (nbytes > reply.data_len) {
+            nbytes = reply.data_len;
+        }
+        if (nbytes > req_count) {
+            nbytes = req_count;
+        }
+        if (nbytes > 0U) {
+            std::memcpy(buf, reply.data, nbytes);
+        }
+        return static_cast<int64_t>(nbytes);
+    }
+
+    [[nodiscard]] int64_t write(const void* buf, size_t count) noexcept override {
+        if (count == 0U) {
+            return 0;
+        }
+        if (buf == nullptr) {
+            return Kernel::UAPI::ERR_EFAULT;
+        }
+        if (m_endpoint == nullptr) {
+            return Kernel::UAPI::ERR_EPIPE;
+        }
+
+        const size_t send_count = (count > Kernel::UAPI::SYSCALL_PROXY_MAX_REQ_DATA)
+                                      ? Kernel::UAPI::SYSCALL_PROXY_MAX_REQ_DATA
+                                      : count;
+
+        Kernel::UAPI::syscall_proxy_request req{};
+        req.remote_handle = m_remote_handle;
+        req.args[0] = send_count;
+        req.data_len = static_cast<uint32_t>(send_count);
+        req.flags = ((m_open_flags & Kernel::Core::kHandleNonBlock) != 0U)
+                        ? Kernel::UAPI::SYSCALL_PROXY_REQ_NONBLOCK
+                        : 0U;
+        req.caller_pid = current_caller_pid();
+        std::memcpy(req.data, buf, send_count);
+
+        Kernel::UAPI::syscall_proxy_reply reply{};
+        const int64_t call_rc =
+            invoke_proxy_call(*m_endpoint, Kernel::UAPI::SYSCALL_PROXY_OP_FD_WRITE, req, reply);
+        if (call_rc < 0) {
+            return call_rc;
+        }
         return reply.result;
     }
 
-    size_t nbytes = static_cast<size_t>(reply.result);
-    if (nbytes > reply.data_len) {
-        nbytes = reply.data_len;
-    }
-    if (nbytes > req_count) {
-        nbytes = req_count;
-    }
-    if (nbytes > 0U) {
-        std::memcpy(buf, reply.data, nbytes);
-    }
-    return static_cast<int64_t>(nbytes);
-}
-
-int64_t proxy_file_write(Kernel::FS::File* file, const void* buf, size_t count,
-                         uint64_t* /*offset*/) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::UAPI::ERR_EBADF;
-    }
-    if (count == 0U) {
-        return 0;
-    }
-    if (buf == nullptr) {
-        return Kernel::UAPI::ERR_EFAULT;
+    [[nodiscard]] int64_t seek_raw(int64_t /*offset*/, int32_t /*whence*/) noexcept override {
+        return m_is_socket ? Kernel::UAPI::ERR_ESPIPE : Kernel::UAPI::ERR_EINVAL;
     }
 
-    auto* const handle = static_cast<ServerProxyHandle*>(file->get_private_data());
-    if (handle->endpoint == nullptr) {
-        return Kernel::UAPI::ERR_EPIPE;
-    }
-
-    const size_t send_count = (count > Kernel::UAPI::SYSCALL_PROXY_MAX_REQ_DATA)
-                                  ? Kernel::UAPI::SYSCALL_PROXY_MAX_REQ_DATA
-                                  : count;
-
-    Kernel::UAPI::syscall_proxy_request req{};
-    req.remote_handle = handle->remote_handle;
-    req.args[0] = send_count;
-    req.data_len = static_cast<uint32_t>(send_count);
-    req.flags = ((file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U)
-                    ? Kernel::UAPI::SYSCALL_PROXY_REQ_NONBLOCK
-                    : 0U;
-    req.caller_pid = current_caller_pid();
-    std::memcpy(req.data, buf, send_count);
-
-    Kernel::UAPI::syscall_proxy_reply reply{};
-    const int64_t call_rc =
-        invoke_proxy_call(*handle->endpoint, Kernel::UAPI::SYSCALL_PROXY_OP_FD_WRITE, req, reply);
-    if (call_rc < 0) {
-        return call_rc;
-    }
-    return reply.result;
-}
-
-int32_t proxy_file_ioctl(Kernel::FS::File* file, uint64_t request, uint64_t arg) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return static_cast<int32_t>(Kernel::UAPI::ERR_EBADF);
-    }
-
-    auto* const handle = static_cast<ServerProxyHandle*>(file->get_private_data());
-    if (handle->endpoint == nullptr) {
-        return static_cast<int32_t>(Kernel::UAPI::ERR_EPIPE);
-    }
-
-    Kernel::UAPI::syscall_proxy_request req{};
-    req.remote_handle = handle->remote_handle;
-    req.args[0] = request;
-    req.args[1] = arg;
-    req.caller_pid = current_caller_pid();
-
-    Kernel::UAPI::syscall_proxy_reply reply{};
-    const int64_t call_rc =
-        invoke_proxy_call(*handle->endpoint, Kernel::UAPI::SYSCALL_PROXY_OP_FD_IOCTL, req, reply);
-    if (call_rc < 0) {
-        return static_cast<int32_t>(call_rc);
-    }
-    return static_cast<int32_t>(reply.result);
-}
-
-int64_t proxy_file_lseek(Kernel::FS::File* file, int64_t /*offset*/,
-                         Kernel::FS::SeekWhence /*whence*/) noexcept {
-    if (file != nullptr && file->get_private_data() != nullptr) {
-        const auto* const handle = static_cast<const ServerProxyHandle*>(file->get_private_data());
-        if (handle->is_socket) {
-            return Kernel::FS::kEspipe;
+    [[nodiscard]] int32_t ioctl(uint64_t request, uint64_t arg) noexcept override {
+        if (m_endpoint == nullptr) {
+            return static_cast<int32_t>(Kernel::UAPI::ERR_EPIPE);
         }
-    }
-    return Kernel::FS::kEinval;
-}
 
-int16_t proxy_file_poll(Kernel::FS::File* file, int16_t events) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::UAPI::POLLNVAL;
-    }
-    const auto* const handle = static_cast<const ServerProxyHandle*>(file->get_private_data());
-    if (handle->endpoint == nullptr || handle->endpoint->is_closed()) {
-        const uint32_t hup_err =
-            static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLHUP)) |
-            static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLERR));
-        return static_cast<int16_t>(hup_err);
-    }
+        Kernel::UAPI::syscall_proxy_request req{};
+        req.remote_handle = m_remote_handle;
+        req.args[0] = request;
+        req.args[1] = arg;
+        req.caller_pid = current_caller_pid();
 
-    const uint32_t req_mask = static_cast<uint32_t>(static_cast<uint16_t>(events));
-    const uint32_t ready_mask =
-        static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLIN)) |
-        static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLRDNORM)) |
-        static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLOUT)) |
-        static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLWRNORM));
-    return static_cast<int16_t>(req_mask & ready_mask);
-}
-
-int32_t proxy_file_release(Kernel::FS::Inode* /*inode*/, Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::FS::kOk;
-    }
-    auto* const handle = static_cast<ServerProxyHandle*>(file->get_private_data());
-    file->set_private_data(nullptr);
-
-    if (handle->endpoint != nullptr) {
-        if (!handle->endpoint->is_closed()) {
-            Kernel::UAPI::syscall_proxy_request req{};
-            req.remote_handle = handle->remote_handle;
-            req.caller_pid = current_caller_pid();
-
-            Kernel::UAPI::ipc_message close_msg{};
-            close_msg.header.opcode = Kernel::UAPI::SYSCALL_PROXY_OP_FD_CLOSE;
-            close_msg.header.payload_len =
-                static_cast<uint32_t>(Kernel::UAPI::SYSCALL_PROXY_REQ_HEADER_BYTES);
-            std::memcpy(close_msg.payload, &req, close_msg.header.payload_len);
-            (void)handle->endpoint->send(close_msg, Kernel::UAPI::IPC_TIMEOUT_IMMEDIATE);
+        Kernel::UAPI::syscall_proxy_reply reply{};
+        const int64_t call_rc =
+            invoke_proxy_call(*m_endpoint, Kernel::UAPI::SYSCALL_PROXY_OP_FD_IOCTL, req, reply);
+        if (call_rc < 0) {
+            return static_cast<int32_t>(call_rc);
         }
-        handle->endpoint->release();
-        handle->endpoint = nullptr;
+        return static_cast<int32_t>(reply.result);
     }
 
-    delete handle;
-    g_proxy_handle_count.fetch_sub(1U, std::memory_order_acq_rel);
-    return Kernel::FS::kOk;
-}
+    [[nodiscard]] int16_t poll(int16_t events) noexcept override {
+        if (m_endpoint == nullptr || m_endpoint->is_closed()) {
+            const uint32_t hup_err =
+                static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLHUP)) |
+                static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLERR));
+            return static_cast<int16_t>(hup_err);
+        }
 
-const Kernel::FS::FileOperations kServerProxyFileOps{
-    .read = proxy_file_read,
-    .write = proxy_file_write,
-    .open = nullptr,
-    .release = proxy_file_release,
-    .lseek = proxy_file_lseek,
-    .ioctl = proxy_file_ioctl,
-    .fsync = nullptr,
-    .readdir = nullptr,
-    .poll = proxy_file_poll,
+        const uint32_t req_mask = static_cast<uint32_t>(static_cast<uint16_t>(events));
+        const uint32_t ready_mask =
+            static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLIN)) |
+            static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLRDNORM)) |
+            static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLOUT)) |
+            static_cast<uint32_t>(static_cast<uint16_t>(Kernel::UAPI::POLLWRNORM));
+        return static_cast<int16_t>(req_mask & ready_mask);
+    }
+
+    [[nodiscard]] Kernel::IPC::Endpoint* endpoint() const noexcept { return m_endpoint; }
+    [[nodiscard]] uint64_t remote_handle() const noexcept { return m_remote_handle; }
+    [[nodiscard]] bool is_socket() const noexcept { return m_is_socket; }
+
+  private:
+    std::atomic<uint32_t> m_refs{1U};
+    Kernel::IPC::Endpoint* m_endpoint{nullptr};
+    uint64_t m_remote_handle{0ULL};
+    uint32_t m_open_flags{Kernel::Core::kHandleReadWrite};
+    bool m_is_socket{false};
 };
 
 [[nodiscard]] bool is_socket_syscall_num(uint64_t nr) noexcept {
@@ -752,7 +745,7 @@ bool SyscallRouter::try_route_openat(Kernel::Process::Process& proc, const char*
         const bool is_sock = (reply.flags & Kernel::UAPI::SYSCALL_PROXY_REPLY_IS_SOCKET) != 0U;
         uint32_t eff_open_flags = vfs_flags;
         if ((reply.flags & Kernel::UAPI::SYSCALL_PROXY_REPLY_NONBLOCK) != 0U) {
-            eff_open_flags |= Kernel::FS::kOpenNonBlock;
+            eff_open_flags |= Kernel::Core::kHandleNonBlock;
         }
         uint32_t eff_fd_flags = fd_flags;
         if ((reply.flags & Kernel::UAPI::SYSCALL_PROXY_REPLY_CLOEXEC) != 0U) {
@@ -779,55 +772,29 @@ int64_t SyscallRouter::create_proxy_fd(Kernel::Process::Process& proc, Kernel::I
         return slot;
     }
 
-    auto* const handle = new (std::nothrow) ServerProxyHandle{};
+    auto* const handle =
+        new (std::nothrow) ServerProxyHandle(ep, remote_handle, open_flags, is_socket);
     if (handle == nullptr) {
         return Kernel::UAPI::ERR_ENOMEM;
     }
-    handle->endpoint = ep;
-    handle->remote_handle = remote_handle;
-    handle->is_socket = is_socket;
 
-    auto* const inode = Kernel::FS::vfs_alloc_inode(nullptr);
-    if (inode == nullptr) {
-        delete handle;
-        return Kernel::UAPI::ERR_ENOMEM;
-    }
-    inode->set_ino(8ULL);
-    inode->set_mode((is_socket ? Kernel::FS::kModeSock : Kernel::FS::kModeReg) | 0666U);
-    inode->set_f_ops(&kServerProxyFileOps);
-
-    auto* const file = Kernel::FS::vfs_alloc_file();
-    if (file == nullptr) {
-        inode->release();
-        delete handle;
-        return Kernel::UAPI::ERR_ENFILE;
-    }
-
-    ep->retain();
-    g_proxy_handle_count.fetch_add(1U, std::memory_order_acq_rel);
-    file->set_inode(inode);
-    file->set_flags(Kernel::FS::kOpenReadWrite | (open_flags & Kernel::FS::kOpenNonBlock));
-    file->set_f_ops(&kServerProxyFileOps);
-    file->set_private_data(handle);
-
-    if (!proc.fds().install(static_cast<size_t>(slot), file, fd_flags)) {
-        (void)Kernel::FS::vfs_close(file);
+    if (!proc.fds().install(static_cast<size_t>(slot), handle, fd_flags)) {
+        handle->release();
         return Kernel::UAPI::ERR_ENOMEM;
     }
     return slot;
 }
 
-bool SyscallRouter::is_proxy_file(const Kernel::FS::File* file) noexcept {
-    return file != nullptr && file->get_f_ops() == &kServerProxyFileOps &&
-           file->get_private_data() != nullptr;
+bool SyscallRouter::is_proxy_handle(const Kernel::Core::KernelHandle* handle) noexcept {
+    return handle != nullptr && handle->handle_kind() == Kernel::Core::HandleKind::ServerProxy;
 }
 
-bool SyscallRouter::is_proxy_socket(const Kernel::FS::File* file) noexcept {
-    if (!is_proxy_file(file)) {
+bool SyscallRouter::is_proxy_socket(const Kernel::Core::KernelHandle* handle) noexcept {
+    if (!is_proxy_handle(handle)) {
         return false;
     }
-    const auto* const handle = static_cast<const ServerProxyHandle*>(file->get_private_data());
-    return handle->is_socket;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+    return static_cast<const ServerProxyHandle*>(handle)->is_socket();
 }
 
 size_t SyscallRouter::active_proxy_handle_count() noexcept {
@@ -894,8 +861,8 @@ int64_t SyscallRouter::route_socket_create(Kernel::Process::Process& proc, int32
     }
 
     const uint32_t open_flags =
-        Kernel::FS::kOpenReadWrite |
-        (((extra_flags & kSockNonblock) != 0U) ? Kernel::FS::kOpenNonBlock : 0U);
+        Kernel::Core::kHandleReadWrite |
+        (((extra_flags & kSockNonblock) != 0U) ? Kernel::Core::kHandleNonBlock : 0U);
     const uint32_t fd_flags =
         ((extra_flags & kSockCloexec) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
 
@@ -907,25 +874,26 @@ int64_t SyscallRouter::route_socket_create(Kernel::Process::Process& proc, int32
 int64_t SyscallRouter::route_socket_fd_op(Kernel::Process::Process& proc, uint64_t raw_fd,
                                           uint64_t syscall_num, const uint64_t args[6]) noexcept {
     const auto* const desc = proc.fds().at(static_cast<size_t>(raw_fd));
-    if (desc == nullptr || !desc->is_open() || desc->file() == nullptr) {
+    if (desc == nullptr || !desc->is_open() || desc->handle() == nullptr) {
         return Kernel::UAPI::ERR_EBADF;
     }
-    Kernel::FS::File* const file = desc->file();
-    if (!is_proxy_socket(file)) {
+    Kernel::Core::KernelHandle* const raw_handle = desc->handle();
+    if (!is_proxy_socket(raw_handle)) {
         return Kernel::UAPI::ERR_ENOTSOCK;
     }
 
-    auto* const handle = static_cast<ServerProxyHandle*>(file->get_private_data());
-    if (handle->endpoint == nullptr) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+    auto* const handle = static_cast<ServerProxyHandle*>(raw_handle);
+    if (handle->endpoint() == nullptr) {
         return Kernel::UAPI::ERR_EPIPE;
     }
 
     const uintptr_t root_paddr = proc.address_space().root_paddr();
     Kernel::UAPI::syscall_proxy_request req{};
     req.syscall_num = syscall_num;
-    req.remote_handle = handle->remote_handle;
+    req.remote_handle = handle->remote_handle();
     req.caller_pid = proc.tgid();
-    req.flags = ((file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U)
+    req.flags = ((raw_handle->open_flags() & Kernel::Core::kHandleNonBlock) != 0U)
                     ? Kernel::UAPI::SYSCALL_PROXY_REQ_NONBLOCK
                     : 0U;
 
@@ -1074,7 +1042,7 @@ int64_t SyscallRouter::route_socket_fd_op(Kernel::Process::Process& proc, uint64
 
     Kernel::UAPI::syscall_proxy_reply reply{};
     const int64_t call_rc =
-        invoke_proxy_call(*handle->endpoint, Kernel::UAPI::SYSCALL_PROXY_OP_SOCK_OP, req, reply);
+        invoke_proxy_call(*handle->endpoint(), Kernel::UAPI::SYSCALL_PROXY_OP_SOCK_OP, req, reply);
     if (call_rc < 0) {
         return call_rc;
     }
@@ -1091,12 +1059,12 @@ int64_t SyscallRouter::route_socket_fd_op(Kernel::Process::Process& proc, uint64
         const uint32_t accept_flags =
             (syscall_num == kSysAccept4) ? static_cast<uint32_t>(args[3]) : 0U;
         const uint32_t open_flags =
-            Kernel::FS::kOpenReadWrite |
-            (((accept_flags & kSockNonblock) != 0U) ? Kernel::FS::kOpenNonBlock : 0U);
+            Kernel::Core::kHandleReadWrite |
+            (((accept_flags & kSockNonblock) != 0U) ? Kernel::Core::kHandleNonBlock : 0U);
         const uint32_t fd_flags =
             ((accept_flags & kSockCloexec) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
 
-        const int64_t new_fd = create_proxy_fd(proc, handle->endpoint, reply.remote_handle,
+        const int64_t new_fd = create_proxy_fd(proc, handle->endpoint(), reply.remote_handle,
                                                open_flags, fd_flags, true);
         if (new_fd < 0) {
             return new_fd;
@@ -1257,9 +1225,9 @@ bool SyscallRouter::dispatch_extended(uint64_t syscall_num, const uint64_t args[
         }
         const bool is_sock = (reply.flags & Kernel::UAPI::SYSCALL_PROXY_REPLY_IS_SOCKET) != 0U;
         const uint32_t open_flags =
-            Kernel::FS::kOpenReadWrite |
+            Kernel::Core::kHandleReadWrite |
             (((reply.flags & Kernel::UAPI::SYSCALL_PROXY_REPLY_NONBLOCK) != 0U)
-                 ? Kernel::FS::kOpenNonBlock
+                 ? Kernel::Core::kHandleNonBlock
                  : 0U);
         const uint32_t fd_flags = ((reply.flags & Kernel::UAPI::SYSCALL_PROXY_REPLY_CLOEXEC) != 0U)
                                       ? Kernel::Process::FD_FLAG_CLOEXEC

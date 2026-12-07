@@ -3,7 +3,6 @@
 
 #include "ipc/EventLoop.hpp"
 
-#include "fs/Vfs.hpp"
 #include "hal/cpu.hpp"
 #include "hal/platform.hpp"
 #include "process/Process.hpp"
@@ -11,6 +10,7 @@
 #include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
 #include "time/Duration.hpp"
+#include "uapi/errno.hpp"
 #include "uapi/sys.hpp"
 
 #include <cstring>
@@ -62,188 +62,190 @@ void yield_or_poll_once() noexcept {
     };
 }
 
-[[nodiscard]] bool attach_anon_inode(Kernel::FS::File* file,
-                                     const Kernel::FS::FileOperations* f_ops) noexcept {
-    auto* const inode = Kernel::FS::vfs_alloc_inode(nullptr);
-    if (inode == nullptr) {
-        return false;
+class EventFdHandle final : public Kernel::Core::KernelHandle {
+  public:
+    EventFdHandle(EventFd* efd, uint32_t open_flags) noexcept
+        : m_efd(efd), m_open_flags(Kernel::Core::kHandleReadWrite |
+                                   (open_flags & Kernel::Core::kHandleNonBlock)) {
+        if (m_efd != nullptr) {
+            m_efd->retain();
+        }
     }
-    inode->set_ino(4ULL);
-    inode->set_mode(Kernel::FS::kModeReg | 0600U);
-    inode->set_f_ops(f_ops);
-    file->set_inode(inode);
-    return true;
-}
+    ~EventFdHandle() noexcept override {
+        if (m_efd != nullptr) {
+            m_efd->release();
+            m_efd = nullptr;
+        }
+    }
 
-// --- EventFd FileOperations ---
+    EventFdHandle(const EventFdHandle&) = delete;
+    EventFdHandle& operator=(const EventFdHandle&) = delete;
+    EventFdHandle(EventFdHandle&&) = delete;
+    EventFdHandle& operator=(EventFdHandle&&) = delete;
 
-int64_t eventfd_file_read(Kernel::FS::File* file, void* buf, size_t count,
-                          uint64_t* /*offset*/) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::FS::kEbadf;
+    void retain() noexcept override { m_refs.fetch_add(1U, std::memory_order_relaxed); }
+    void release() noexcept override {
+        if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+            delete this;
+        }
     }
-    if (count < sizeof(uint64_t) || buf == nullptr) {
-        return Kernel::FS::kEinval;
-    }
-    auto* const efd = static_cast<EventFd*>(file->get_private_data());
-    const bool nonblock = (file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U;
-    uint64_t val = 0ULL;
-    const int64_t rc = efd->read_value(val, nonblock);
-    if (rc < 0) {
-        return rc;
-    }
-    std::memcpy(buf, &val, sizeof(val));
-    return static_cast<int64_t>(sizeof(val));
-}
 
-int64_t eventfd_file_write(Kernel::FS::File* file, const void* buf, size_t count,
-                           uint64_t* /*offset*/) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::FS::kEbadf;
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::EventFd;
     }
-    if (count < sizeof(uint64_t) || buf == nullptr) {
-        return Kernel::FS::kEinval;
+    [[nodiscard]] uint32_t open_flags() const noexcept override { return m_open_flags; }
+    void set_status_flags(uint32_t status_flags) noexcept override {
+        m_open_flags = (m_open_flags & ~Kernel::Core::kHandleNonBlock) |
+                       (status_flags & Kernel::Core::kHandleNonBlock);
     }
-    auto* const efd = static_cast<EventFd*>(file->get_private_data());
-    const bool nonblock = (file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U;
-    uint64_t add_val = 0ULL;
-    std::memcpy(&add_val, buf, sizeof(add_val));
-    const int64_t rc = efd->write_value(add_val, nonblock);
-    if (rc < 0) {
-        return rc;
-    }
-    return static_cast<int64_t>(sizeof(add_val));
-}
 
-int32_t eventfd_file_release(Kernel::FS::Inode* /*inode*/, Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::FS::kOk;
+    [[nodiscard]] int64_t read(void* buf, size_t count) noexcept override {
+        if (m_efd == nullptr) {
+            return Kernel::UAPI::ERR_EBADF;
+        }
+        if (count < sizeof(uint64_t) || buf == nullptr) {
+            return Kernel::UAPI::ERR_EINVAL;
+        }
+        const bool nonblock = (m_open_flags & Kernel::Core::kHandleNonBlock) != 0U;
+        uint64_t val = 0ULL;
+        const int64_t rc = m_efd->read_value(val, nonblock);
+        if (rc < 0) {
+            return rc;
+        }
+        std::memcpy(buf, &val, sizeof(val));
+        return static_cast<int64_t>(sizeof(val));
     }
-    auto* const efd = static_cast<EventFd*>(file->get_private_data());
-    file->set_private_data(nullptr);
-    efd->release();
-    return Kernel::FS::kOk;
-}
 
-int64_t eventfd_file_lseek(Kernel::FS::File* /*file*/, int64_t /*offset*/,
-                           Kernel::FS::SeekWhence /*whence*/) noexcept {
-    return Kernel::FS::kEspipe;
-}
-
-int16_t eventfd_file_poll(Kernel::FS::File* file, int16_t events) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::UAPI::POLLNVAL;
+    [[nodiscard]] int64_t write(const void* buf, size_t count) noexcept override {
+        if (m_efd == nullptr) {
+            return Kernel::UAPI::ERR_EBADF;
+        }
+        if (count < sizeof(uint64_t) || buf == nullptr) {
+            return Kernel::UAPI::ERR_EINVAL;
+        }
+        const bool nonblock = (m_open_flags & Kernel::Core::kHandleNonBlock) != 0U;
+        uint64_t add_val = 0ULL;
+        std::memcpy(&add_val, buf, sizeof(add_val));
+        const int64_t rc = m_efd->write_value(add_val, nonblock);
+        if (rc < 0) {
+            return rc;
+        }
+        return static_cast<int64_t>(sizeof(add_val));
     }
-    const auto* const efd = static_cast<const EventFd*>(file->get_private_data());
-    return efd->poll(events);
-}
 
-const Kernel::FS::FileOperations kEventFdFileOps{
-    .read = eventfd_file_read,
-    .write = eventfd_file_write,
-    .open = nullptr,
-    .release = eventfd_file_release,
-    .lseek = eventfd_file_lseek,
-    .ioctl = nullptr,
-    .fsync = nullptr,
-    .readdir = nullptr,
-    .poll = eventfd_file_poll,
-    .mmap = nullptr,
+    [[nodiscard]] int16_t poll(int16_t events) noexcept override {
+        return (m_efd != nullptr) ? m_efd->poll(events) : Kernel::UAPI::POLLNVAL;
+    }
+
+  private:
+    std::atomic<uint32_t> m_refs{1U};
+    EventFd* m_efd{nullptr};
+    uint32_t m_open_flags{Kernel::Core::kHandleReadWrite};
 };
 
-// --- TimerFd FileOperations ---
-
-int64_t timerfd_file_read(Kernel::FS::File* file, void* buf, size_t count,
-                          uint64_t* /*offset*/) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::FS::kEbadf;
+class TimerFdHandle final : public Kernel::Core::KernelHandle {
+  public:
+    TimerFdHandle(TimerFd* tfd, uint32_t open_flags) noexcept
+        : m_tfd(tfd), m_open_flags(Kernel::Core::kHandleReadOnly |
+                                   (open_flags & Kernel::Core::kHandleNonBlock)) {
+        if (m_tfd != nullptr) {
+            m_tfd->retain();
+        }
     }
-    if (count < sizeof(uint64_t) || buf == nullptr) {
-        return Kernel::FS::kEinval;
+    ~TimerFdHandle() noexcept override {
+        if (m_tfd != nullptr) {
+            m_tfd->release();
+            m_tfd = nullptr;
+        }
     }
-    auto* const tfd = static_cast<TimerFd*>(file->get_private_data());
-    const bool nonblock = (file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U;
-    uint64_t expirations = 0ULL;
-    const int64_t rc = tfd->read_expirations(expirations, nonblock);
-    if (rc < 0) {
-        return rc;
+
+    TimerFdHandle(const TimerFdHandle&) = delete;
+    TimerFdHandle& operator=(const TimerFdHandle&) = delete;
+    TimerFdHandle(TimerFdHandle&&) = delete;
+    TimerFdHandle& operator=(TimerFdHandle&&) = delete;
+
+    void retain() noexcept override { m_refs.fetch_add(1U, std::memory_order_relaxed); }
+    void release() noexcept override {
+        if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+            delete this;
+        }
     }
-    std::memcpy(buf, &expirations, sizeof(expirations));
-    return static_cast<int64_t>(sizeof(expirations));
-}
 
-int32_t timerfd_file_release(Kernel::FS::Inode* /*inode*/, Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::FS::kOk;
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::TimerFd;
     }
-    auto* const tfd = static_cast<TimerFd*>(file->get_private_data());
-    file->set_private_data(nullptr);
-    tfd->release();
-    return Kernel::FS::kOk;
-}
-
-int64_t timerfd_file_lseek(Kernel::FS::File* /*file*/, int64_t /*offset*/,
-                           Kernel::FS::SeekWhence /*whence*/) noexcept {
-    return Kernel::FS::kEspipe;
-}
-
-int16_t timerfd_file_poll(Kernel::FS::File* file, int16_t events) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::UAPI::POLLNVAL;
+    [[nodiscard]] uint32_t open_flags() const noexcept override { return m_open_flags; }
+    void set_status_flags(uint32_t status_flags) noexcept override {
+        m_open_flags = (m_open_flags & ~Kernel::Core::kHandleNonBlock) |
+                       (status_flags & Kernel::Core::kHandleNonBlock);
     }
-    auto* const tfd = static_cast<TimerFd*>(file->get_private_data());
-    return tfd->poll(events);
-}
 
-const Kernel::FS::FileOperations kTimerFdFileOps{
-    .read = timerfd_file_read,
-    .write = nullptr,
-    .open = nullptr,
-    .release = timerfd_file_release,
-    .lseek = timerfd_file_lseek,
-    .ioctl = nullptr,
-    .fsync = nullptr,
-    .readdir = nullptr,
-    .poll = timerfd_file_poll,
-    .mmap = nullptr,
+    [[nodiscard]] int64_t read(void* buf, size_t count) noexcept override {
+        if (m_tfd == nullptr) {
+            return Kernel::UAPI::ERR_EBADF;
+        }
+        if (count < sizeof(uint64_t) || buf == nullptr) {
+            return Kernel::UAPI::ERR_EINVAL;
+        }
+        const bool nonblock = (m_open_flags & Kernel::Core::kHandleNonBlock) != 0U;
+        uint64_t expirations = 0ULL;
+        const int64_t rc = m_tfd->read_expirations(expirations, nonblock);
+        if (rc < 0) {
+            return rc;
+        }
+        std::memcpy(buf, &expirations, sizeof(expirations));
+        return static_cast<int64_t>(sizeof(expirations));
+    }
+
+    [[nodiscard]] int16_t poll(int16_t events) noexcept override {
+        return (m_tfd != nullptr) ? m_tfd->poll(events) : Kernel::UAPI::POLLNVAL;
+    }
+
+    [[nodiscard]] TimerFd* timerfd() const noexcept { return m_tfd; }
+
+  private:
+    std::atomic<uint32_t> m_refs{1U};
+    TimerFd* m_tfd{nullptr};
+    uint32_t m_open_flags{Kernel::Core::kHandleReadOnly};
 };
 
-// --- Epoll FileOperations ---
-
-int32_t epoll_file_release(Kernel::FS::Inode* /*inode*/, Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::FS::kOk;
+class EpollHandle final : public Kernel::Core::KernelHandle {
+  public:
+    explicit EpollHandle(EpollInstance* ep) noexcept : m_ep(ep) {
+        if (m_ep != nullptr) {
+            m_ep->retain();
+        }
     }
-    auto* const ep = static_cast<EpollInstance*>(file->get_private_data());
-    file->set_private_data(nullptr);
-    ep->release();
-    return Kernel::FS::kOk;
-}
-
-int64_t epoll_file_lseek(Kernel::FS::File* /*file*/, int64_t /*offset*/,
-                         Kernel::FS::SeekWhence /*whence*/) noexcept {
-    return Kernel::FS::kEspipe;
-}
-
-int16_t epoll_file_poll(Kernel::FS::File* file, int16_t events) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::UAPI::POLLNVAL;
+    ~EpollHandle() noexcept override {
+        if (m_ep != nullptr) {
+            m_ep->release();
+            m_ep = nullptr;
+        }
     }
-    auto* const ep = static_cast<EpollInstance*>(file->get_private_data());
-    return ep->poll(events);
-}
 
-const Kernel::FS::FileOperations kEpollFileOps{
-    .read = nullptr,
-    .write = nullptr,
-    .open = nullptr,
-    .release = epoll_file_release,
-    .lseek = epoll_file_lseek,
-    .ioctl = nullptr,
-    .fsync = nullptr,
-    .readdir = nullptr,
-    .poll = epoll_file_poll,
-    .mmap = nullptr,
+    EpollHandle(const EpollHandle&) = delete;
+    EpollHandle& operator=(const EpollHandle&) = delete;
+    EpollHandle(EpollHandle&&) = delete;
+    EpollHandle& operator=(EpollHandle&&) = delete;
+
+    void retain() noexcept override { m_refs.fetch_add(1U, std::memory_order_relaxed); }
+    void release() noexcept override {
+        if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+            delete this;
+        }
+    }
+
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::Epoll;
+    }
+    [[nodiscard]] int16_t poll(int16_t events) noexcept override {
+        return (m_ep != nullptr) ? m_ep->poll(events) : Kernel::UAPI::POLLNVAL;
+    }
+    [[nodiscard]] EpollInstance* epoll() const noexcept { return m_ep; }
+
+  private:
+    std::atomic<uint32_t> m_refs{1U};
+    EpollInstance* m_ep{nullptr};
 };
 
 } // namespace
@@ -281,10 +283,10 @@ int64_t EventFd::read_value(uint64_t& out_val, bool nonblock) noexcept {
                 return static_cast<int64_t>(sizeof(uint64_t));
             }
             if (nonblock) {
-                return Kernel::FS::kEagain;
+                return Kernel::UAPI::ERR_EAGAIN;
             }
             if (has_signal_interrupt()) {
-                return Kernel::FS::kEintr;
+                return Kernel::UAPI::ERR_EINTR;
             }
         }
         m_read_wq.sleep();
@@ -293,7 +295,7 @@ int64_t EventFd::read_value(uint64_t& out_val, bool nonblock) noexcept {
 
 int64_t EventFd::write_value(uint64_t add_val, bool nonblock) noexcept {
     if (add_val == UINT64_MAX) {
-        return Kernel::FS::kEinval;
+        return Kernel::UAPI::ERR_EINVAL;
     }
     while (true) {
         {
@@ -306,10 +308,10 @@ int64_t EventFd::write_value(uint64_t add_val, bool nonblock) noexcept {
                 return static_cast<int64_t>(sizeof(uint64_t));
             }
             if (nonblock) {
-                return Kernel::FS::kEagain;
+                return Kernel::UAPI::ERR_EAGAIN;
             }
             if (has_signal_interrupt()) {
-                return Kernel::FS::kEintr;
+                return Kernel::UAPI::ERR_EINTR;
             }
         }
         m_write_wq.sleep();
@@ -335,32 +337,25 @@ int16_t EventFd::poll(int16_t events) const noexcept {
     return static_cast<int16_t>(revents);
 }
 
-int32_t EventFd::create_file(uint64_t initval, uint32_t open_flags, bool semaphore,
-                             Kernel::FS::File** out_file) noexcept {
-    if (out_file == nullptr) {
-        return Kernel::FS::kEinval;
+int32_t EventFd::create_handle(uint64_t initval, uint32_t open_flags, bool semaphore,
+                               Kernel::Core::KernelHandle** out_handle) noexcept {
+    if (out_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
-    *out_file = nullptr;
+    *out_handle = nullptr;
 
     auto* const efd = new (std::nothrow) EventFd(initval, semaphore);
     if (efd == nullptr) {
-        return Kernel::FS::kEnomem;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
 
-    Kernel::FS::File* const file = Kernel::FS::vfs_alloc_file();
-    if (file == nullptr || !attach_anon_inode(file, &kEventFdFileOps)) {
-        if (file != nullptr) {
-            file->release();
-        }
-        efd->release();
-        return Kernel::FS::kEnomem;
+    auto* const handle = new (std::nothrow) EventFdHandle(efd, open_flags);
+    efd->release(); // Handle owns active ref (or drops on failure)
+    if (handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
-
-    file->set_flags(Kernel::FS::kOpenReadWrite | (open_flags & Kernel::FS::kOpenNonBlock));
-    file->set_f_ops(&kEventFdFileOps);
-    file->set_private_data(efd);
-    *out_file = file;
-    return Kernel::FS::kOk;
+    *out_handle = handle;
+    return 0;
 }
 
 // ==========================================================================
@@ -398,10 +393,10 @@ void TimerFd::advance_locked(uint64_t now_ns) noexcept {
 int32_t TimerFd::settime(uint32_t flags, const linux_itimerspec& new_spec,
                          linux_itimerspec* old_spec) noexcept {
     if ((flags & ~Kernel::UAPI::TFD_TIMER_ABSTIME) != 0U) {
-        return Kernel::FS::kEinval;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
     if (!timespec_valid_nonneg(new_spec.it_value) || !timespec_valid_nonneg(new_spec.it_interval)) {
-        return Kernel::FS::kEinval;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
 
     const Sync::IrqGuard irq_guard;
@@ -430,7 +425,7 @@ int32_t TimerFd::settime(uint32_t flags, const linux_itimerspec& new_spec,
         m_next_expiry_ns =
             ((flags & Kernel::UAPI::TFD_TIMER_ABSTIME) != 0U) ? val_ns : (now_ns + val_ns);
     }
-    return Kernel::FS::kOk;
+    return 0;
 }
 
 void TimerFd::gettime(linux_itimerspec& out_spec) noexcept {
@@ -456,10 +451,10 @@ int64_t TimerFd::read_expirations(uint64_t& out_count, bool nonblock) noexcept {
                 return static_cast<int64_t>(sizeof(uint64_t));
             }
             if (nonblock) {
-                return Kernel::FS::kEagain;
+                return Kernel::UAPI::ERR_EAGAIN;
             }
             if (has_signal_interrupt()) {
-                return Kernel::FS::kEintr;
+                return Kernel::UAPI::ERR_EINTR;
             }
         }
         yield_or_poll_once();
@@ -478,39 +473,33 @@ int16_t TimerFd::poll(int16_t events) noexcept {
     return 0;
 }
 
-int32_t TimerFd::create_file(int32_t clockid, uint32_t open_flags,
-                             Kernel::FS::File** out_file) noexcept {
-    if (out_file == nullptr) {
-        return Kernel::FS::kEinval;
+int32_t TimerFd::create_handle(int32_t clockid, uint32_t open_flags,
+                               Kernel::Core::KernelHandle** out_handle) noexcept {
+    if (out_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
-    *out_file = nullptr;
+    *out_handle = nullptr;
 
     auto* const tfd = new (std::nothrow) TimerFd(clockid);
     if (tfd == nullptr) {
-        return Kernel::FS::kEnomem;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
 
-    Kernel::FS::File* const file = Kernel::FS::vfs_alloc_file();
-    if (file == nullptr || !attach_anon_inode(file, &kTimerFdFileOps)) {
-        if (file != nullptr) {
-            file->release();
-        }
-        tfd->release();
-        return Kernel::FS::kEnomem;
+    auto* const handle = new (std::nothrow) TimerFdHandle(tfd, open_flags);
+    tfd->release();
+    if (handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
-
-    file->set_flags(Kernel::FS::kOpenReadOnly | (open_flags & Kernel::FS::kOpenNonBlock));
-    file->set_f_ops(&kTimerFdFileOps);
-    file->set_private_data(tfd);
-    *out_file = file;
-    return Kernel::FS::kOk;
+    *out_handle = handle;
+    return 0;
 }
 
-TimerFd* TimerFd::from_file(Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_f_ops() != &kTimerFdFileOps) {
+TimerFd* TimerFd::from_handle(Kernel::Core::KernelHandle* handle) noexcept {
+    if (handle == nullptr || handle->handle_kind() != Kernel::Core::HandleKind::TimerFd) {
         return nullptr;
     }
-    return static_cast<TimerFd*>(file->get_private_data());
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+    return static_cast<TimerFdHandle*>(handle)->timerfd();
 }
 
 // ==========================================================================
@@ -527,10 +516,11 @@ void EpollInstance::release() noexcept {
     }
 }
 
-int32_t EpollInstance::ctl(int32_t op, int32_t target_fd, const Kernel::FS::File* target_file,
+int32_t EpollInstance::ctl(int32_t op, int32_t target_fd,
+                           const Kernel::Core::KernelHandle* target_handle,
                            const linux_epoll_event* event) noexcept {
-    if (target_fd < 0 || target_file == nullptr) {
-        return Kernel::FS::kEbadf;
+    if (target_fd < 0 || target_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EBADF);
     }
 
     const Sync::IrqGuard irq_guard;
@@ -538,7 +528,7 @@ int32_t EpollInstance::ctl(int32_t op, int32_t target_fd, const Kernel::FS::File
     WatchEntry* existing = nullptr;
     WatchEntry* free_slot = nullptr;
     for (auto& slot : m_watches) {
-        if (slot.active && slot.fd == target_fd && slot.file == target_file) {
+        if (slot.active && slot.fd == target_fd && slot.handle == target_handle) {
             existing = &slot;
             break;
         }
@@ -549,47 +539,47 @@ int32_t EpollInstance::ctl(int32_t op, int32_t target_fd, const Kernel::FS::File
 
     if (op == Kernel::UAPI::EPOLL_CTL_ADD) {
         if (event == nullptr) {
-            return Kernel::FS::kEfault;
+            return static_cast<int32_t>(Kernel::UAPI::ERR_EFAULT);
         }
         if (existing != nullptr) {
-            return Kernel::FS::kEexist;
+            return static_cast<int32_t>(Kernel::UAPI::ERR_EEXIST);
         }
         if (free_slot == nullptr) {
-            return Kernel::FS::kEnomem;
+            return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
         }
         free_slot->active = true;
         free_slot->armed = true;
         free_slot->fd = target_fd;
-        free_slot->file = target_file;
+        free_slot->handle = target_handle;
         free_slot->events = event->events | Kernel::UAPI::EPOLLERR | Kernel::UAPI::EPOLLHUP;
         free_slot->last_ready = 0U;
         free_slot->data = event->data;
-        return Kernel::FS::kOk;
+        return 0;
     }
 
     if (op == Kernel::UAPI::EPOLL_CTL_MOD) {
         if (event == nullptr) {
-            return Kernel::FS::kEfault;
+            return static_cast<int32_t>(Kernel::UAPI::ERR_EFAULT);
         }
         if (existing == nullptr) {
-            return Kernel::FS::kEnoent;
+            return static_cast<int32_t>(Kernel::UAPI::ERR_ENOENT);
         }
         existing->armed = true;
         existing->events = event->events | Kernel::UAPI::EPOLLERR | Kernel::UAPI::EPOLLHUP;
         existing->last_ready = 0U;
         existing->data = event->data;
-        return Kernel::FS::kOk;
+        return 0;
     }
 
     if (op == Kernel::UAPI::EPOLL_CTL_DEL) {
         if (existing == nullptr) {
-            return Kernel::FS::kEnoent;
+            return static_cast<int32_t>(Kernel::UAPI::ERR_ENOENT);
         }
         *existing = WatchEntry{};
-        return Kernel::FS::kOk;
+        return 0;
     }
 
-    return Kernel::FS::kEinval;
+    return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
 }
 
 int32_t EpollInstance::poll_ready(Kernel::Process::Process& proc, linux_epoll_event* out_events,
@@ -603,8 +593,9 @@ int32_t EpollInstance::poll_ready(Kernel::Process::Process& proc, linux_epoll_ev
         if (!watch.active || !watch.armed) {
             continue;
         }
-        Kernel::FS::File* const cur_file = proc.fds().get_file(static_cast<uint64_t>(watch.fd));
-        if (cur_file == nullptr || cur_file != watch.file) {
+        Kernel::Core::KernelHandle* const cur_handle =
+            proc.fds().get_handle(static_cast<uint64_t>(watch.fd));
+        if (cur_handle == nullptr || cur_handle != watch.handle) {
             // Target FD was closed; auto-evict stale watch
             watch = WatchEntry{};
             continue;
@@ -624,8 +615,8 @@ int32_t EpollInstance::poll_ready(Kernel::Process::Process& proc, linux_epoll_ev
             poll_mask_u = static_cast<uint16_t>(poll_mask_u | kPollOutBits);
         }
 
-        const auto rev_u = static_cast<uint16_t>(
-            Kernel::FS::vfs_poll(cur_file, static_cast<int16_t>(poll_mask_u)));
+        const auto rev_u =
+            static_cast<uint16_t>(cur_handle->poll(static_cast<int16_t>(poll_mask_u)));
         uint32_t ep_rev = 0U;
         if ((rev_u & kPollInBits) != 0U) {
             ep_rev |= (watch.events & Kernel::UAPI::EPOLLIN);
@@ -675,8 +666,9 @@ int16_t EpollInstance::poll(int16_t events) noexcept {
         if (!watch.active || !watch.armed) {
             continue;
         }
-        Kernel::FS::File* const cur_file = proc->fds().get_file(static_cast<uint64_t>(watch.fd));
-        if (cur_file == nullptr || cur_file != watch.file) {
+        Kernel::Core::KernelHandle* const cur_handle =
+            proc->fds().get_handle(static_cast<uint64_t>(watch.fd));
+        if (cur_handle == nullptr || cur_handle != watch.handle) {
             continue;
         }
         uint16_t poll_mask_u = 0U;
@@ -688,7 +680,7 @@ int16_t EpollInstance::poll(int16_t events) noexcept {
             poll_mask_u =
                 static_cast<uint16_t>(poll_mask_u | static_cast<uint16_t>(Kernel::UAPI::POLLOUT));
         }
-        if (Kernel::FS::vfs_poll(cur_file, static_cast<int16_t>(poll_mask_u)) != 0) {
+        if (cur_handle->poll(static_cast<int16_t>(poll_mask_u)) != 0) {
             (void)probe;
             constexpr auto kPollInBits =
                 static_cast<uint16_t>(static_cast<uint16_t>(Kernel::UAPI::POLLIN) |
@@ -699,38 +691,32 @@ int16_t EpollInstance::poll(int16_t events) noexcept {
     return 0;
 }
 
-int32_t EpollInstance::create_file(Kernel::FS::File** out_file) noexcept {
-    if (out_file == nullptr) {
-        return Kernel::FS::kEinval;
+int32_t EpollInstance::create_handle(Kernel::Core::KernelHandle** out_handle) noexcept {
+    if (out_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
-    *out_file = nullptr;
+    *out_handle = nullptr;
 
     auto* const ep = new (std::nothrow) EpollInstance();
     if (ep == nullptr) {
-        return Kernel::FS::kEnomem;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
 
-    Kernel::FS::File* const file = Kernel::FS::vfs_alloc_file();
-    if (file == nullptr || !attach_anon_inode(file, &kEpollFileOps)) {
-        if (file != nullptr) {
-            file->release();
-        }
-        ep->release();
-        return Kernel::FS::kEnomem;
+    auto* const handle = new (std::nothrow) EpollHandle(ep);
+    ep->release();
+    if (handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
-
-    file->set_flags(Kernel::FS::kOpenReadWrite);
-    file->set_f_ops(&kEpollFileOps);
-    file->set_private_data(ep);
-    *out_file = file;
-    return Kernel::FS::kOk;
+    *out_handle = handle;
+    return 0;
 }
 
-EpollInstance* EpollInstance::from_file(Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_f_ops() != &kEpollFileOps) {
+EpollInstance* EpollInstance::from_handle(Kernel::Core::KernelHandle* handle) noexcept {
+    if (handle == nullptr || handle->handle_kind() != Kernel::Core::HandleKind::Epoll) {
         return nullptr;
     }
-    return static_cast<EpollInstance*>(file->get_private_data());
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+    return static_cast<EpollHandle*>(handle)->epoll();
 }
 
 } // namespace Kernel::IPC

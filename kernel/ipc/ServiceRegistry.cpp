@@ -3,7 +3,7 @@
 
 #include "ipc/ServiceRegistry.hpp"
 
-#include "fs/Vfs.hpp"
+#include "boot/initrd_cpio.hpp"
 #include "loader/elf_loader.hpp"
 #include "mm/heap.hpp"
 #include "process/Process.hpp"
@@ -32,6 +32,8 @@ struct ServiceSlot {
 };
 
 ServiceSlot g_services[Kernel::UAPI::SERVICE_MAX_ENTRIES]{};
+ServiceRegistry::ElfReaderFn g_elf_reader = nullptr;
+const Kernel::Boot::InitrdLocation* g_initrd = nullptr;
 
 [[nodiscard]] bool is_valid_service_kind(uint32_t raw_kind) noexcept {
     return raw_kind <= static_cast<uint32_t>(Kernel::UAPI::ServiceKind::DeviceDriver);
@@ -267,13 +269,13 @@ int64_t ServiceRegistry::lookup_endpoint(const char* name, Endpoint*& out_endpoi
     return rc;
 }
 
-int64_t ServiceRegistry::lookup_file(const char* name, uint32_t open_flags,
-                                     Kernel::FS::File** out_file,
-                                     Kernel::UAPI::ServiceKind default_kind) noexcept {
-    if (out_file == nullptr) {
+int64_t ServiceRegistry::lookup_handle(const char* name, uint32_t open_flags,
+                                       Kernel::Core::KernelHandle** out_handle,
+                                       Kernel::UAPI::ServiceKind default_kind) noexcept {
+    if (out_handle == nullptr) {
         return Kernel::UAPI::ERR_EINVAL;
     }
-    *out_file = nullptr;
+    *out_handle = nullptr;
 
     Endpoint* ep = nullptr;
     const int64_t rc = lookup_endpoint(name, ep, default_kind);
@@ -281,9 +283,9 @@ int64_t ServiceRegistry::lookup_file(const char* name, uint32_t open_flags,
         return (rc < 0) ? rc : Kernel::UAPI::ERR_ENOSYS;
     }
 
-    const int32_t frc = Endpoint::create_file_for_endpoint(ep, open_flags, out_file);
+    const int32_t frc = Endpoint::create_handle_for_endpoint(ep, open_flags, out_handle);
     ep->release();
-    return (frc == Kernel::FS::kOk) ? 0 : static_cast<int64_t>(frc);
+    return (frc == 0) ? 0 : static_cast<int64_t>(frc);
 }
 
 int64_t ServiceRegistry::mark_starting(const char* name, Kernel::UAPI::ServiceKind kind,
@@ -356,49 +358,34 @@ int64_t ServiceRegistry::spawn_server(const char* elf_path, const char* service_
         }
     }
 
-    Kernel::FS::File* elf_file = nullptr;
-    const int32_t open_rc =
-        Kernel::FS::vfs_open(elf_path, Kernel::FS::kOpenReadOnly, 0U, &elf_file);
-    if (open_rc != Kernel::FS::kOk || elf_file == nullptr) {
-        return (open_rc < 0) ? static_cast<int64_t>(open_rc) : Kernel::UAPI::ERR_ENOENT;
-    }
+    const uint8_t* elf_bytes = nullptr;
+    size_t elf_len = 0U;
+    uint8_t* owned_elf_buf = nullptr;
 
-    const Kernel::FS::Inode* const inode = elf_file->get_inode();
-    if (inode == nullptr || !inode->is_reg()) {
-        (void)Kernel::FS::vfs_close(elf_file);
-        return Kernel::UAPI::ERR_EACCES;
-    }
-    const uint64_t file_size = inode->get_size();
-    if (file_size == 0ULL || file_size > kMaxServerElfBytes) {
-        (void)Kernel::FS::vfs_close(elf_file);
-        return Kernel::UAPI::ERR_ENOEXEC;
-    }
-
-    auto* const elf_buf =
-        static_cast<uint8_t*>(Kernel::MM::kmalloc(static_cast<size_t>(file_size), 16U));
-    if (elf_buf == nullptr) {
-        (void)Kernel::FS::vfs_close(elf_file);
-        return Kernel::UAPI::ERR_ENOMEM;
-    }
-
-    size_t total_read = 0U;
-    while (total_read < static_cast<size_t>(file_size)) {
-        const int64_t nread = Kernel::FS::vfs_read(elf_file, elf_buf + total_read,
-                                                   static_cast<size_t>(file_size) - total_read);
-        if (nread <= 0) {
-            break;
+    if (g_elf_reader != nullptr) {
+        const int64_t rrc = g_elf_reader(elf_path, kMaxServerElfBytes, owned_elf_buf, elf_len);
+        if (rrc < 0 && rrc != Kernel::UAPI::ERR_ENOENT) {
+            return rrc;
         }
-        total_read += static_cast<size_t>(nread);
-    }
-    (void)Kernel::FS::vfs_close(elf_file);
-
-    if (total_read != static_cast<size_t>(file_size)) {
-        Kernel::MM::kfree(elf_buf);
-        return Kernel::UAPI::ERR_EIO;
+        if (rrc == 0 && owned_elf_buf != nullptr) {
+            elf_bytes = owned_elf_buf;
+        }
     }
 
-    auto load_res = Kernel::Loader::load_elf(elf_buf, total_read);
-    Kernel::MM::kfree(elf_buf);
+    if (elf_bytes == nullptr) {
+        if (g_initrd == nullptr ||
+            !Kernel::Boot::initrd_lookup_file(*g_initrd, elf_path, elf_bytes, elf_len)) {
+            return Kernel::UAPI::ERR_ENOENT;
+        }
+        if (elf_len == 0U || elf_len > kMaxServerElfBytes) {
+            return Kernel::UAPI::ERR_ENOEXEC;
+        }
+    }
+
+    auto load_res = Kernel::Loader::load_elf(elf_bytes, elf_len);
+    if (owned_elf_buf != nullptr) {
+        Kernel::MM::kfree(owned_elf_buf);
+    }
     if (!load_res.is_ok()) {
         return Kernel::UAPI::ERR_ENOEXEC;
     }
@@ -530,6 +517,18 @@ void ServiceRegistry::on_process_exit(uint32_t tgid) noexcept {
     for (size_t idx = 0U; idx < release_count; ++idx) {
         to_release[idx]->release();
     }
+}
+
+void ServiceRegistry::set_elf_reader(ElfReaderFn reader) noexcept {
+    g_elf_reader = reader;
+}
+
+void ServiceRegistry::set_initrd(const Kernel::Boot::InitrdLocation* initrd) noexcept {
+    g_initrd = initrd;
+}
+
+const Kernel::Boot::InitrdLocation* ServiceRegistry::get_initrd() noexcept {
+    return g_initrd;
 }
 
 void ServiceRegistry::reset() noexcept {

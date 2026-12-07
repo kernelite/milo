@@ -5,8 +5,11 @@
 
 #include "hal/cpu.hpp"
 #include "process/Process.hpp"
+#include "process/Signal.hpp"
 #include "sync/IrqGuard.hpp"
+#include "uapi/errno.hpp"
 
+#include <atomic>
 #include <new>
 
 namespace Kernel::IPC {
@@ -21,92 +24,84 @@ constexpr int16_t kPollNval = 0x0020;
 constexpr int16_t kPollRdNorm = 0x0040;
 constexpr int16_t kPollWrNorm = 0x0100;
 
-int64_t pipe_vfs_read(Kernel::FS::File* file, void* buf, size_t count,
-                      uint64_t* /*offset*/) noexcept {
-    if (file == nullptr || file->get_inode() == nullptr) {
-        return Kernel::FS::kEinval;
+class PipeEndHandle final : public Kernel::Core::KernelHandle {
+  public:
+    PipeEndHandle(Pipe* pipe, uint32_t open_flags) noexcept
+        : m_pipe(pipe), m_open_flags(open_flags) {}
+    ~PipeEndHandle() noexcept override {
+        if (m_pipe != nullptr) {
+            const uint32_t acc = m_open_flags & Kernel::Core::kHandleAccessMask;
+            const bool is_reader =
+                (acc == Kernel::Core::kHandleReadOnly || acc == Kernel::Core::kHandleReadWrite);
+            const bool is_writer =
+                (acc == Kernel::Core::kHandleWriteOnly || acc == Kernel::Core::kHandleReadWrite);
+            m_pipe->release_end(is_reader, is_writer);
+            m_pipe = nullptr;
+        }
     }
-    auto* const pipe = static_cast<Pipe*>(file->get_inode()->get_fs_private());
-    if (pipe == nullptr) {
-        return Kernel::FS::kEinval;
-    }
-    const bool nonblock = (file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U;
-    return pipe->read(buf, count, nonblock);
-}
 
-int64_t pipe_vfs_write(Kernel::FS::File* file, const void* buf, size_t count,
-                       uint64_t* /*offset*/) noexcept {
-    if (file == nullptr || file->get_inode() == nullptr) {
-        return Kernel::FS::kEinval;
-    }
-    auto* const pipe = static_cast<Pipe*>(file->get_inode()->get_fs_private());
-    if (pipe == nullptr) {
-        return Kernel::FS::kEinval;
-    }
-    const bool nonblock = (file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U;
-    return pipe->write(buf, count, nonblock);
-}
+    PipeEndHandle(const PipeEndHandle&) = delete;
+    PipeEndHandle& operator=(const PipeEndHandle&) = delete;
+    PipeEndHandle(PipeEndHandle&&) = delete;
+    PipeEndHandle& operator=(PipeEndHandle&&) = delete;
 
-int32_t pipe_vfs_open(Kernel::FS::Inode* inode, Kernel::FS::File* file) noexcept {
-    if (inode == nullptr || file == nullptr) {
-        return Kernel::FS::kEinval;
+    void retain() noexcept override { m_refs.fetch_add(1U, std::memory_order_relaxed); }
+    void release() noexcept override {
+        if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+            delete this;
+        }
     }
-    auto* const pipe = static_cast<Pipe*>(inode->get_fs_private());
-    if (pipe == nullptr) {
-        return Kernel::FS::kEinval;
-    }
-    const uint32_t acc = file->get_flags() & Kernel::FS::kOpenAccessMask;
-    if (acc == Kernel::FS::kOpenReadOnly || acc == Kernel::FS::kOpenReadWrite) {
-        pipe->retain_reader();
-    }
-    if (acc == Kernel::FS::kOpenWriteOnly || acc == Kernel::FS::kOpenReadWrite) {
-        pipe->retain_writer();
-    }
-    return Kernel::FS::kOk;
-}
 
-int32_t pipe_vfs_release(Kernel::FS::Inode* inode, Kernel::FS::File* file) noexcept {
-    if (inode == nullptr || file == nullptr) {
-        return Kernel::FS::kEinval;
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::PipeEnd;
     }
-    auto* const pipe = static_cast<Pipe*>(inode->get_fs_private());
-    if (pipe == nullptr) {
-        return Kernel::FS::kEinval;
+    [[nodiscard]] uint32_t open_flags() const noexcept override { return m_open_flags; }
+    void set_status_flags(uint32_t status_flags) noexcept override {
+        constexpr uint32_t kMutableMask =
+            Kernel::Core::kHandleNonBlock | Kernel::Core::kHandleAppend;
+        m_open_flags = (m_open_flags & ~kMutableMask) | (status_flags & kMutableMask);
     }
-    const uint32_t acc = file->get_flags() & Kernel::FS::kOpenAccessMask;
-    const bool is_reader = (acc == Kernel::FS::kOpenReadOnly || acc == Kernel::FS::kOpenReadWrite);
-    const bool is_writer = (acc == Kernel::FS::kOpenWriteOnly || acc == Kernel::FS::kOpenReadWrite);
-    pipe->release_end(is_reader, is_writer);
-    return Kernel::FS::kOk;
-}
 
-int64_t pipe_vfs_lseek(Kernel::FS::File* /*file*/, int64_t /*offset*/,
-                       Kernel::FS::SeekWhence /*whence*/) noexcept {
-    return Kernel::FS::kEspipe;
-}
-
-int16_t pipe_vfs_poll(Kernel::FS::File* file, int16_t events) noexcept {
-    if (file == nullptr || file->get_inode() == nullptr) {
-        return kPollNval;
+    [[nodiscard]] int64_t read(void* buf, size_t count) noexcept override {
+        if (m_pipe == nullptr) {
+            return Kernel::UAPI::ERR_EBADF;
+        }
+        const uint32_t acc = m_open_flags & Kernel::Core::kHandleAccessMask;
+        if (acc == Kernel::Core::kHandleWriteOnly) {
+            return Kernel::UAPI::ERR_EBADF;
+        }
+        const bool nonblock = (m_open_flags & Kernel::Core::kHandleNonBlock) != 0U;
+        return m_pipe->read(buf, count, nonblock);
     }
-    const auto* const pipe = static_cast<const Pipe*>(file->get_inode()->get_fs_private());
-    if (pipe == nullptr) {
-        return kPollNval;
-    }
-    const uint32_t acc = file->get_flags() & Kernel::FS::kOpenAccessMask;
-    return pipe->poll(acc, events);
-}
 
-const Kernel::FS::FileOperations kPipeFileOps{
-    .read = pipe_vfs_read,
-    .write = pipe_vfs_write,
-    .open = pipe_vfs_open,
-    .release = pipe_vfs_release,
-    .lseek = pipe_vfs_lseek,
-    .ioctl = nullptr,
-    .fsync = nullptr,
-    .readdir = nullptr,
-    .poll = pipe_vfs_poll,
+    [[nodiscard]] int64_t write(const void* buf, size_t count) noexcept override {
+        if (m_pipe == nullptr) {
+            return Kernel::UAPI::ERR_EBADF;
+        }
+        const uint32_t acc = m_open_flags & Kernel::Core::kHandleAccessMask;
+        if (acc == Kernel::Core::kHandleReadOnly) {
+            return Kernel::UAPI::ERR_EBADF;
+        }
+        const bool nonblock = (m_open_flags & Kernel::Core::kHandleNonBlock) != 0U;
+        return m_pipe->write(buf, count, nonblock);
+    }
+
+    [[nodiscard]] int64_t seek_raw(int64_t /*offset*/, int32_t /*whence*/) noexcept override {
+        return Kernel::UAPI::ERR_ESPIPE;
+    }
+
+    [[nodiscard]] int16_t poll(int16_t events) noexcept override {
+        if (m_pipe == nullptr) {
+            return kPollNval;
+        }
+        const uint32_t acc = m_open_flags & Kernel::Core::kHandleAccessMask;
+        return m_pipe->poll(acc, events);
+    }
+
+  private:
+    std::atomic<uint32_t> m_refs{1U};
+    Pipe* m_pipe{nullptr};
+    uint32_t m_open_flags{0U};
 };
 
 } // namespace
@@ -163,13 +158,13 @@ void Pipe::release_end(bool release_reader, bool release_writer) noexcept {
 
 int64_t Pipe::read(void* dst, size_t count, bool nonblock) noexcept {
     if (!m_in_use) {
-        return Kernel::FS::kEinval;
+        return Kernel::UAPI::ERR_EINVAL;
     }
     if (count == 0U) {
         return 0;
     }
     if (dst == nullptr) {
-        return Kernel::FS::kEinval;
+        return Kernel::UAPI::ERR_EINVAL;
     }
 
     auto& cpu = HAL::get_cpu();
@@ -180,11 +175,11 @@ int64_t Pipe::read(void* dst, size_t count, bool nonblock) noexcept {
             return 0; // EOF
         }
         if (nonblock) {
-            return Kernel::FS::kEagain;
+            return Kernel::UAPI::ERR_EAGAIN;
         }
         const auto* const cur = Kernel::Process::Process::current();
         if (cur != nullptr && Kernel::Process::has_unblocked_pending_signal(*cur)) {
-            return Kernel::FS::kEintr;
+            return Kernel::UAPI::ERR_EINTR;
         }
         m_read_wq.sleep();
         cpu.disable_interrupts();
@@ -204,13 +199,13 @@ int64_t Pipe::read(void* dst, size_t count, bool nonblock) noexcept {
 
 int64_t Pipe::write(const void* src, size_t count, bool nonblock) noexcept {
     if (!m_in_use) {
-        return Kernel::FS::kEinval;
+        return Kernel::UAPI::ERR_EINVAL;
     }
     if (count == 0U) {
         return 0;
     }
     if (src == nullptr) {
-        return Kernel::FS::kEinval;
+        return Kernel::UAPI::ERR_EINVAL;
     }
 
     auto& cpu = HAL::get_cpu();
@@ -225,7 +220,8 @@ int64_t Pipe::write(const void* src, size_t count, bool nonblock) noexcept {
             if (auto* const cur = Kernel::Process::Process::current(); cur != nullptr) {
                 Kernel::Process::send_signal(*cur, Kernel::Process::SIG_PIPE);
             }
-            return (total_written > 0U) ? static_cast<int64_t>(total_written) : Kernel::FS::kEpipe;
+            return (total_written > 0U) ? static_cast<int64_t>(total_written)
+                                        : Kernel::UAPI::ERR_EPIPE;
         }
 
         while (m_count == PIPE_BUF_SIZE) {
@@ -234,17 +230,17 @@ int64_t Pipe::write(const void* src, size_t count, bool nonblock) noexcept {
                     Kernel::Process::send_signal(*cur, Kernel::Process::SIG_PIPE);
                 }
                 return (total_written > 0U) ? static_cast<int64_t>(total_written)
-                                            : Kernel::FS::kEpipe;
+                                            : Kernel::UAPI::ERR_EPIPE;
             }
             if (nonblock) {
                 m_read_wq.wake_all();
                 return (total_written > 0U) ? static_cast<int64_t>(total_written)
-                                            : Kernel::FS::kEagain;
+                                            : Kernel::UAPI::ERR_EAGAIN;
             }
             const auto* const cur = Kernel::Process::Process::current();
             if (cur != nullptr && Kernel::Process::has_unblocked_pending_signal(*cur)) {
                 return (total_written > 0U) ? static_cast<int64_t>(total_written)
-                                            : Kernel::FS::kEintr;
+                                            : Kernel::UAPI::ERR_EINTR;
             }
             m_write_wq.sleep();
             cpu.disable_interrupts();
@@ -278,14 +274,14 @@ int16_t Pipe::poll(uint32_t acc_mode, int16_t events) const noexcept {
         static_cast<uint16_t>(static_cast<uint16_t>(kPollOut) | static_cast<uint16_t>(kPollWrNorm));
 
     uint16_t revents = 0U;
-    if (acc_mode == Kernel::FS::kOpenReadOnly) {
+    if (acc_mode == Kernel::Core::kHandleReadOnly) {
         if (m_count > 0U) {
             revents |= static_cast<uint16_t>(event_mask & kInMask);
         }
         if (m_writers == 0U) {
             revents |= static_cast<uint16_t>(kPollHup);
         }
-    } else if (acc_mode == Kernel::FS::kOpenWriteOnly) {
+    } else if (acc_mode == Kernel::Core::kHandleWriteOnly) {
         if (m_readers == 0U) {
             revents |= static_cast<uint16_t>(kPollErr);
         } else if (m_count < PIPE_BUF_SIZE) {
@@ -295,55 +291,40 @@ int16_t Pipe::poll(uint32_t acc_mode, int16_t events) const noexcept {
     return static_cast<int16_t>(revents);
 }
 
-int32_t Pipe::create_files(Kernel::FS::File** out_read_file, Kernel::FS::File** out_write_file,
-                           uint32_t extra_flags) noexcept {
-    if (out_read_file == nullptr || out_write_file == nullptr) {
-        return Kernel::FS::kEinval;
+int32_t Pipe::create_handles(Kernel::Core::KernelHandle** out_read_handle,
+                             Kernel::Core::KernelHandle** out_write_handle,
+                             uint32_t extra_flags) noexcept {
+    if (out_read_handle == nullptr || out_write_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
-    *out_read_file = nullptr;
-    *out_write_file = nullptr;
+    *out_read_handle = nullptr;
+    *out_write_handle = nullptr;
 
     auto* const pipe = new (std::nothrow) Pipe{};
     if (pipe == nullptr) {
-        return Kernel::FS::kEnomem;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
     pipe->m_in_use = true;
     pipe->m_readers = 1U;
     pipe->m_writers = 1U;
 
-    auto inode = Kernel::FS::RefPtr<Kernel::FS::Inode>::adopt(Kernel::FS::vfs_alloc_inode(nullptr));
-    if (!inode) {
+    auto* const read_handle =
+        new (std::nothrow) PipeEndHandle(pipe, Kernel::Core::kHandleReadOnly | extra_flags);
+    if (read_handle == nullptr) {
         delete pipe;
-        return Kernel::FS::kEnomem;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
-    inode->set_ino(3ULL);
-    inode->set_mode(Kernel::FS::kModeFifo | 0600U);
-    inode->set_fs_private(pipe);
-    inode->set_f_ops(&kPipeFileOps);
 
-    auto read_file = Kernel::FS::RefPtr<Kernel::FS::File>::adopt(Kernel::FS::vfs_alloc_file());
-    if (!read_file) {
-        delete pipe;
-        return Kernel::FS::kEnfile;
+    auto* const write_handle =
+        new (std::nothrow) PipeEndHandle(pipe, Kernel::Core::kHandleWriteOnly | extra_flags);
+    if (write_handle == nullptr) {
+        read_handle->release();
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
-    inode->retain();
-    read_file->set_inode(inode.get());
-    read_file->set_flags(Kernel::FS::kOpenReadOnly | extra_flags);
-    read_file->set_f_ops(&kPipeFileOps);
 
-    auto write_file = Kernel::FS::RefPtr<Kernel::FS::File>::adopt(Kernel::FS::vfs_alloc_file());
-    if (!write_file) {
-        pipe->m_writers = 0U;
-        return Kernel::FS::kEnfile;
-    }
-    inode->retain();
-    write_file->set_inode(inode.get());
-    write_file->set_flags(Kernel::FS::kOpenWriteOnly | extra_flags);
-    write_file->set_f_ops(&kPipeFileOps);
-
-    *out_read_file = read_file.detach();
-    *out_write_file = write_file.detach();
-    return Kernel::FS::kOk;
+    *out_read_handle = read_handle;
+    *out_write_handle = write_handle;
+    return 0;
 }
 
 } // namespace Kernel::IPC

@@ -117,10 +117,14 @@ def create_ext2_image(path: str, size_mb: int = 4) -> None:
     )
 
 
-def verify_minimal(qemu: str, kernel_bin: Path) -> None:
+def verify_minimal(qemu: str, kernel_bin: Path, initrd: Optional[Path] = None) -> None:
     print(f"[QEMU][minimal] Booting {kernel_bin}...")
     if not kernel_bin.is_file():
         raise RuntimeError(f"Missing minimal kernel image: {kernel_bin}")
+
+    minimal_fs_dir = kernel_bin.parent / "kernel" / "fs"
+    if minimal_fs_dir.exists():
+        raise RuntimeError(f"[minimal] Unexpected kernel/fs objects in minimal build: {minimal_fs_dir}")
 
     cmd = [
         qemu,
@@ -146,6 +150,23 @@ def verify_minimal(qemu: str, kernel_bin: Path) -> None:
     print(
         f"[QEMU][minimal] PASS ({kernel_bin.stat().st_size // 1024} KiB, Ring-0 ready banner verified)"
     )
+
+    if initrd is not None and initrd.is_file():
+        print(f"[QEMU][minimal-el0] Booting {kernel_bin} with initrd {initrd} (/bin/root_vfs_server)...")
+        cmd_el0 = cmd + ["-initrd", str(initrd)]
+        out_el0, ok_el0, step_el0 = run_qemu_session(
+            cmd_el0,
+            [
+                Interaction(b"[root_vfs_server] Ready in EL0"),
+                Interaction(b"Minimal Ring-0 kernel ready (no interactive shell registered)."),
+            ],
+            timeout_s=20.0,
+        )
+        if not ok_el0:
+            raise RuntimeError(
+                f"[minimal-el0] Failed at step {step_el0}; output tail:\n{out_el0[-1500:]}"
+            )
+        print("[QEMU][minimal-el0] PASS (bootstrapped /bin/root_vfs_server in EL0 without kernel/fs/)")
 
 
 def verify_slim_desktop(qemu: str, kernel_bin: Path, debian_initrd: Path) -> None:
@@ -338,7 +359,7 @@ def main() -> int:
     try:
         for stage in stages:
             if stage == "minimal":
-                verify_minimal(args.qemu, args.minimal_kernel)
+                verify_minimal(args.qemu, args.minimal_kernel, args.busybox_initrd)
             elif stage == "slim-desktop":
                 verify_slim_desktop(args.qemu, args.slim_kernel, args.debian_bash_initrd)
             elif stage == "debian-bash":

@@ -202,7 +202,7 @@ void router_client_entry(uintptr_t raw_arg) noexcept {
     const int64_t unix_fd = Kernel::Syscalls::sys_socket(AF_UNIX, SOCK_STREAM, 0);
     if (unix_fd >= 0) {
         const bool is_local =
-            !SyscallRouter::is_proxy_socket(proc->fds().get_file(static_cast<uint64_t>(unix_fd)));
+            !SyscallRouter::is_proxy_socket(proc->fds().get_handle(static_cast<uint64_t>(unix_fd)));
         const int64_t cl_rc = Kernel::Syscalls::sys_close(static_cast<uint64_t>(unix_fd));
         args->local_unix_ok = is_local && (cl_rc == 0);
     }
@@ -210,7 +210,7 @@ void router_client_entry(uintptr_t raw_arg) noexcept {
     // 2) Server-backed AF_INET socket: socket -> connect -> write -> read -> close
     const int64_t inet_fd = Kernel::Syscalls::sys_socket(AF_INET, SOCK_STREAM, 0);
     if (inet_fd >= 0 &&
-        SyscallRouter::is_proxy_socket(proc->fds().get_file(static_cast<uint64_t>(inet_fd)))) {
+        SyscallRouter::is_proxy_socket(proc->fds().get_handle(static_cast<uint64_t>(inet_fd)))) {
         const uint8_t addr[16] = {2U, 0U, 0x00U, 0x50U, 10U, 0U, 2U, 15U};
         constexpr char kNetMsg[] = "milo-net";
         constexpr size_t kNetLen = sizeof(kNetMsg) - 1U;
@@ -239,7 +239,7 @@ void router_client_entry(uintptr_t raw_arg) noexcept {
     const int64_t vfs_fd =
         Kernel::Syscalls::sys_openat(AT_FDCWD, kClientUserPage + 256U, O_RDWR, 0644U);
     if (vfs_fd >= 0 &&
-        SyscallRouter::is_proxy_file(proc->fds().get_file(static_cast<uint64_t>(vfs_fd)))) {
+        SyscallRouter::is_proxy_handle(proc->fds().get_handle(static_cast<uint64_t>(vfs_fd)))) {
         constexpr char kFsMsg[] = "milo-fs";
         constexpr size_t kFsLen = sizeof(kFsMsg) - 1U;
         (void)Kernel::MM::copy_to_user(proc->address_space(), kClientUserPage + 320U, kFsMsg,

@@ -3,7 +3,6 @@
 
 #include "process/FdTable.hpp"
 
-#include "fs/Vfs.hpp"
 #include "mm/heap.hpp"
 
 #include <new>
@@ -124,14 +123,15 @@ int FdTable::allocate(uint64_t max_fds, size_t min_fd) noexcept {
     return static_cast<int>(next_slot);
 }
 
-bool FdTable::install(size_t fd_idx, Kernel::FS::File* file, uint32_t fd_flags) noexcept {
+bool FdTable::install(size_t fd_idx, Kernel::Core::KernelHandle* handle,
+                      uint32_t fd_flags) noexcept {
     if (m_entries == nullptr || fd_idx >= m_capacity) {
         return false;
     }
     if (m_entries[fd_idx].is_open()) {
         close(fd_idx);
     }
-    m_entries[fd_idx] = FileDescriptor(file, fd_flags);
+    m_entries[fd_idx] = FileDescriptor(handle, fd_flags);
     return true;
 }
 
@@ -149,12 +149,12 @@ const FileDescriptor* FdTable::at(size_t fd_idx) const noexcept {
     return &m_entries[fd_idx];
 }
 
-Kernel::FS::File* FdTable::get_file(uint64_t raw_fd) const noexcept {
+Kernel::Core::KernelHandle* FdTable::get_handle(uint64_t raw_fd) const noexcept {
     if (m_entries == nullptr || raw_fd >= m_capacity) {
         return nullptr;
     }
     const auto& desc = m_entries[static_cast<size_t>(raw_fd)];
-    return desc.is_open() ? desc.file() : nullptr;
+    return desc.is_open() ? desc.handle() : nullptr;
 }
 
 bool FdTable::dup_slot(size_t dst_idx, size_t src_idx, bool clear_cloexec) noexcept {
@@ -173,7 +173,7 @@ bool FdTable::dup_slot(size_t dst_idx, size_t src_idx, bool clear_cloexec) noexc
         copied.set_cloexec(false);
     }
     if (copied.is_open()) {
-        copied.file()->retain();
+        copied.handle()->retain();
     }
     m_entries[dst_idx] = copied;
     return true;
@@ -190,7 +190,7 @@ void FdTable::close(size_t fd_idx) noexcept {
         return;
     }
 
-    (void)Kernel::FS::vfs_close(desc.file());
+    desc.handle()->release();
     desc.reset();
 }
 
@@ -227,7 +227,7 @@ bool FdTable::clone_from(const FdTable& src) noexcept {
         const FileDescriptor& src_desc = src.m_entries[idx];
         m_entries[idx] = src_desc;
         if (src_desc.is_open()) {
-            src_desc.file()->retain();
+            src_desc.handle()->retain();
         }
     }
     return true;

@@ -310,8 +310,8 @@ TEST_CASE("Wayland ABI: memfd_create and cross-process MAP_SHARED zero-copy page
                                        static_cast<uint64_t>(mfd_a), 0ULL);
         REQUIRE(map_a > 0);
 
-        // Share the exact same File* into Process B (simulating SCM_RIGHTS handoff)
-        auto* const file_a = proc_a.proc->fds().at(static_cast<size_t>(mfd_a))->file();
+        // Share the exact same KernelHandle* into Process B (simulating SCM_RIGHTS handoff)
+        auto* const file_a = proc_a.proc->fds().at(static_cast<size_t>(mfd_a))->handle();
         REQUIRE(file_a != nullptr);
         file_a->retain();
         proc_b.activate();

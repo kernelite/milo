@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "fs/File.hpp"
+#include "core/KernelHandle.hpp"
 #include "ipc/Endpoint.hpp"
 #include "process/wait_queue.hpp"
 #include "uapi/device.hpp"
@@ -29,13 +29,13 @@ class DeviceGrant final {
                                         const Kernel::UAPI::dev_grant_desc& desc,
                                         Endpoint* endpoint, DeviceGrant*& out_grant) noexcept;
     [[nodiscard]] static DeviceGrant* find_by_id(uint64_t grant_id) noexcept;
-    [[nodiscard]] static DeviceGrant* from_file(Kernel::FS::File* file) noexcept;
+    [[nodiscard]] static DeviceGrant* from_handle(Kernel::Core::KernelHandle* handle) noexcept;
 
     void retain() noexcept;
     void release() noexcept;
 
-    [[nodiscard]] int32_t claim_file(uint32_t caller_pid, uint32_t open_flags,
-                                     Kernel::FS::File** out_file) noexcept;
+    [[nodiscard]] int32_t claim_handle(uint32_t caller_pid, uint32_t open_flags,
+                                       Kernel::Core::KernelHandle** out_handle) noexcept;
     [[nodiscard]] int64_t wait_irq(uint64_t timeout_ns) noexcept;
     [[nodiscard]] int64_t ack_irq() noexcept;
     void revoke() noexcept;

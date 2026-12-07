@@ -39,11 +39,12 @@ class FdTable final {
 
     [[nodiscard]] bool ensure_capacity(size_t required_slots, uint64_t max_fds) noexcept;
     [[nodiscard]] int allocate(uint64_t max_fds, size_t min_fd = 0U) noexcept;
-    bool install(size_t fd_idx, Kernel::FS::File* file, uint32_t fd_flags = 0U) noexcept;
+    bool install(size_t fd_idx, Kernel::Core::KernelHandle* handle,
+                 uint32_t fd_flags = 0U) noexcept;
 
     [[nodiscard]] FileDescriptor* at(size_t fd_idx) noexcept;
     [[nodiscard]] const FileDescriptor* at(size_t fd_idx) const noexcept;
-    [[nodiscard]] Kernel::FS::File* get_file(uint64_t raw_fd) const noexcept;
+    [[nodiscard]] Kernel::Core::KernelHandle* get_handle(uint64_t raw_fd) const noexcept;
 
     bool dup_slot(size_t dst_idx, size_t src_idx, bool clear_cloexec) noexcept;
     void close(size_t fd_idx) noexcept;

@@ -4,6 +4,7 @@
 # Optional in-tree subsystem toggles (default 1 for full QEMU + test parity; set 0 for minimal Ring-0 builds)
 ENABLE_KERNEL_SHELL ?= 1
 ENABLE_IN_TREE_BOOT ?= 1
+ENABLE_VFS          ?= 1
 ENABLE_AF_UNIX      ?= 1
 ENABLE_EXT2         ?= 1
 ENABLE_VIRTIO_NET   ?= 1
@@ -19,6 +20,7 @@ endif
 
 CXXFLAGS += -DMILO_ENABLE_KERNEL_SHELL=$(ENABLE_KERNEL_SHELL) \
             -DMILO_ENABLE_IN_TREE_BOOT=$(ENABLE_IN_TREE_BOOT) \
+            -DMILO_ENABLE_VFS=$(ENABLE_VFS) \
             -DMILO_ENABLE_AF_UNIX=$(ENABLE_AF_UNIX) \
             -DMILO_ENABLE_EXT2=$(ENABLE_EXT2) \
             -DMILO_ENABLE_VIRTIO_NET=$(ENABLE_VIRTIO_NET) \
@@ -30,6 +32,7 @@ CXXFLAGS += -DMILO_ENABLE_KERNEL_SHELL=$(ENABLE_KERNEL_SHELL) \
 # 1. Ring-0 microkernel core (portable primitives shared with HOST_TEST)
 KERNEL_RING0_CORE_SRCS := \
     kernel/boot/fdt.cpp \
+    kernel/boot/initrd_cpio.cpp \
     kernel/core/log.cpp \
     kernel/core/subsystems.cpp \
     kernel/ddk/KernelPlatformServices.cpp \
@@ -56,6 +59,7 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/sync/Futex.cpp \
     kernel/syscalls/DeviceSyscalls.cpp \
     kernel/syscalls/EventSyscalls.cpp \
+    kernel/syscalls/FdSyscalls.cpp \
     kernel/syscalls/IpcSyscalls.cpp \
     kernel/syscalls/MemorySyscalls.cpp \
     kernel/syscalls/ServiceSyscalls.cpp \
@@ -151,8 +155,11 @@ ALL_KERNEL_CXX_SRCS := \
 # Active kernel target sources filtered by build toggles
 KERNEL_ACTIVE_CXX_SRCS := \
     $(KERNEL_RING0_CORE_SRCS) \
-    $(KERNEL_RING0_TARGET_SRCS) \
-    $(KERNEL_MOD_FS_SRCS)
+    $(KERNEL_RING0_TARGET_SRCS)
+
+ifeq ($(ENABLE_VFS),1)
+KERNEL_ACTIVE_CXX_SRCS += $(KERNEL_MOD_FS_SRCS)
+endif
 
 ifeq ($(ENABLE_IN_TREE_BOOT),1)
 KERNEL_ACTIVE_CXX_SRCS += $(KERNEL_MOD_IN_TREE_BOOT_TARGET_SRCS)

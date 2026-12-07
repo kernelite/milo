@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/KernelHandle.hpp"
 #include "fs/File.hpp"
 #include "fs/Inode.hpp"
 #include "fs/VfsTypes.hpp"
@@ -24,7 +25,7 @@ inline constexpr size_t kUnixMaxRightsPerMsg = 16U;
 inline constexpr size_t kUnixMaxRightsBatches = 16U;
 
 struct UnixRightsBatch {
-    Kernel::FS::File* files[kUnixMaxRightsPerMsg]{};
+    Kernel::Core::KernelHandle* files[kUnixMaxRightsPerMsg]{};
     size_t count{0U};
     uint64_t byte_pos{0ULL};
 };

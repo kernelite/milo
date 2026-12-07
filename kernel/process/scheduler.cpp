@@ -255,6 +255,14 @@ void run_until_idle() noexcept {
     Kernel::Log::trace("sched", "run_until_idle done ticks={}", g_timer_ticks);
 }
 
+void run_until_quiescent() noexcept {
+    const Sync::IrqGuard irq_guard;
+    while (!g_runqueue.empty()) {
+        schedule();
+    }
+    Kernel::Log::trace("sched", "run_until_quiescent done ticks={}", g_timer_ticks);
+}
+
 HAL::KernelContext* idle_context() noexcept {
     return &g_idle_kctx;
 }

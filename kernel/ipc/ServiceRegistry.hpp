@@ -3,7 +3,8 @@
 
 #pragma once
 
-#include "fs/File.hpp"
+#include "boot/fdt.hpp"
+#include "core/KernelHandle.hpp"
 #include "ipc/Endpoint.hpp"
 #include "uapi/service.hpp"
 
@@ -26,8 +27,8 @@ class ServiceRegistry final {
     [[nodiscard]] static int64_t lookup_endpoint(
         const char* name, Endpoint*& out_endpoint,
         Kernel::UAPI::ServiceKind default_kind = Kernel::UAPI::ServiceKind::Generic) noexcept;
-    [[nodiscard]] static int64_t lookup_file(
-        const char* name, uint32_t open_flags, Kernel::FS::File** out_file,
+    [[nodiscard]] static int64_t lookup_handle(
+        const char* name, uint32_t open_flags, Kernel::Core::KernelHandle** out_handle,
         Kernel::UAPI::ServiceKind default_kind = Kernel::UAPI::ServiceKind::Generic) noexcept;
 
     [[nodiscard]] static int64_t mark_starting(const char* name, Kernel::UAPI::ServiceKind kind,
@@ -41,6 +42,12 @@ class ServiceRegistry final {
                                               Kernel::UAPI::service_info& out_info) noexcept;
     [[nodiscard]] static Kernel::UAPI::ServiceState query_state(const char* name) noexcept;
     [[nodiscard]] static size_t active_service_count() noexcept;
+
+    using ElfReaderFn = int64_t (*)(const char* path, size_t max_bytes, uint8_t*& out_buf,
+                                    size_t& out_len) noexcept;
+    static void set_elf_reader(ElfReaderFn reader) noexcept;
+    static void set_initrd(const Kernel::Boot::InitrdLocation* initrd) noexcept;
+    [[nodiscard]] static const Kernel::Boot::InitrdLocation* get_initrd() noexcept;
 
     static void on_process_exit(uint32_t tgid) noexcept;
     static void reset() noexcept;

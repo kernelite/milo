@@ -227,28 +227,28 @@ TEST_CASE("devfs mounts /dev/console and /dev/null over VFS", "[devfs]") {
     REQUIRE(vfs_close(urandom_file) == kOk);
 }
 
-TEST_CASE("VFS-backed IPC pipes transfer ring buffer data and propagate EOF", "[ipc][pipe]") {
+TEST_CASE("Ring-0 IPC pipes transfer ring buffer data and propagate EOF", "[ipc][pipe]") {
     HostTest::reset_host_hal();
     vfs_reset();
 
-    File* read_end = nullptr;
-    File* write_end = nullptr;
-    REQUIRE(Kernel::IPC::create_pipe_files(&read_end, &write_end, kOpenNonBlock) == kOk);
+    Kernel::Core::KernelHandle* read_end = nullptr;
+    Kernel::Core::KernelHandle* write_end = nullptr;
+    REQUIRE(Kernel::IPC::create_pipe_handles(&read_end, &write_end, kOpenNonBlock) == 0);
     REQUIRE(read_end != nullptr);
     REQUIRE(write_end != nullptr);
-    REQUIRE(read_end->get_inode()->is_fifo());
+    REQUIRE(read_end->handle_kind() == Kernel::Core::HandleKind::PipeEnd);
 
     char buf[32]{};
-    REQUIRE(vfs_read(read_end, buf, sizeof(buf)) == kEagain);
-    REQUIRE(vfs_lseek(read_end, 0, SeekWhence::kSet) == kEspipe);
+    REQUIRE(read_end->read(buf, sizeof(buf)) == kEagain);
+    REQUIRE(read_end->seek_raw(0, 0) == kEspipe);
 
     const std::string_view payload = "hello-vfs-pipe";
-    REQUIRE(vfs_write(write_end, payload.data(), payload.size()) ==
+    REQUIRE(write_end->write(payload.data(), payload.size()) ==
             static_cast<int64_t>(payload.size()));
-    REQUIRE(vfs_read(read_end, buf, sizeof(buf)) == static_cast<int64_t>(payload.size()));
+    REQUIRE(read_end->read(buf, sizeof(buf)) == static_cast<int64_t>(payload.size()));
     REQUIRE(std::string_view(buf, payload.size()) == payload);
 
-    REQUIRE(vfs_close(write_end) == kOk);
-    REQUIRE(vfs_read(read_end, buf, sizeof(buf)) == 0);
-    REQUIRE(vfs_close(read_end) == kOk);
+    write_end->release();
+    REQUIRE(read_end->read(buf, sizeof(buf)) == 0);
+    read_end->release();
 }

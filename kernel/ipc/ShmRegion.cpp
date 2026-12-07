@@ -3,7 +3,6 @@
 
 #include "ipc/ShmRegion.hpp"
 
-#include "fs/Vfs.hpp"
 #include "hal/platform.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
@@ -22,77 +21,49 @@ ShmRegion* g_shm_list_tail = nullptr;
 size_t g_shm_count = 0U;
 uint64_t g_next_shm_id = 1ULL;
 
-Kernel::FS::Superblock g_shm_sb{};
-bool g_shm_sb_initialized = false;
-
-int32_t shm_inode_get_page(Kernel::FS::Inode* inode, uint64_t page_offset, size_t page_size,
-                           uintptr_t& out_paddr) noexcept {
-    out_paddr = 0U;
-    if (inode == nullptr || inode->get_fs_private() == nullptr) {
-        return Kernel::FS::kEinval;
+class ShmHandle final : public Kernel::Core::KernelHandle {
+  public:
+    ShmHandle(ShmRegion* region, uint32_t open_flags) noexcept : m_region(region) {
+        if (m_region != nullptr) {
+            m_region->retain();
+        }
+        const uint32_t acc = open_flags & Kernel::Core::kHandleAccessMask;
+        m_open_flags = (acc == Kernel::Core::kHandleReadOnly) ? Kernel::Core::kHandleReadOnly
+                                                              : Kernel::Core::kHandleReadWrite;
     }
-    const auto* const region = static_cast<const ShmRegion*>(inode->get_fs_private());
-    return region->get_page(page_offset, page_size, out_paddr);
-}
-
-void shm_destroy_inode(Kernel::FS::Inode* inode) noexcept {
-    if (inode == nullptr) {
-        return;
+    ~ShmHandle() noexcept override {
+        if (m_region != nullptr) {
+            m_region->release();
+            m_region = nullptr;
+        }
     }
-    auto* const region = static_cast<ShmRegion*>(inode->get_fs_private());
-    inode->reset();
-    if (region != nullptr) {
-        region->release();
+
+    ShmHandle(const ShmHandle&) = delete;
+    ShmHandle& operator=(const ShmHandle&) = delete;
+    ShmHandle(ShmHandle&&) = delete;
+    ShmHandle& operator=(ShmHandle&&) = delete;
+
+    void retain() noexcept override { m_refs.fetch_add(1U, std::memory_order_relaxed); }
+    void release() noexcept override {
+        if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+            delete this;
+        }
     }
-}
 
-int64_t shm_file_lseek(Kernel::FS::File* /*file*/, int64_t /*offset*/,
-                       Kernel::FS::SeekWhence /*whence*/) noexcept {
-    return Kernel::FS::kEspipe;
-}
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::ShmRegion;
+    }
+    [[nodiscard]] uint32_t open_flags() const noexcept override { return m_open_flags; }
+    [[nodiscard]] Kernel::MM::MemoryObject* backing_memory_object() noexcept override {
+        return m_region;
+    }
+    [[nodiscard]] ShmRegion* region() const noexcept { return m_region; }
 
-const Kernel::FS::SuperblockOperations kShmSbOps{
-    .destroy_inode = shm_destroy_inode,
+  private:
+    std::atomic<uint32_t> m_refs{1U};
+    ShmRegion* m_region{nullptr};
+    uint32_t m_open_flags{Kernel::Core::kHandleReadWrite};
 };
-
-const Kernel::FS::InodeOperations kShmInodeOps{
-    .lookup = nullptr,
-    .create = nullptr,
-    .mkdir = nullptr,
-    .unlink = nullptr,
-    .rmdir = nullptr,
-    .rename = nullptr,
-    .truncate = nullptr,
-    .readlink = nullptr,
-    .mknod = nullptr,
-    .get_page = shm_inode_get_page,
-};
-
-const Kernel::FS::FileOperations kShmFileOps{
-    .read = nullptr,
-    .write = nullptr,
-    .open = nullptr,
-    .release = nullptr,
-    .lseek = shm_file_lseek,
-    .ioctl = nullptr,
-    .fsync = nullptr,
-    .readdir = nullptr,
-    .poll = nullptr,
-};
-
-Kernel::FS::Superblock* ensure_shm_superblock() noexcept {
-    const Sync::IrqGuard irq_guard;
-    if (!g_shm_sb_initialized || !g_shm_sb.is_active()) {
-        g_shm_sb.reset();
-        g_shm_sb.set_fs_type("shm");
-        g_shm_sb.set_block_size(static_cast<uint32_t>(HAL::get_platform_info().page_size));
-        g_shm_sb.set_flags(0U);
-        g_shm_sb.set_ops(&kShmSbOps);
-        g_shm_sb.set_active(true);
-        g_shm_sb_initialized = true;
-    }
-    return &g_shm_sb;
-}
 
 [[nodiscard]] uint64_t alloc_shm_id() noexcept {
     const Sync::IrqGuard irq_guard;
@@ -209,67 +180,44 @@ ShmRegion* ShmRegion::create(size_t size_bytes, uint32_t owner_pid) noexcept {
     return region;
 }
 
-int32_t ShmRegion::create_file_for_region(ShmRegion* region, uint32_t open_flags,
-                                          Kernel::FS::File** out_file) noexcept {
-    if (region == nullptr || out_file == nullptr) {
-        return Kernel::FS::kEinval;
+int32_t ShmRegion::create_handle_for_region(ShmRegion* region, uint32_t open_flags,
+                                            Kernel::Core::KernelHandle** out_handle) noexcept {
+    if (region == nullptr || out_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
-    *out_file = nullptr;
+    *out_handle = nullptr;
 
-    Kernel::FS::Superblock* const sb = ensure_shm_superblock();
-    auto* const inode = Kernel::FS::vfs_alloc_inode(sb);
-    if (inode == nullptr) {
-        return Kernel::FS::kEnomem;
+    auto* const handle = new (std::nothrow) ShmHandle(region, open_flags);
+    if (handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
-
-    region->retain();
-    inode->set_ino(region->id());
-    inode->set_mode(Kernel::FS::kModeReg | 0600U);
-    inode->set_size(region->size_bytes());
-    inode->set_i_ops(&kShmInodeOps);
-    inode->set_f_ops(&kShmFileOps);
-    inode->set_fs_private(region);
-
-    auto* const file = Kernel::FS::vfs_alloc_file();
-    if (file == nullptr) {
-        inode->release(); // Calls shm_destroy_inode -> region->release()
-        return Kernel::FS::kEnfile;
-    }
-
-    const uint32_t acc = open_flags & Kernel::FS::kOpenAccessMask;
-    const uint32_t eff_acc =
-        (acc == Kernel::FS::kOpenReadOnly) ? Kernel::FS::kOpenReadOnly : Kernel::FS::kOpenReadWrite;
-
-    file->set_inode(inode);
-    file->set_flags(eff_acc);
-    file->set_f_ops(&kShmFileOps);
-    file->set_private_data(region);
-    *out_file = file;
-    return Kernel::FS::kOk;
+    *out_handle = handle;
+    return 0;
 }
 
-int32_t ShmRegion::create_file(size_t size_bytes, uint32_t open_flags, uint32_t owner_pid,
-                               Kernel::FS::File** out_file) noexcept {
-    if (out_file == nullptr) {
-        return Kernel::FS::kEinval;
+int32_t ShmRegion::create_handle(size_t size_bytes, uint32_t open_flags, uint32_t owner_pid,
+                                 Kernel::Core::KernelHandle** out_handle) noexcept {
+    if (out_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
-    *out_file = nullptr;
+    *out_handle = nullptr;
 
     auto* const region = create(size_bytes, owner_pid);
     if (region == nullptr) {
-        return Kernel::FS::kEnomem;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
 
-    const int32_t rc = create_file_for_region(region, open_flags, out_file);
-    region->release(); // File's Inode now owns the active reference
+    const int32_t rc = create_handle_for_region(region, open_flags, out_handle);
+    region->release(); // ShmHandle now owns the active reference
     return rc;
 }
 
-ShmRegion* ShmRegion::from_file(Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_f_ops() != &kShmFileOps) {
+ShmRegion* ShmRegion::from_handle(Kernel::Core::KernelHandle* handle) noexcept {
+    if (handle == nullptr || handle->handle_kind() != Kernel::Core::HandleKind::ShmRegion) {
         return nullptr;
     }
-    return static_cast<ShmRegion*>(file->get_private_data());
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+    return static_cast<ShmHandle*>(handle)->region();
 }
 
 ShmRegion* ShmRegion::find_by_id(uint64_t shm_id) noexcept {
@@ -315,16 +263,16 @@ int32_t ShmRegion::get_page(uint64_t page_offset, size_t page_size,
                             uintptr_t& out_paddr) const noexcept {
     out_paddr = 0U;
     if (page_size == 0U || page_size != m_page_size || (page_offset % page_size) != 0ULL) {
-        return Kernel::FS::kEinval;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
     const auto page_idx = static_cast<size_t>(page_offset / page_size);
     const uintptr_t pa = page_paddr(page_idx);
     if (pa == 0U) {
-        return Kernel::FS::kEinval;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
     Kernel::MM::page_get(pa);
     out_paddr = pa;
-    return Kernel::FS::kOk;
+    return 0;
 }
 
 int64_t ShmRegion::grant(uint32_t peer_pid, bool read_only) noexcept {
@@ -409,7 +357,6 @@ void ShmRegion::reset_registry() noexcept {
     g_shm_list_head = nullptr;
     g_shm_list_tail = nullptr;
     g_shm_count = 0U;
-    g_shm_sb_initialized = false;
 }
 
 } // namespace Kernel::IPC

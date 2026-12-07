@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "fs/File.hpp"
+#include "core/KernelHandle.hpp"
 #include "process/wait_queue.hpp"
 #include "uapi/event.hpp"
 
@@ -36,8 +36,9 @@ class EventFd final {
     [[nodiscard]] int64_t write_value(uint64_t add_val, bool nonblock) noexcept;
     [[nodiscard]] int16_t poll(int16_t events) const noexcept;
 
-    [[nodiscard]] static int32_t create_file(uint64_t initval, uint32_t open_flags, bool semaphore,
-                                             Kernel::FS::File** out_file) noexcept;
+    [[nodiscard]] static int32_t create_handle(uint64_t initval, uint32_t open_flags,
+                                               bool semaphore,
+                                               Kernel::Core::KernelHandle** out_handle) noexcept;
 
   private:
     std::atomic<uint32_t> m_refs{1U};
@@ -67,9 +68,9 @@ class TimerFd final {
     [[nodiscard]] int64_t read_expirations(uint64_t& out_count, bool nonblock) noexcept;
     [[nodiscard]] int16_t poll(int16_t events) noexcept;
 
-    [[nodiscard]] static int32_t create_file(int32_t clockid, uint32_t open_flags,
-                                             Kernel::FS::File** out_file) noexcept;
-    [[nodiscard]] static TimerFd* from_file(Kernel::FS::File* file) noexcept;
+    [[nodiscard]] static int32_t create_handle(int32_t clockid, uint32_t open_flags,
+                                               Kernel::Core::KernelHandle** out_handle) noexcept;
+    [[nodiscard]] static TimerFd* from_handle(Kernel::Core::KernelHandle* handle) noexcept;
 
   private:
     void advance_locked(uint64_t now_ns) noexcept;
@@ -95,21 +96,22 @@ class EpollInstance final {
     void retain() noexcept;
     void release() noexcept;
 
-    [[nodiscard]] int32_t ctl(int32_t op, int32_t target_fd, const Kernel::FS::File* target_file,
+    [[nodiscard]] int32_t ctl(int32_t op, int32_t target_fd,
+                              const Kernel::Core::KernelHandle* target_handle,
                               const linux_epoll_event* event) noexcept;
     [[nodiscard]] int32_t poll_ready(Kernel::Process::Process& proc, linux_epoll_event* out_events,
                                      size_t max_events) noexcept;
     [[nodiscard]] int16_t poll(int16_t events) noexcept;
 
-    [[nodiscard]] static int32_t create_file(Kernel::FS::File** out_file) noexcept;
-    [[nodiscard]] static EpollInstance* from_file(Kernel::FS::File* file) noexcept;
+    [[nodiscard]] static int32_t create_handle(Kernel::Core::KernelHandle** out_handle) noexcept;
+    [[nodiscard]] static EpollInstance* from_handle(Kernel::Core::KernelHandle* handle) noexcept;
 
   private:
     struct WatchEntry {
         bool active{false};
         bool armed{true};
         int32_t fd{-1};
-        const Kernel::FS::File* file{nullptr};
+        const Kernel::Core::KernelHandle* handle{nullptr};
         uint32_t events{0U};
         uint32_t last_ready{0U};
         uint64_t data{0ULL};

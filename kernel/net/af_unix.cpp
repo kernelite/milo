@@ -46,7 +46,7 @@ bool has_signal_interrupt() noexcept {
 void release_rights_batch(UnixRightsBatch& batch) noexcept {
     for (size_t idx = 0U; idx < batch.count && idx < kUnixMaxRightsPerMsg; ++idx) {
         if (batch.files[idx] != nullptr) {
-            (void)Kernel::FS::vfs_close(batch.files[idx]);
+            batch.files[idx]->release();
             batch.files[idx] = nullptr;
         }
     }

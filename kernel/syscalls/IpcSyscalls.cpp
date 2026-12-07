@@ -20,16 +20,16 @@ namespace {
     if (fd < 0) {
         return ERR_EBADF;
     }
-    Kernel::FS::File* const file = proc.fds().get_file(static_cast<uint64_t>(fd));
-    if (file == nullptr) {
+    Kernel::Core::KernelHandle* const handle = proc.fds().get_handle(static_cast<uint64_t>(fd));
+    if (handle == nullptr) {
         return ERR_EBADF;
     }
-    auto* const ep = Kernel::IPC::Endpoint::from_file(file);
+    auto* const ep = Kernel::IPC::Endpoint::from_handle(handle);
     if (ep == nullptr) {
         return ERR_EINVAL;
     }
     if (out_nonblock != nullptr) {
-        *out_nonblock = (file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U;
+        *out_nonblock = (handle->open_flags() & Kernel::Core::kHandleNonBlock) != 0U;
     }
     ep->retain();
     out_ep = ep;
@@ -73,18 +73,18 @@ int64_t sys_milo_ipc_create(uint32_t flags) noexcept {
     }
 
     const uint32_t open_flags =
-        ((flags & Kernel::UAPI::IPC_FLAG_NONBLOCK) != 0U) ? Kernel::FS::kOpenNonBlock : 0U;
+        ((flags & Kernel::UAPI::IPC_FLAG_NONBLOCK) != 0U) ? Kernel::Core::kHandleNonBlock : 0U;
 
-    Kernel::FS::File* ep_file = nullptr;
-    const int32_t rc = Kernel::IPC::Endpoint::create_file(open_flags, proc->tgid(), &ep_file);
-    if (rc != Kernel::FS::kOk || ep_file == nullptr) {
-        return (rc != Kernel::FS::kOk) ? rc : ERR_ENOMEM;
+    Kernel::Core::KernelHandle* ep_handle = nullptr;
+    const int32_t rc = Kernel::IPC::Endpoint::create_handle(open_flags, proc->tgid(), &ep_handle);
+    if (rc != 0 || ep_handle == nullptr) {
+        return (rc != 0) ? rc : ERR_ENOMEM;
     }
 
     const uint32_t fd_flags =
         ((flags & Kernel::UAPI::IPC_FLAG_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), ep_file, fd_flags)) {
-        (void)Kernel::FS::vfs_close(ep_file);
+    if (!proc->fds().install(static_cast<size_t>(fd), ep_handle, fd_flags)) {
+        ep_handle->release();
         return ERR_EMFILE;
     }
     return fd;

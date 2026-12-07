@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "fs/Vfs.hpp"
+#include "core/KernelHandle.hpp"
 #include "hal/mmu.hpp"
 #include "mm/AddressSpace.hpp"
 #include "process/Process.hpp"
@@ -18,6 +18,11 @@
 
 #include <cstddef>
 #include <cstdint>
+
+namespace Kernel::FS {
+class Dentry;
+class Inode;
+} // namespace Kernel::FS
 
 namespace Kernel::Syscalls {
 
@@ -49,8 +54,8 @@ void cstr_copy(char* dst, const char* src, size_t cap) noexcept;
 
 [[nodiscard]] bool normalize_vfs_path(const char* base_dir, const char* input, char* out,
                                       size_t out_cap) noexcept;
-[[nodiscard]] Kernel::FS::File* get_proc_file(Kernel::Process::Process* proc,
-                                              uint64_t raw_fd) noexcept;
+[[nodiscard]] Kernel::Core::KernelHandle* get_proc_handle(Kernel::Process::Process* proc,
+                                                          uint64_t raw_fd) noexcept;
 [[nodiscard]] linux_stat inode_to_linux_stat(const Kernel::FS::Inode& inode) noexcept;
 
 void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr,
@@ -76,6 +81,12 @@ void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) 
 // Pluggable socket syscall domain registration (delegates to SyscallRouter)
 void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept;
 [[nodiscard]] SyscallDomainHandler socket_syscall_handler() noexcept;
+
+// Pluggable VFS binary reader for sys_execve (falls back to Ring-0 initrd CPIO when null)
+using ExecBinaryReaderFn = int64_t (*)(const char* path, size_t page_size, uintptr_t& out_buf_paddr,
+                                       size_t& out_num_pages, size_t& out_file_size) noexcept;
+void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
+[[nodiscard]] ExecBinaryReaderFn exec_binary_reader() noexcept;
 
 // Socket syscalls (SocketSyscalls.cpp)
 [[nodiscard]] int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept;

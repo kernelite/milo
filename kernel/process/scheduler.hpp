@@ -48,6 +48,7 @@ void schedule() noexcept;
 void on_timer_tick(bool from_user) noexcept;
 [[nodiscard]] uint64_t timer_ticks() noexcept;
 void run_until_idle() noexcept;
+void run_until_quiescent() noexcept;
 [[nodiscard]] HAL::KernelContext* idle_context() noexcept;
 
 } // namespace Kernel::Scheduler

@@ -3,7 +3,8 @@
 
 #pragma once
 
-#include "fs/File.hpp"
+#include "core/KernelHandle.hpp"
+#include "mm/MemoryObject.hpp"
 #include "uapi/shm.hpp"
 
 #include <atomic>
@@ -12,11 +13,11 @@
 
 namespace Kernel::IPC {
 
-class ShmRegion final {
+class ShmRegion final : public Kernel::MM::MemoryObject {
   public:
     ShmRegion(uint64_t id, uint32_t owner_pid, size_t num_pages, size_t page_size,
               uintptr_t* pages) noexcept;
-    ~ShmRegion() noexcept;
+    ~ShmRegion() noexcept override;
 
     ShmRegion(const ShmRegion&) = delete;
     ShmRegion& operator=(const ShmRegion&) = delete;
@@ -24,16 +25,21 @@ class ShmRegion final {
     ShmRegion& operator=(ShmRegion&&) = delete;
 
     [[nodiscard]] static ShmRegion* create(size_t size_bytes, uint32_t owner_pid = 0U) noexcept;
-    [[nodiscard]] static int32_t create_file(size_t size_bytes, uint32_t open_flags,
-                                             uint32_t owner_pid,
-                                             Kernel::FS::File** out_file) noexcept;
-    [[nodiscard]] static int32_t create_file_for_region(ShmRegion* region, uint32_t open_flags,
-                                                        Kernel::FS::File** out_file) noexcept;
-    [[nodiscard]] static ShmRegion* from_file(Kernel::FS::File* file) noexcept;
+    [[nodiscard]] static int32_t create_handle(size_t size_bytes, uint32_t open_flags,
+                                               uint32_t owner_pid,
+                                               Kernel::Core::KernelHandle** out_handle) noexcept;
+    [[nodiscard]] static int32_t
+    create_handle_for_region(ShmRegion* region, uint32_t open_flags,
+                             Kernel::Core::KernelHandle** out_handle) noexcept;
+    [[nodiscard]] static ShmRegion* from_handle(Kernel::Core::KernelHandle* handle) noexcept;
     [[nodiscard]] static ShmRegion* find_by_id(uint64_t shm_id) noexcept;
 
-    void retain() noexcept;
-    void release() noexcept;
+    void retain() noexcept override;
+    void release() noexcept override;
+    [[nodiscard]] int32_t resolve_page(uint64_t page_offset, size_t page_size,
+                                       uintptr_t& out_paddr) noexcept override {
+        return get_page(page_offset, page_size, out_paddr);
+    }
 
     [[nodiscard]] uint64_t id() const noexcept { return m_id; }
     [[nodiscard]] uint32_t owner_pid() const noexcept { return m_owner_pid; }

@@ -21,17 +21,17 @@ namespace {
     if (fd < 0) {
         return ERR_EBADF;
     }
-    Kernel::FS::File* const file = proc.fds().get_file(static_cast<uint64_t>(fd));
-    if (file == nullptr) {
+    Kernel::Core::KernelHandle* const handle = proc.fds().get_handle(static_cast<uint64_t>(fd));
+    if (handle == nullptr) {
         return ERR_EBADF;
     }
-    auto* const region = Kernel::IPC::ShmRegion::from_file(file);
+    auto* const region = Kernel::IPC::ShmRegion::from_handle(handle);
     if (region == nullptr) {
         return ERR_EINVAL;
     }
     if (out_readonly != nullptr) {
-        const uint32_t acc = file->get_flags() & Kernel::FS::kOpenAccessMask;
-        *out_readonly = (acc == Kernel::FS::kOpenReadOnly);
+        const uint32_t acc = handle->open_flags() & Kernel::Core::kHandleAccessMask;
+        *out_readonly = (acc == Kernel::Core::kHandleReadOnly);
     }
     region->retain();
     out_region = region;
@@ -81,20 +81,20 @@ int64_t sys_milo_shm_create(uint64_t size_bytes, uint32_t flags) noexcept {
     }
 
     const uint32_t open_flags = ((flags & Kernel::UAPI::SHM_FLAG_READONLY) != 0U)
-                                    ? Kernel::FS::kOpenReadOnly
-                                    : Kernel::FS::kOpenReadWrite;
+                                    ? Kernel::Core::kHandleReadOnly
+                                    : Kernel::Core::kHandleReadWrite;
 
-    Kernel::FS::File* shm_file = nullptr;
-    const int32_t rc = Kernel::IPC::ShmRegion::create_file(static_cast<size_t>(size_bytes),
-                                                           open_flags, proc->tgid(), &shm_file);
-    if (rc != Kernel::FS::kOk || shm_file == nullptr) {
-        return (rc != Kernel::FS::kOk) ? rc : ERR_ENOMEM;
+    Kernel::Core::KernelHandle* shm_handle = nullptr;
+    const int32_t rc = Kernel::IPC::ShmRegion::create_handle(static_cast<size_t>(size_bytes),
+                                                             open_flags, proc->tgid(), &shm_handle);
+    if (rc != 0 || shm_handle == nullptr) {
+        return (rc != 0) ? rc : ERR_ENOMEM;
     }
 
     const uint32_t fd_flags =
         ((flags & Kernel::UAPI::SHM_FLAG_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), shm_file, fd_flags)) {
-        (void)Kernel::FS::vfs_close(shm_file);
+    if (!proc->fds().install(static_cast<size_t>(fd), shm_handle, fd_flags)) {
+        shm_handle->release();
         return ERR_EMFILE;
     }
     return fd;
@@ -221,19 +221,19 @@ int64_t sys_milo_shm_attach(uint64_t shm_id, uint32_t flags) noexcept {
 
     const bool eff_readonly = grant_readonly || ((flags & Kernel::UAPI::SHM_FLAG_READONLY) != 0U);
     const uint32_t open_flags =
-        eff_readonly ? Kernel::FS::kOpenReadOnly : Kernel::FS::kOpenReadWrite;
+        eff_readonly ? Kernel::Core::kHandleReadOnly : Kernel::Core::kHandleReadWrite;
 
-    Kernel::FS::File* shm_file = nullptr;
+    Kernel::Core::KernelHandle* shm_handle = nullptr;
     const int32_t rc =
-        Kernel::IPC::ShmRegion::create_file_for_region(region, open_flags, &shm_file);
-    if (rc != Kernel::FS::kOk || shm_file == nullptr) {
-        return (rc != Kernel::FS::kOk) ? rc : ERR_ENOMEM;
+        Kernel::IPC::ShmRegion::create_handle_for_region(region, open_flags, &shm_handle);
+    if (rc != 0 || shm_handle == nullptr) {
+        return (rc != 0) ? rc : ERR_ENOMEM;
     }
 
     const uint32_t fd_flags =
         ((flags & Kernel::UAPI::SHM_FLAG_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), shm_file, fd_flags)) {
-        (void)Kernel::FS::vfs_close(shm_file);
+    if (!proc->fds().install(static_cast<size_t>(fd), shm_handle, fd_flags)) {
+        shm_handle->release();
         return ERR_EMFILE;
     }
     return fd;
