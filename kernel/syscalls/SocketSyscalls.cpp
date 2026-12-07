@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#include "ipc/ServiceRegistry.hpp"
 #include "net/af_unix.hpp"
 #include "syscalls/SyscallInternal.hpp"
 
@@ -20,6 +21,28 @@ constexpr int32_t kSoError = 4;
 constexpr int32_t kSoType = 3;
 constexpr int32_t kSoRcvBuf = 8;
 constexpr int32_t kSoSndBuf = 7;
+
+// Linux AArch64 socket syscall numbers
+constexpr uint64_t kSysSocket = 198U;
+constexpr uint64_t kSysSocketpair = 199U;
+constexpr uint64_t kSysBind = 200U;
+constexpr uint64_t kSysListen = 201U;
+constexpr uint64_t kSysAccept = 202U;
+constexpr uint64_t kSysConnect = 203U;
+constexpr uint64_t kSysGetsockname = 204U;
+constexpr uint64_t kSysGetpeername = 205U;
+constexpr uint64_t kSysSendto = 206U;
+constexpr uint64_t kSysRecvfrom = 207U;
+constexpr uint64_t kSysSetsockopt = 208U;
+constexpr uint64_t kSysGetsockopt = 209U;
+constexpr uint64_t kSysShutdown = 210U;
+constexpr uint64_t kSysSendmsg = 211U;
+constexpr uint64_t kSysRecvmsg = 212U;
+constexpr uint64_t kSysAccept4 = 242U;
+
+[[nodiscard]] bool is_proc_proxy_socket(Kernel::Process::Process& proc, uint64_t raw_fd) noexcept {
+    return SyscallRouter::is_proxy_socket(proc.fds().get_file(raw_fd));
+}
 
 int64_t lookup_socket(Kernel::Process::Process& proc, uint64_t raw_fd,
                       Kernel::Net::UnixSocket*& out_sock, uint32_t* out_file_flags = nullptr,
@@ -171,6 +194,10 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
         return ERR_EINVAL;
     }
 
+    if (domain == Kernel::UAPI::AF_INET || domain == Kernel::UAPI::AF_INET6) {
+        return SyscallRouter::route_socket_create(*proc, domain, raw_type, protocol);
+    }
+
     if (domain != Kernel::UAPI::AF_UNIX) {
         return ERR_EAFNOSUPPORT;
     }
@@ -229,6 +256,10 @@ int64_t sys_socketpair(int32_t domain, int32_t raw_type, int32_t protocol,
     if (user_sv == 0U) {
         return ERR_EFAULT;
     }
+    if (domain == Kernel::UAPI::AF_INET || domain == Kernel::UAPI::AF_INET6) {
+        return SyscallRouter::route_socket_create(*proc, domain, raw_type, protocol);
+    }
+
     if (domain != Kernel::UAPI::AF_UNIX) {
         return ERR_EAFNOSUPPORT;
     }
@@ -311,6 +342,10 @@ int64_t sys_bind(uint64_t raw_fd, uintptr_t user_addr, uint64_t raw_addrlen) noe
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {raw_fd, user_addr, raw_addrlen, 0ULL, 0ULL, 0ULL};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysBind, args);
+    }
 
     Kernel::Net::UnixSocket* sock = nullptr;
     const int64_t s_rc = lookup_socket(*proc, raw_fd, sock);
@@ -339,6 +374,11 @@ int64_t sys_listen(uint64_t raw_fd, int32_t backlog) noexcept {
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {
+            raw_fd, static_cast<uint64_t>(static_cast<uint32_t>(backlog)), 0ULL, 0ULL, 0ULL, 0ULL};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysListen, args);
+    }
 
     Kernel::Net::UnixSocket* sock = nullptr;
     const int64_t s_rc = lookup_socket(*proc, raw_fd, sock);
@@ -354,6 +394,12 @@ int64_t sys_accept4(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_addrlen
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return ERR_EINVAL;
+    }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {raw_fd,       user_addr,
+                                  user_addrlen, static_cast<uint64_t>(static_cast<uint32_t>(flags)),
+                                  0ULL,         0ULL};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysAccept4, args);
     }
     const uint32_t flags_u = static_cast<uint32_t>(flags);
     if ((flags_u & ~kAllowedSocketCreateFlags) != 0U) {
@@ -435,6 +481,10 @@ int64_t sys_connect(uint64_t raw_fd, uintptr_t user_addr, uint64_t raw_addrlen) 
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {raw_fd, user_addr, raw_addrlen, 0ULL, 0ULL, 0ULL};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysConnect, args);
+    }
 
     Kernel::Net::UnixSocket* sock = nullptr;
     uint32_t file_flags = 0U;
@@ -465,6 +515,10 @@ int64_t sys_getsockname(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_add
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {raw_fd, user_addr, user_addrlen, 0ULL, 0ULL, 0ULL};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysGetsockname, args);
+    }
 
     Kernel::Net::UnixSocket* sock = nullptr;
     const int64_t s_rc = lookup_socket(*proc, raw_fd, sock);
@@ -480,6 +534,10 @@ int64_t sys_getpeername(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_add
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return ERR_EINVAL;
+    }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {raw_fd, user_addr, user_addrlen, 0ULL, 0ULL, 0ULL};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysGetpeername, args);
     }
 
     Kernel::Net::UnixSocket* sock = nullptr;
@@ -500,6 +558,13 @@ int64_t sys_sendto(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int32_
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return ERR_EINVAL;
+    }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {
+            raw_fd,         user_buf,
+            raw_len,        static_cast<uint64_t>(static_cast<uint32_t>(flags)),
+            user_dest_addr, raw_addrlen};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysSendto, args);
     }
     if (raw_len > Kernel::MM::user_addr_space_limit()) {
         return ERR_EFAULT;
@@ -589,6 +654,13 @@ int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int3
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return ERR_EINVAL;
+    }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {
+            raw_fd,        user_buf,
+            raw_len,       static_cast<uint64_t>(static_cast<uint32_t>(flags)),
+            user_src_addr, user_addrlen};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysRecvfrom, args);
     }
     if (raw_len > Kernel::MM::user_addr_space_limit()) {
         return ERR_EFAULT;
@@ -683,6 +755,15 @@ int64_t sys_setsockopt(uint64_t raw_fd, int32_t level, int32_t optname, uintptr_
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {raw_fd,
+                                  static_cast<uint64_t>(static_cast<uint32_t>(level)),
+                                  static_cast<uint64_t>(static_cast<uint32_t>(optname)),
+                                  user_optval,
+                                  raw_optlen,
+                                  0ULL};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysSetsockopt, args);
+    }
 
     Kernel::Net::UnixSocket* sock = nullptr;
     const int64_t s_rc = lookup_socket(*proc, raw_fd, sock);
@@ -725,6 +806,15 @@ int64_t sys_getsockopt(uint64_t raw_fd, int32_t level, int32_t optname, uintptr_
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return ERR_EINVAL;
+    }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {raw_fd,
+                                  static_cast<uint64_t>(static_cast<uint32_t>(level)),
+                                  static_cast<uint64_t>(static_cast<uint32_t>(optname)),
+                                  user_optval,
+                                  user_optlen,
+                                  0ULL};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysGetsockopt, args);
     }
 
     Kernel::Net::UnixSocket* sock = nullptr;
@@ -779,6 +869,11 @@ int64_t sys_shutdown(uint64_t raw_fd, int32_t how) noexcept {
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return ERR_EINVAL;
+    }
+    if (is_proc_proxy_socket(*proc, raw_fd)) {
+        const uint64_t args[6] = {
+            raw_fd, static_cast<uint64_t>(static_cast<uint32_t>(how)), 0ULL, 0ULL, 0ULL, 0ULL};
+        return SyscallRouter::route_socket_fd_op(*proc, raw_fd, kSysShutdown, args);
     }
 
     Kernel::Net::UnixSocket* sock = nullptr;
@@ -1263,5 +1358,108 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
 
     return static_cast<int64_t>(total_read);
 }
+
+namespace {
+
+[[nodiscard]] bool dispatch_socket_syscall(uint64_t syscall_num, const uint64_t args[6],
+                                           int64_t& out_ret) noexcept {
+    switch (syscall_num) {
+    case kSysSocket:
+        out_ret = sys_socket(static_cast<int32_t>(static_cast<uint32_t>(args[0])),
+                             static_cast<int32_t>(static_cast<uint32_t>(args[1])),
+                             static_cast<int32_t>(static_cast<uint32_t>(args[2])));
+        return true;
+
+    case kSysSocketpair:
+        out_ret = sys_socketpair(static_cast<int32_t>(static_cast<uint32_t>(args[0])),
+                                 static_cast<int32_t>(static_cast<uint32_t>(args[1])),
+                                 static_cast<int32_t>(static_cast<uint32_t>(args[2])),
+                                 static_cast<uintptr_t>(args[3]));
+        return true;
+
+    case kSysBind:
+        out_ret = sys_bind(args[0], static_cast<uintptr_t>(args[1]), args[2]);
+        return true;
+
+    case kSysListen:
+        out_ret = sys_listen(args[0], static_cast<int32_t>(static_cast<uint32_t>(args[1])));
+        return true;
+
+    case kSysAccept:
+        out_ret =
+            sys_accept(args[0], static_cast<uintptr_t>(args[1]), static_cast<uintptr_t>(args[2]));
+        return true;
+
+    case kSysAccept4:
+        out_ret =
+            sys_accept4(args[0], static_cast<uintptr_t>(args[1]), static_cast<uintptr_t>(args[2]),
+                        static_cast<int32_t>(static_cast<uint32_t>(args[3])));
+        return true;
+
+    case kSysConnect:
+        out_ret = sys_connect(args[0], static_cast<uintptr_t>(args[1]), args[2]);
+        return true;
+
+    case kSysGetsockname:
+        out_ret = sys_getsockname(args[0], static_cast<uintptr_t>(args[1]),
+                                  static_cast<uintptr_t>(args[2]));
+        return true;
+
+    case kSysGetpeername:
+        out_ret = sys_getpeername(args[0], static_cast<uintptr_t>(args[1]),
+                                  static_cast<uintptr_t>(args[2]));
+        return true;
+
+    case kSysSendto:
+        out_ret = sys_sendto(args[0], static_cast<uintptr_t>(args[1]), args[2],
+                             static_cast<int32_t>(static_cast<uint32_t>(args[3])),
+                             static_cast<uintptr_t>(args[4]), args[5]);
+        return true;
+
+    case kSysRecvfrom:
+        out_ret = sys_recvfrom(args[0], static_cast<uintptr_t>(args[1]), args[2],
+                               static_cast<int32_t>(static_cast<uint32_t>(args[3])),
+                               static_cast<uintptr_t>(args[4]), static_cast<uintptr_t>(args[5]));
+        return true;
+
+    case kSysSetsockopt:
+        out_ret = sys_setsockopt(args[0], static_cast<int32_t>(static_cast<uint32_t>(args[1])),
+                                 static_cast<int32_t>(static_cast<uint32_t>(args[2])),
+                                 static_cast<uintptr_t>(args[3]), args[4]);
+        return true;
+
+    case kSysGetsockopt:
+        out_ret = sys_getsockopt(args[0], static_cast<int32_t>(static_cast<uint32_t>(args[1])),
+                                 static_cast<int32_t>(static_cast<uint32_t>(args[2])),
+                                 static_cast<uintptr_t>(args[3]), static_cast<uintptr_t>(args[4]));
+        return true;
+
+    case kSysShutdown:
+        out_ret = sys_shutdown(args[0], static_cast<int32_t>(static_cast<uint32_t>(args[1])));
+        return true;
+
+    case kSysSendmsg:
+        out_ret = sys_sendmsg(args[0], static_cast<uintptr_t>(args[1]),
+                              static_cast<int32_t>(static_cast<uint32_t>(args[2])));
+        return true;
+
+    case kSysRecvmsg:
+        out_ret = sys_recvmsg(args[0], static_cast<uintptr_t>(args[1]),
+                              static_cast<int32_t>(static_cast<uint32_t>(args[2])));
+        return true;
+
+    default:
+        return false;
+    }
+}
+
+class SocketSyscallRegistrar final {
+  public:
+    SocketSyscallRegistrar() noexcept { register_socket_syscall_handler(dispatch_socket_syscall); }
+};
+
+const SocketSyscallRegistrar kSocketSyscallRegistrar{};
+
+} // namespace
 
 } // namespace Kernel::Syscalls

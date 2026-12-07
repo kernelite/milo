@@ -56,6 +56,7 @@ size_t g_map_calls_remaining = static_cast<size_t>(-1);
 HostTest::MockStats g_stats{};
 HAL::PlatformInfo g_platform_info{};
 Kernel::Drivers::Video::Framebuffer* g_primary_fb = nullptr;
+HostTest::SwitchCallbackFn g_switch_callback = nullptr;
 
 void init_default_platform_info() noexcept {
     const uintptr_t sim_host_base = reinterpret_cast<uintptr_t>(g_sim_ram);
@@ -116,6 +117,9 @@ class HostCpuControl final : public HAL::CpuControl {
                                const HAL::KernelContext* next) noexcept override {
         (void)prev;
         (void)next;
+        if (g_switch_callback != nullptr) {
+            g_switch_callback();
+        }
     }
 
     void init_user_kstack(HAL::KernelContext& kctx, uintptr_t kstack_top,
@@ -634,6 +638,16 @@ void AddressSpaceBackend::destroy_root(uintptr_t root_paddr) noexcept {
 
 namespace {
 uint64_t g_mock_timer_ticks = 0ULL;
+
+struct MockIrqSlot {
+    bool registered{false};
+    bool enabled{false};
+    Kernel::Drivers::IRQ::IrqHandler handler{nullptr};
+    void* context{nullptr};
+};
+
+bool g_mock_irq_enabled = false;
+MockIrqSlot g_mock_irqs[Kernel::Drivers::IRQ::MAX_IRQ_LINES]{};
 } // namespace
 
 namespace HAL::Platform {
@@ -652,26 +666,72 @@ bool irq_is_initialized() noexcept {
     return true;
 }
 
-bool irq_is_enabled(uint32_t /*irq*/) noexcept {
-    return false;
+void irq_enable(uint32_t irq) noexcept {
+    if (g_mock_irq_enabled && irq < Kernel::Drivers::IRQ::MAX_IRQ_LINES) {
+        g_mock_irqs[irq].enabled = true;
+    }
 }
 
-bool irq_has_handler(uint32_t /*irq*/) noexcept {
-    return false;
+void irq_disable(uint32_t irq) noexcept {
+    if (g_mock_irq_enabled && irq < Kernel::Drivers::IRQ::MAX_IRQ_LINES) {
+        g_mock_irqs[irq].enabled = false;
+    }
 }
 
-bool irq_register_handler(uint32_t /*irq*/, Kernel::Drivers::IRQ::IrqHandler /*handler*/,
-                          void* /*context*/,
+bool irq_is_enabled(uint32_t irq) noexcept {
+    return g_mock_irq_enabled && irq < Kernel::Drivers::IRQ::MAX_IRQ_LINES &&
+           g_mock_irqs[irq].enabled;
+}
+
+bool irq_has_handler(uint32_t irq) noexcept {
+    return g_mock_irq_enabled && irq < Kernel::Drivers::IRQ::MAX_IRQ_LINES &&
+           g_mock_irqs[irq].registered;
+}
+
+bool irq_register_handler(uint32_t irq, Kernel::Drivers::IRQ::IrqHandler handler, void* context,
                           Kernel::Drivers::IRQ::IrqTriggerMode /*mode*/) noexcept {
-    return false;
+    if (!g_mock_irq_enabled || handler == nullptr || irq < Kernel::Drivers::IRQ::MIN_SPI_IRQ ||
+        irq >= Kernel::Drivers::IRQ::MAX_IRQ_LINES || g_mock_irqs[irq].registered) {
+        return false;
+    }
+    g_mock_irqs[irq] = MockIrqSlot{
+        .registered = true,
+        .enabled = true,
+        .handler = handler,
+        .context = context,
+    };
+    return true;
 }
 
-bool irq_unregister_handler(uint32_t /*irq*/) noexcept {
-    return false;
+bool irq_unregister_handler(uint32_t irq) noexcept {
+    if (!g_mock_irq_enabled || irq >= Kernel::Drivers::IRQ::MAX_IRQ_LINES ||
+        !g_mock_irqs[irq].registered) {
+        return false;
+    }
+    g_mock_irqs[irq] = MockIrqSlot{};
+    return true;
 }
 
-bool irq_dispatch(uint32_t /*irq*/) noexcept {
-    return false;
+bool irq_dispatch(uint32_t irq) noexcept {
+    if (!g_mock_irq_enabled || irq >= Kernel::Drivers::IRQ::MAX_IRQ_LINES ||
+        !g_mock_irqs[irq].registered || !g_mock_irqs[irq].enabled ||
+        g_mock_irqs[irq].handler == nullptr) {
+        return false;
+    }
+    g_mock_irqs[irq].handler(irq, g_mock_irqs[irq].context);
+    return true;
+}
+
+bool is_delegatable_mmio_range(uintptr_t paddr, size_t size) noexcept {
+    if (paddr == 0U || size == 0U || size > (UINTPTR_MAX - paddr)) {
+        return false;
+    }
+    const uintptr_t end = paddr + size;
+    constexpr uintptr_t kVirtioBase = 0x0A000000ULL;
+    constexpr uintptr_t kVirtioEnd = 0x0A004000ULL;
+    constexpr uintptr_t kFwCfgBase = 0x09020000ULL;
+    constexpr uintptr_t kFwCfgEnd = 0x09021000ULL;
+    return (paddr >= kVirtioBase && end <= kVirtioEnd) || (paddr >= kFwCfgBase && end <= kFwCfgEnd);
 }
 
 uint32_t timer_irq_id() noexcept {
@@ -722,6 +782,7 @@ namespace HostTest {
 void reset_host_hal() noexcept {
     init_default_platform_info();
     g_primary_fb = nullptr;
+    g_switch_callback = nullptr;
     for (size_t idx = 0U; idx < SIM_RAM_SIZE; ++idx) {
         g_sim_ram[idx] = 0U;
     }
@@ -733,6 +794,10 @@ void reset_host_hal() noexcept {
     }
     g_current_root = 0U;
     g_mock_timer_ticks = 0ULL;
+    g_mock_irq_enabled = false;
+    for (auto& irq_slot : g_mock_irqs) {
+        irq_slot = MockIrqSlot{};
+    }
     g_fail_create_root = false;
     g_map_calls_remaining = static_cast<size_t>(-1);
     g_stats = MockStats{};
@@ -750,6 +815,17 @@ void set_fail_map_after(size_t successful_maps_before_failure) noexcept {
 
 void advance_timer_ticks(uint64_t ticks) noexcept {
     g_mock_timer_ticks += ticks;
+}
+
+void enable_mock_irq_controller(bool enabled) noexcept {
+    g_mock_irq_enabled = enabled;
+    for (auto& irq_slot : g_mock_irqs) {
+        irq_slot = MockIrqSlot{};
+    }
+}
+
+void set_switch_callback(SwitchCallbackFn cb) noexcept {
+    g_switch_callback = cb;
 }
 
 MockStats get_mock_stats() noexcept {

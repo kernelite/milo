@@ -22,6 +22,10 @@ namespace Kernel::Shell::Tests {
 void cmd_test_blk() noexcept {
     Kernel::Log::info(kTestTag, "Running Virtio Block Device & Async IRQ Verification...");
 
+#if !MILO_ENABLE_VIRTIO_BLK
+    Kernel::Log::info(kTestTag,
+                      "VirtIO-Blk disabled in this build (ENABLE_VIRTIO_BLK=0); skipping.");
+#else
     Kernel::Drivers::Block::BlockDevice* const blk = HAL::Platform::primary_block_device();
     assert_test(blk != nullptr, "Primary block device discovered via HAL::Platform");
     if (blk == nullptr) {
@@ -75,6 +79,7 @@ void cmd_test_blk() noexcept {
         Kernel::Log::info(kTestTag, "Async I/O successful. Elapsed scheduler ticks during I/O: {}",
                           elapsed_ticks);
     }
+#endif
 }
 
 } // namespace Kernel::Shell::Tests

@@ -3,7 +3,6 @@
 
 #include "mm/AddressSpace.hpp"
 
-#include "fs/PageCache.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "mm/pfa.hpp"
@@ -15,6 +14,7 @@ extern "C" void* memcpy(void* dest, const void* src, size_t count) noexcept;
 namespace {
 
 constexpr int64_t ERR_EFAULT = -14;
+Kernel::MM::AddressSpace::FilePageResolverFn g_default_file_page_resolver = nullptr;
 
 [[nodiscard]] const Kernel::MM::Vma* find_vma_for_root(uintptr_t root_paddr,
                                                        uintptr_t vaddr) noexcept {
@@ -429,6 +429,14 @@ bool AddressSpace::protect_user_page(uintptr_t vaddr, HAL::PageFlags flags) cons
     return HAL::AddressSpaceBackend::protect_user_page(m_root_paddr, vaddr, flags);
 }
 
+void AddressSpace::set_default_file_page_resolver(FilePageResolverFn resolver) noexcept {
+    g_default_file_page_resolver = resolver;
+}
+
+AddressSpace::FilePageResolverFn AddressSpace::default_file_page_resolver() noexcept {
+    return g_default_file_page_resolver;
+}
+
 bool AddressSpace::resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vaddr,
                                             bool require_write, bool require_exec,
                                             uintptr_t& out_paddr) noexcept {
@@ -465,9 +473,8 @@ bool AddressSpace::resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vadd
     int32_t pc_rc = Kernel::FS::kEinval;
     if (vma->inode->get_i_ops() != nullptr && vma->inode->get_i_ops()->get_page != nullptr) {
         pc_rc = vma->inode->get_i_ops()->get_page(vma->inode, page_offset, page_size, cached_paddr);
-    } else {
-        pc_rc = Kernel::FS::PageCache::instance().get_or_load_page(vma->inode, page_offset,
-                                                                   page_size, cached_paddr);
+    } else if (g_default_file_page_resolver != nullptr) {
+        pc_rc = g_default_file_page_resolver(vma->inode, page_offset, page_size, cached_paddr);
     }
     if (pc_rc != Kernel::FS::kOk || cached_paddr == 0U) {
         return false;

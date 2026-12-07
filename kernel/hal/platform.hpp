@@ -2,14 +2,23 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #pragma once
-#include "drivers/block/block_device.hpp"
 #include "drivers/irq/gicv2.hpp"
 #include "drivers/uart/pl011.hpp"
-#include "drivers/video/framebuffer.hpp"
-#include "net/NetworkDevice.hpp"
 
 #include <cstddef>
 #include <cstdint>
+
+namespace Kernel::Drivers::Block {
+class BlockDevice;
+} // namespace Kernel::Drivers::Block
+
+namespace Kernel::Drivers::Video {
+class Framebuffer;
+} // namespace Kernel::Drivers::Video
+
+namespace Kernel::Net {
+class NetworkDevice;
+} // namespace Kernel::Net
 
 namespace Kernel::Drivers::Virtio {
 class VirtioGpuDevice;
@@ -75,6 +84,8 @@ void set_primary_framebuffer(Kernel::Drivers::Video::Framebuffer* fb) noexcept;
 // IRQ controller & periodic timer lifecycle
 void init_irq_controller() noexcept;
 [[nodiscard]] bool irq_is_initialized() noexcept;
+void irq_enable(uint32_t irq) noexcept;
+void irq_disable(uint32_t irq) noexcept;
 [[nodiscard]] bool irq_is_enabled(uint32_t irq) noexcept;
 [[nodiscard]] bool irq_has_handler(uint32_t irq) noexcept;
 [[nodiscard]] bool irq_register_handler(uint32_t irq, Kernel::Drivers::IRQ::IrqHandler handler,
@@ -82,6 +93,7 @@ void init_irq_controller() noexcept;
                                         Kernel::Drivers::IRQ::IrqTriggerMode mode) noexcept;
 [[nodiscard]] bool irq_unregister_handler(uint32_t irq) noexcept;
 [[nodiscard]] bool irq_dispatch(uint32_t irq) noexcept;
+[[nodiscard]] bool is_delegatable_mmio_range(uintptr_t paddr, size_t size) noexcept;
 [[nodiscard]] uint32_t timer_irq_id() noexcept;
 [[nodiscard]] uint32_t probe_spi_irq_id() noexcept;
 void enable_timer_irq() noexcept;

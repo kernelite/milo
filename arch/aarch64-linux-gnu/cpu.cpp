@@ -5,6 +5,7 @@
 
 #include "cpu_context.hpp"
 #include "memory_config.hpp"
+#include "process/Process.hpp"
 
 extern "C" {
 void cpu_switch_context(HAL::KernelContext* prev, const HAL::KernelContext* next) noexcept;
@@ -13,6 +14,10 @@ int64_t enter_user_mode(uintptr_t entry_point, uintptr_t user_sp);
 int64_t enter_user_context(const HAL::CpuContext* ctx);
 [[noreturn]] void return_to_kernel(int64_t exit_code);
 void* memcpy(void* dest, const void* src, size_t count) noexcept;
+
+[[noreturn]] void kthread_exit_trampoline() noexcept {
+    Kernel::Process::exit_current_process(0);
+}
 }
 
 namespace {

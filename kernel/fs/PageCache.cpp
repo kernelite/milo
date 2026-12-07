@@ -16,6 +16,19 @@ namespace {
 
 PageCache g_page_cache{};
 
+int32_t page_cache_resolve_file_page(Inode* inode, uint64_t page_offset, size_t page_size,
+                                     uintptr_t& out_paddr) noexcept {
+    return g_page_cache.get_or_load_page(inode, page_offset, page_size, out_paddr);
+}
+
+struct PageCacheResolverRegistrar final {
+    PageCacheResolverRegistrar() noexcept {
+        Kernel::MM::AddressSpace::set_default_file_page_resolver(page_cache_resolve_file_page);
+    }
+};
+
+const PageCacheResolverRegistrar g_page_cache_resolver_registrar{};
+
 constexpr uint64_t align_down_u64(uint64_t val, uint64_t align) noexcept {
     return (align == 0ULL) ? val : ((val / align) * align);
 }
@@ -27,6 +40,7 @@ PageCache& PageCache::instance() noexcept {
 }
 
 void PageCache::reset() noexcept {
+    Kernel::MM::AddressSpace::set_default_file_page_resolver(page_cache_resolve_file_page);
     for (size_t idx = 0U; idx < kMaxPageCacheEntries; ++idx) {
         release_slot(idx);
     }

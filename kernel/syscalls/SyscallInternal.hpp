@@ -7,6 +7,7 @@
 #include "hal/mmu.hpp"
 #include "mm/AddressSpace.hpp"
 #include "process/Process.hpp"
+#include "syscalls/SyscallRouter.hpp"
 #include "time/Duration.hpp"
 #include "uapi/errno.hpp"
 #include "uapi/fs.hpp"
@@ -71,6 +72,10 @@ void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr
 [[nodiscard]] int64_t resolve_dirfd_dentry(Kernel::Process::Process& proc, int32_t dirfd,
                                            Kernel::FS::Dentry*& out_base) noexcept;
 void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) noexcept;
+
+// Pluggable socket syscall domain registration (delegates to SyscallRouter)
+void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept;
+[[nodiscard]] SyscallDomainHandler socket_syscall_handler() noexcept;
 
 // Socket syscalls (SocketSyscalls.cpp)
 [[nodiscard]] int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept;
@@ -214,5 +219,44 @@ void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) 
 [[nodiscard]] int64_t sys_timerfd_gettime(int32_t fd, uintptr_t user_curr_value) noexcept;
 [[nodiscard]] int64_t sys_futex(uintptr_t uaddr, uint32_t op, uint32_t val, uintptr_t user_timeout,
                                 uintptr_t uaddr2, uint32_t val3) noexcept;
+
+// Core microkernel IPC endpoint syscalls (IpcSyscalls.cpp)
+[[nodiscard]] int64_t sys_milo_ipc_create(uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_ipc_send(int32_t fd, uintptr_t user_msg,
+                                        uint64_t timeout_ns) noexcept;
+[[nodiscard]] int64_t sys_milo_ipc_recv(int32_t fd, uintptr_t user_msg_out,
+                                        uint64_t timeout_ns) noexcept;
+[[nodiscard]] int64_t sys_milo_ipc_call(int32_t fd, uintptr_t user_req, uintptr_t user_resp_out,
+                                        uint64_t timeout_ns) noexcept;
+[[nodiscard]] int64_t sys_milo_ipc_reply(int32_t fd, uintptr_t user_reply) noexcept;
+[[nodiscard]] int64_t sys_milo_ipc_close(int32_t fd) noexcept;
+
+// Core microkernel shared-memory syscalls (ShmSyscalls.cpp)
+[[nodiscard]] int64_t sys_milo_shm_create(uint64_t size_bytes, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_shm_map(int32_t fd, uintptr_t hint_vaddr, uint64_t prot,
+                                       uint64_t offset, uint64_t length) noexcept;
+[[nodiscard]] int64_t sys_milo_shm_unmap(uintptr_t vaddr, uint64_t length) noexcept;
+[[nodiscard]] int64_t sys_milo_shm_grant(int32_t fd, uint32_t target_pid, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_shm_attach(uint64_t shm_id, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_shm_stat(int32_t fd, uintptr_t user_info) noexcept;
+
+// Core microkernel device/IRQ/MMIO delegation syscalls (DeviceSyscalls.cpp)
+[[nodiscard]] int64_t sys_milo_dev_grant(uint32_t target_pid, uintptr_t user_desc) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_claim(uint64_t grant_id, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_map_mmio(int32_t fd, uintptr_t hint_vaddr, uint64_t prot,
+                                            uint64_t offset, uint64_t length) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_irq_wait(int32_t fd, uint64_t timeout_ns) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_irq_ack(int32_t fd) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_stat(int32_t fd, uintptr_t user_info) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_revoke(uint64_t grant_id) noexcept;
+
+// Core microkernel userspace server lifecycle syscalls (ServiceSyscalls.cpp)
+[[nodiscard]] int64_t sys_milo_svc_register(uintptr_t user_desc) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_unregister(uintptr_t user_name) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_lookup(uintptr_t user_name, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_stat(uintptr_t user_name, uintptr_t user_info) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_spawn(uintptr_t user_path, uintptr_t user_name, uint32_t kind,
+                                         uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_route(uintptr_t user_route_desc) noexcept;
 
 } // namespace Kernel::Syscalls

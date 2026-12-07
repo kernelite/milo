@@ -9,6 +9,25 @@
 
 namespace Kernel::Syscalls {
 
+namespace {
+
+SyscallDomainHandler g_socket_syscall_handler = nullptr;
+
+} // namespace
+
+void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept {
+    g_socket_syscall_handler = handler;
+    if (handler != nullptr) {
+        (void)SyscallRouter::register_domain_handler("socket", handler);
+    } else {
+        SyscallRouter::unregister_domain_handler("socket");
+    }
+}
+
+SyscallDomainHandler socket_syscall_handler() noexcept {
+    return g_socket_syscall_handler;
+}
+
 void wait_for_event_or_tick() noexcept {
     auto& cpu = HAL::get_cpu();
     Kernel::Scheduler::yield();
@@ -188,7 +207,9 @@ void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr
         HAL::PageFlags out_flags = HAL::PageFlags::None;
         if (adrsp.query_user_page(page_vaddr, out_paddr, out_flags)) {
             adrsp.unmap_user_page(page_vaddr);
-            Kernel::MM::free_frame(out_paddr & ~page_mask);
+            if (!HAL::has_flag(out_flags, HAL::PageFlags::Device)) {
+                Kernel::MM::free_frame(out_paddr & ~page_mask);
+            }
         } else {
             HAL::PageFlags dz_flags = HAL::PageFlags::None;
             if (adrsp.query_demand_zero_page(page_vaddr, dz_flags)) {
