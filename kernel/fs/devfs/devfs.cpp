@@ -1,17 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#ifndef MILO_ENABLE_VIRTIO_GPU
+#define MILO_ENABLE_VIRTIO_GPU 1
+#endif
+#ifndef MILO_ENABLE_VIRTIO_INPUT
+#define MILO_ENABLE_VIRTIO_INPUT 1
+#endif
+
 #include "fs/devfs/devfs.hpp"
 
 #include "core/log.hpp"
+#if MILO_ENABLE_VIRTIO_GPU
 #include "drivers/video/framebuffer.hpp"
+#endif
+#if MILO_ENABLE_VIRTIO_INPUT
 #include "drivers/virtio/virtio_input.hpp"
+#endif
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "hal/platform.hpp"
+#if MILO_ENABLE_VIRTIO_INPUT
 #include "input/InputEvent.hpp"
 #include "input/InputQueue.hpp"
+#endif
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
@@ -412,6 +425,7 @@ uint64_t g_next_devfs_ino = 10ULL;
 bool g_fb0_registered = false;
 ConsoleTty g_console_tty{};
 
+#if MILO_ENABLE_VIRTIO_GPU
 [[nodiscard]] Kernel::Drivers::Video::Framebuffer* active_fb0() noexcept {
     auto* const fb = HAL::Platform::primary_framebuffer();
     if (fb == nullptr || !fb->is_initialized() || fb->virt_base() == 0U || fb->phys_base() == 0U ||
@@ -664,7 +678,9 @@ int32_t fb0_mmap(File* /*file*/, Kernel::MM::AddressSpace& as, uintptr_t vaddr, 
 
     return kOk;
 }
+#endif
 
+#if MILO_ENABLE_VIRTIO_INPUT
 [[nodiscard]] Kernel::Drivers::Virtio::VirtioInputDevice*
 evdev_device_from_file(const File* file) noexcept {
     if (file == nullptr) {
@@ -856,6 +872,7 @@ int32_t evdev_ioctl(File* file, uint64_t request, uint64_t arg) noexcept {
 
     return kEinval;
 }
+#endif
 
 int64_t console_read(File* file, void* buf, size_t count, uint64_t* /*offset*/) noexcept {
     return g_console_tty.read(file, buf, count);
@@ -1102,6 +1119,7 @@ const FileOperations kDevRandomFileOps{
     .mmap = nullptr,
 };
 
+#if MILO_ENABLE_VIRTIO_GPU
 const FileOperations kFb0FileOps{
     .read = fb0_read,
     .write = fb0_write,
@@ -1114,7 +1132,9 @@ const FileOperations kFb0FileOps{
     .poll = nullptr,
     .mmap = fb0_mmap,
 };
+#endif
 
+#if MILO_ENABLE_VIRTIO_INPUT
 const FileOperations kEvdevFileOps{
     .read = evdev_read,
     .write = nullptr,
@@ -1127,6 +1147,7 @@ const FileOperations kEvdevFileOps{
     .poll = evdev_poll,
     .mmap = nullptr,
 };
+#endif
 
 } // namespace
 
@@ -1226,6 +1247,7 @@ int32_t devfs_register_chrdev(StringView name, uint32_t mode, uint64_t rdev,
 
 int32_t devfs_register_input_event(uint32_t event_idx,
                                    Kernel::Drivers::Virtio::VirtioInputDevice* dev) noexcept {
+#if MILO_ENABLE_VIRTIO_INPUT
     if (dev == nullptr || event_idx >= 64U) {
         return kEinval;
     }
@@ -1257,15 +1279,22 @@ int32_t devfs_register_input_event(uint32_t event_idx,
         (kEvdevMajor << 8U) | (kEvdevMinorBase + static_cast<uint64_t>(event_idx));
     return devfs_register_chrdev_at(input_dir, StringView(node_name, pos), 0660U, rdev,
                                     &kEvdevFileOps, dev);
+#else
+    (void)event_idx;
+    (void)dev;
+    return kEnodev;
+#endif
 }
 
 void devfs_register_fb0() noexcept {
+#if MILO_ENABLE_VIRTIO_GPU
     if (g_fb0_registered || active_fb0() == nullptr) {
         return;
     }
     if (devfs_register_chrdev("fb0", 0660U, Kernel::UAPI::FB0_RDEV, &kFb0FileOps) == kOk) {
         g_fb0_registered = true;
     }
+#endif
 }
 
 const FileOperations kDevKmsgFileOps{
