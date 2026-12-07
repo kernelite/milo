@@ -56,6 +56,7 @@ void cmd_test_virtio() noexcept {
     assert_test(all_slots_valid,
                 "Every enumerated VirtIO-MMIO slot advertises VIRTIO_F_VERSION_1 and valid ID");
 
+#if MILO_ENABLE_VIRTIO_BLK
     const auto* const blk = HAL::Platform::primary_block_device();
     assert_test(blk != nullptr, "Primary block device bound via VirtioMmioBus");
     const size_t blk_count = bus.count_devices(Kernel::Drivers::Virtio::VIRTIO_DEV_ID_BLK);
@@ -85,6 +86,10 @@ void cmd_test_virtio() noexcept {
             break;
         }
     }
+#else
+    (void)bound_blk_slots;
+    (void)&reject_probe_bind_fn;
+#endif
 }
 
 } // namespace Kernel::Shell::Tests
