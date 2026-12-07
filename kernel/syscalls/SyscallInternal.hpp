@@ -243,4 +243,14 @@ void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept;
 [[nodiscard]] int64_t sys_milo_shm_attach(uint64_t shm_id, uint32_t flags) noexcept;
 [[nodiscard]] int64_t sys_milo_shm_stat(int32_t fd, uintptr_t user_info) noexcept;
 
+// Core microkernel device/IRQ/MMIO delegation syscalls (DeviceSyscalls.cpp)
+[[nodiscard]] int64_t sys_milo_dev_grant(uint32_t target_pid, uintptr_t user_desc) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_claim(uint64_t grant_id, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_map_mmio(int32_t fd, uintptr_t hint_vaddr, uint64_t prot,
+                                            uint64_t offset, uint64_t length) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_irq_wait(int32_t fd, uint64_t timeout_ns) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_irq_ack(int32_t fd) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_stat(int32_t fd, uintptr_t user_info) noexcept;
+[[nodiscard]] int64_t sys_milo_dev_revoke(uint64_t grant_id) noexcept;
+
 } // namespace Kernel::Syscalls

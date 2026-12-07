@@ -202,7 +202,9 @@ void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr
         HAL::PageFlags out_flags = HAL::PageFlags::None;
         if (adrsp.query_user_page(page_vaddr, out_paddr, out_flags)) {
             adrsp.unmap_user_page(page_vaddr);
-            Kernel::MM::free_frame(out_paddr & ~page_mask);
+            if (!HAL::has_flag(out_flags, HAL::PageFlags::Device)) {
+                Kernel::MM::free_frame(out_paddr & ~page_mask);
+            }
         } else {
             HAL::PageFlags dz_flags = HAL::PageFlags::None;
             if (adrsp.query_demand_zero_page(page_vaddr, dz_flags)) {

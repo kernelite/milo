@@ -29,6 +29,7 @@ void reset_host_hal() noexcept;
 void set_fail_create_root(bool should_fail) noexcept;
 void set_fail_map_after(size_t successful_maps_before_failure) noexcept;
 void advance_timer_ticks(uint64_t ticks) noexcept;
+void enable_mock_irq_controller(bool enabled) noexcept;
 
 // Queries mock telemetry and simulated physical memory.
 MockStats get_mock_stats() noexcept;
