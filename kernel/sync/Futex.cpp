@@ -11,6 +11,7 @@
 #include "process/wait_queue.hpp"
 #include "sync/IrqGuard.hpp"
 #include "uapi/errno.hpp"
+#include "uapi/sys.hpp"
 
 namespace Kernel::Sync {
 
@@ -23,6 +24,7 @@ constexpr uint64_t kNsPerSec = 1000000000ULL;
 struct FutexWaiter {
     bool active{false};
     bool woken{false};
+    uint32_t bitset{Kernel::UAPI::FUTEX_BITSET_MATCH_ANY};
     uintptr_t key_paddr{0U};
     Kernel::Process::Process* proc{nullptr};
 };
@@ -77,9 +79,9 @@ void futex_reset() noexcept {
     }
 }
 
-int64_t futex_wake_in_as(Kernel::MM::AddressSpace& as, uintptr_t uaddr,
-                         uint32_t max_wake) noexcept {
-    if ((uaddr & 3U) != 0U) {
+int64_t futex_wake_bitset_in_as(Kernel::MM::AddressSpace& as, uintptr_t uaddr, uint32_t max_wake,
+                                uint32_t bitset) noexcept {
+    if ((uaddr & 3U) != 0U || bitset == 0U) {
         return Kernel::UAPI::ERR_EINVAL;
     }
     if (uaddr >= Kernel::MM::user_addr_space_limit()) {
@@ -101,7 +103,8 @@ int64_t futex_wake_in_as(Kernel::MM::AddressSpace& as, uintptr_t uaddr,
             if (woken_count >= max_wake) {
                 break;
             }
-            if (waiter.active && !waiter.woken && waiter.key_paddr == key_paddr) {
+            if (waiter.active && !waiter.woken && waiter.key_paddr == key_paddr &&
+                (waiter.bitset & bitset) != 0U) {
                 waiter.woken = true;
                 ++woken_count;
             }
@@ -114,21 +117,31 @@ int64_t futex_wake_in_as(Kernel::MM::AddressSpace& as, uintptr_t uaddr,
     return static_cast<int64_t>(woken_count);
 }
 
-int64_t futex_wake(uintptr_t uaddr, uint32_t max_wake) noexcept {
-    auto* const proc = Kernel::Process::Process::current();
-    if (proc == nullptr) {
-        return Kernel::UAPI::ERR_EINVAL;
-    }
-    return futex_wake_in_as(proc->address_space(), uaddr, max_wake);
+int64_t futex_wake_in_as(Kernel::MM::AddressSpace& as, uintptr_t uaddr,
+                         uint32_t max_wake) noexcept {
+    return futex_wake_bitset_in_as(as, uaddr, max_wake, Kernel::UAPI::FUTEX_BITSET_MATCH_ANY);
 }
 
-int64_t futex_wait(uintptr_t uaddr, uint32_t expected_val, bool has_timeout, uint64_t timeout_ns,
-                   bool abs_timeout) noexcept {
+int64_t futex_wake_bitset(uintptr_t uaddr, uint32_t max_wake, uint32_t bitset) noexcept {
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return Kernel::UAPI::ERR_EINVAL;
     }
-    if ((uaddr & 3U) != 0U) {
+    return futex_wake_bitset_in_as(proc->address_space(), uaddr, max_wake, bitset);
+}
+
+int64_t futex_wake(uintptr_t uaddr, uint32_t max_wake) noexcept {
+    return futex_wake_bitset(uaddr, max_wake, Kernel::UAPI::FUTEX_BITSET_MATCH_ANY);
+}
+
+int64_t futex_wait_bitset(uintptr_t uaddr, uint32_t expected_val, uint32_t bitset, bool has_timeout,
+                          uint64_t timeout_ns, bool abs_timeout, bool clock_realtime) noexcept {
+    (void)clock_realtime;
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return Kernel::UAPI::ERR_EINVAL;
+    }
+    if ((uaddr & 3U) != 0U || bitset == 0U) {
         return Kernel::UAPI::ERR_EINVAL;
     }
 
@@ -164,6 +177,7 @@ int64_t futex_wait(uintptr_t uaddr, uint32_t expected_val, bool has_timeout, uin
                 g_futex_waiters[idx] = FutexWaiter{
                     .active = true,
                     .woken = false,
+                    .bitset = bitset,
                     .key_paddr = key_paddr,
                     .proc = proc,
                 };
@@ -177,10 +191,10 @@ int64_t futex_wait(uintptr_t uaddr, uint32_t expected_val, bool has_timeout, uin
         return Kernel::UAPI::ERR_ENOMEM;
     }
 
-    auto& bucket = g_futex_buckets[futex_bucket_index(key_paddr)];
     int64_t result = 0;
 
     while (true) {
+        uintptr_t current_key_paddr = 0U;
         {
             const IrqGuard irq_guard;
             if (g_futex_waiters[waiter_idx].woken) {
@@ -198,6 +212,7 @@ int64_t futex_wait(uintptr_t uaddr, uint32_t expected_val, bool has_timeout, uin
                 result = Kernel::UAPI::ERR_EINTR;
                 break;
             }
+            current_key_paddr = g_futex_waiters[waiter_idx].key_paddr;
         }
 
         if (has_timeout) {
@@ -207,11 +222,73 @@ int64_t futex_wait(uintptr_t uaddr, uint32_t expected_val, bool has_timeout, uin
                 HAL::get_cpu().poll_interrupts_once();
             }
         } else {
-            bucket.sleep();
+            g_futex_buckets[futex_bucket_index(current_key_paddr)].sleep();
         }
     }
 
     return result;
+}
+
+int64_t futex_wait(uintptr_t uaddr, uint32_t expected_val, bool has_timeout, uint64_t timeout_ns,
+                   bool abs_timeout) noexcept {
+    return futex_wait_bitset(uaddr, expected_val, Kernel::UAPI::FUTEX_BITSET_MATCH_ANY, has_timeout,
+                             timeout_ns, abs_timeout, false);
+}
+
+int64_t futex_requeue(uintptr_t uaddr1, uintptr_t uaddr2, uint32_t max_wake, uint32_t max_requeue,
+                      bool has_cmp_val, uint32_t cmp_val) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return Kernel::UAPI::ERR_EINVAL;
+    }
+    if ((uaddr1 & 3U) != 0U || (uaddr2 & 3U) != 0U) {
+        return Kernel::UAPI::ERR_EINVAL;
+    }
+    if (uaddr1 >= Kernel::MM::user_addr_space_limit() ||
+        uaddr2 >= Kernel::MM::user_addr_space_limit()) {
+        return Kernel::UAPI::ERR_EFAULT;
+    }
+
+    uintptr_t key1_paddr = 0U;
+    uintptr_t key2_paddr = 0U;
+    if (!resolve_futex_key(proc->address_space(), uaddr1, key1_paddr) ||
+        !resolve_futex_key(proc->address_space(), uaddr2, key2_paddr)) {
+        return Kernel::UAPI::ERR_EFAULT;
+    }
+
+    uint32_t woken_count = 0U;
+    uint32_t requeued_count = 0U;
+    {
+        const IrqGuard irq_guard;
+        if (has_cmp_val) {
+            const auto* const word_kva =
+                reinterpret_cast<const volatile uint32_t*>(Kernel::MM::phys_to_virt(key1_paddr));
+            if (*word_kva != cmp_val) {
+                return Kernel::UAPI::ERR_EAGAIN;
+            }
+        }
+
+        for (auto& waiter : g_futex_waiters) {
+            if (!waiter.active || waiter.woken || waiter.key_paddr != key1_paddr) {
+                continue;
+            }
+            if (woken_count < max_wake) {
+                waiter.woken = true;
+                ++woken_count;
+            } else if (requeued_count < max_requeue) {
+                waiter.key_paddr = key2_paddr;
+                ++requeued_count;
+            } else {
+                break;
+            }
+        }
+
+        if (woken_count > 0U || requeued_count > 0U) {
+            g_futex_buckets[futex_bucket_index(key1_paddr)].wake_all();
+        }
+    }
+
+    return static_cast<int64_t>(woken_count) + static_cast<int64_t>(requeued_count);
 }
 
 } // namespace Kernel::Sync

@@ -499,6 +499,71 @@ void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_
     HAL::get_cpu().init_user_context(ctx, entry_point, sp_el0, argc, argv_vaddr);
 }
 
+void handle_robust_futex_death(Process& proc, uint64_t entry_addr, int64_t futex_offset) noexcept {
+    const uint64_t clean_entry = entry_addr & ~1ULL;
+    if (clean_entry == 0ULL) {
+        return;
+    }
+    const int64_t signed_uaddr = static_cast<int64_t>(clean_entry) + futex_offset;
+    if (signed_uaddr < 0) {
+        return;
+    }
+    const auto uaddr = static_cast<uintptr_t>(signed_uaddr);
+    if ((uaddr & 3U) != 0U || uaddr >= MM::user_addr_space_limit()) {
+        return;
+    }
+
+    uint32_t uval = 0U;
+    if (MM::copy_from_user(proc.address_space(), &uval, uaddr, sizeof(uval)) < 0) {
+        return;
+    }
+    if ((uval & UAPI::FUTEX_TID_MASK) == proc.pid()) {
+        const uint32_t new_val = (uval & UAPI::FUTEX_WAITERS) | UAPI::FUTEX_OWNER_DIED;
+        (void)MM::copy_to_user(proc.address_space(), uaddr, &new_val, sizeof(new_val));
+        if ((uval & UAPI::FUTEX_WAITERS) != 0U) {
+            (void)Sync::futex_wake_in_as(proc.address_space(), uaddr, 1U);
+        }
+    }
+}
+
+void cleanup_robust_list(Process& proc) noexcept {
+    const uintptr_t head_uaddr = proc.robust_list_head();
+    const size_t head_len = proc.robust_list_len();
+    proc.set_robust_list(0U, 0U);
+    if (head_uaddr == 0U || head_len != sizeof(linux_robust_list_head)) {
+        return;
+    }
+
+    linux_robust_list_head head{};
+    if (MM::copy_from_user(proc.address_space(), &head, head_uaddr, sizeof(head)) < 0) {
+        return;
+    }
+
+    constexpr size_t kRobustListLimit = 2048U;
+    uint64_t entry = head.list.next;
+    const uint64_t pending_clean = head.list_op_pending & ~1ULL;
+    for (size_t count = 0U; count < kRobustListLimit; ++count) {
+        const uint64_t clean_entry = entry & ~1ULL;
+        if (clean_entry == 0ULL || clean_entry == head_uaddr ||
+            clean_entry >= MM::user_addr_space_limit()) {
+            break;
+        }
+        linux_robust_list node{};
+        if (MM::copy_from_user(proc.address_space(), &node, static_cast<uintptr_t>(clean_entry),
+                               sizeof(node)) < 0) {
+            break;
+        }
+        if (clean_entry != pending_clean) {
+            handle_robust_futex_death(proc, entry, head.futex_offset);
+        }
+        entry = node.next;
+    }
+
+    if (pending_clean != 0ULL) {
+        handle_robust_futex_death(proc, head.list_op_pending, head.futex_offset);
+    }
+}
+
 [[noreturn]] void exit_current_thread(int64_t exit_code) noexcept {
     auto& cpu = HAL::get_cpu();
     cpu.disable_interrupts();
@@ -509,6 +574,8 @@ void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_
             cpu.halt();
         }
     }
+
+    cleanup_robust_list(*proc);
 
     if (proc->clear_child_tid() != 0U) {
         const uintptr_t tid_ptr = proc->clear_child_tid();
@@ -584,6 +651,8 @@ void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_
     proc->set_exit_status(exit_code);
     proc->set_state(ProcessState::Zombie);
     record_reaped_ticks(proc->pid(), proc->utime() + proc->stime());
+
+    cleanup_robust_list(*proc);
 
     if (proc->clear_child_tid() != 0U) {
         const uintptr_t tid_ptr = proc->clear_child_tid();

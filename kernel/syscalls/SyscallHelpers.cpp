@@ -407,4 +407,98 @@ void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) 
 }
 #endif // MILO_ENABLE_VFS
 
+int64_t validate_and_decode_clone3_args(Kernel::MM::AddressSpace& as, uintptr_t user_args,
+                                        size_t size, uint64_t& out_legacy_flags,
+                                        uintptr_t& out_child_stack, uintptr_t& out_parent_tid,
+                                        uint64_t& out_tls, uintptr_t& out_child_tid) noexcept {
+    out_legacy_flags = 0ULL;
+    out_child_stack = 0U;
+    out_parent_tid = 0U;
+    out_tls = 0ULL;
+    out_child_tid = 0U;
+
+    if (size < 64U || size > HAL::get_platform_info().page_size) {
+        return ERR_EINVAL;
+    }
+    if (user_args == 0U || user_args >= Kernel::MM::user_addr_space_limit()) {
+        return ERR_EFAULT;
+    }
+
+    linux_clone_args args{};
+    const size_t copy_len = (size < sizeof(args)) ? size : sizeof(args);
+    if (Kernel::MM::copy_from_user(as, &args, user_args, copy_len) < 0) {
+        return ERR_EFAULT;
+    }
+
+    if (size > sizeof(args)) {
+        size_t remaining = size - sizeof(args);
+        uintptr_t tail_ptr = user_args + sizeof(args);
+        uint8_t tail_buf[64]{};
+        while (remaining > 0U) {
+            const size_t chunk = (remaining < sizeof(tail_buf)) ? remaining : sizeof(tail_buf);
+            if (Kernel::MM::copy_from_user(as, tail_buf, tail_ptr, chunk) < 0) {
+                return ERR_EFAULT;
+            }
+            for (size_t idx = 0U; idx < chunk; ++idx) {
+                if (tail_buf[idx] != 0U) {
+                    return ERR_E2BIG;
+                }
+            }
+            tail_ptr += chunk;
+            remaining -= chunk;
+        }
+    }
+
+    if ((args.flags & CSIGNAL_MASK) != 0ULL || args.exit_signal > 64ULL) {
+        return ERR_EINVAL;
+    }
+    if (args.set_tid != 0ULL || args.set_tid_size != 0ULL || args.pidfd != 0ULL ||
+        args.cgroup != 0ULL) {
+        return ERR_EINVAL;
+    }
+    if ((args.stack != 0ULL) != (args.stack_size != 0ULL)) {
+        return ERR_EINVAL;
+    }
+    if (args.stack > Kernel::MM::user_addr_space_limit() ||
+        args.stack_size > Kernel::MM::user_addr_space_limit() - args.stack) {
+        return ERR_EINVAL;
+    }
+
+    const uint64_t legacy_flags = args.flags | (args.exit_signal & CSIGNAL_MASK);
+    const uintptr_t child_stack = static_cast<uintptr_t>(args.stack + args.stack_size);
+
+    if ((legacy_flags & CLONE_THREAD) != 0ULL) {
+        constexpr uint64_t REQUIRED_THREAD_FLAGS =
+            CLONE_VM | CLONE_THREAD | CLONE_FILES | CLONE_SIGHAND;
+        constexpr uint64_t ALLOWED_THREAD_FLAGS =
+            REQUIRED_THREAD_FLAGS | CLONE_FS | CLONE_SETTLS | CLONE_SYSVSEM | CLONE_PARENT_SETTID |
+            CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID | CLONE_DETACHED | CSIGNAL_MASK;
+        if ((legacy_flags & REQUIRED_THREAD_FLAGS) != REQUIRED_THREAD_FLAGS ||
+            (legacy_flags & ~ALLOWED_THREAD_FLAGS) != 0ULL || child_stack == 0U) {
+            return ERR_EINVAL;
+        }
+    } else {
+        constexpr uint64_t UNSUPPORTED_CLONE_FLAGS =
+            CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_VFORK | CLONE_THREAD;
+        constexpr uint64_t ALLOWED_CLONE_FLAGS = CSIGNAL_MASK | CLONE_PARENT_SETTID |
+                                                 CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID |
+                                                 CLONE_SETTLS;
+        if ((legacy_flags & UNSUPPORTED_CLONE_FLAGS) != 0ULL ||
+            (legacy_flags & ~ALLOWED_CLONE_FLAGS) != 0ULL) {
+            return ERR_EINVAL;
+        }
+        const uint64_t exit_sig = legacy_flags & CSIGNAL_MASK;
+        if (exit_sig != 0ULL && exit_sig != SIGCHLD_NUM) {
+            return ERR_EINVAL;
+        }
+    }
+
+    out_legacy_flags = legacy_flags;
+    out_child_stack = child_stack;
+    out_parent_tid = static_cast<uintptr_t>(args.parent_tid);
+    out_tls = args.tls;
+    out_child_tid = static_cast<uintptr_t>(args.child_tid);
+    return 0;
+}
+
 } // namespace Kernel::Syscalls
