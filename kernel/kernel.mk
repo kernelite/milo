@@ -35,6 +35,7 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/ddk/KernelPlatformServices.cpp \
     kernel/drivers/irq/gicv2.cpp \
     kernel/drivers/uart/pl011.cpp \
+    kernel/ipc/Endpoint.cpp \
     kernel/ipc/EventLoop.cpp \
     kernel/ipc/Pipe.cpp \
     kernel/loader/elf64.cpp \
@@ -51,6 +52,7 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/process/wait_queue.cpp \
     kernel/sync/Futex.cpp \
     kernel/syscalls/EventSyscalls.cpp \
+    kernel/syscalls/IpcSyscalls.cpp \
     kernel/syscalls/MemorySyscalls.cpp \
     kernel/syscalls/SyscallHelpers.cpp
 

@@ -6,6 +6,7 @@
 #include "hal/trap.hpp"
 #include "process/scheduler.hpp"
 #include "syscalls/SyscallInternal.hpp"
+#include "uapi/ipc.hpp"
 
 #include <cstdint>
 
@@ -584,6 +585,40 @@ class SyscallDispatcher : public HAL::TrapHandler {
         case SYS_MEMFD_CREATE:
             ret_val = sys_memfd_create(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                        static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_MILO_IPC_CREATE:
+            ret_val = sys_milo_ipc_create(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)));
+            break;
+
+        case SYS_MILO_IPC_SEND:
+            ret_val = sys_milo_ipc_send(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_MILO_IPC_RECV:
+            ret_val = sys_milo_ipc_recv(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_MILO_IPC_CALL:
+            ret_val = sys_milo_ipc_call(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)), cpu.get_syscall_arg(ctx, 3U));
+            break;
+
+        case SYS_MILO_IPC_REPLY:
+            ret_val = sys_milo_ipc_reply(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_MILO_IPC_CLOSE:
+            ret_val = sys_milo_ipc_close(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))));
             break;
 
         default: {
