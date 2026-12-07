@@ -6,6 +6,7 @@
 #include "fs/rootfs/rootfs.hpp"
 #include "fs/tmpfs/tmpfs.hpp"
 #include "hal/cpu.hpp"
+#include "hal/platform.hpp"
 #include "ipc/EventLoop.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/heap.hpp"
@@ -74,6 +75,7 @@ struct ScopedEventProc final {
         }
     }
     ~ScopedEventProc() noexcept {
+        HostTest::set_switch_callback(nullptr);
         Process::set_current(nullptr);
         if (proc != nullptr) {
             Process::destroy(*proc);
@@ -211,4 +213,76 @@ TEST_CASE("signalfd4 and epoll_pwait2 validate arguments, poll, and dequeue sigi
 
     CHECK(sys_close(static_cast<uint64_t>(epfd)) == 0);
     CHECK(sys_close(static_cast<uint64_t>(sfd)) == 0);
+}
+
+TEST_CASE(
+    "signalfd4 and epoll_pwait2 handle all error paths, sub-ms timeouts, and leak zero frames",
+    "[ipc][eventloop][signalfd4][epoll_pwait2]") {
+    init_event_p2_env();
+
+    size_t base_free = 0U;
+    const size_t base_procs = Process::active_count();
+
+    for (int iter = 0; iter < 5; ++iter) {
+        if (iter == 1) {
+            base_free = Kernel::MM::pfa_free_pages_count();
+        }
+        ScopedEventProc sp;
+        REQUIRE(sp.proc != nullptr);
+        Process::set_current(sp.proc);
+
+        const uintptr_t frame = Kernel::MM::alloc_frame();
+        REQUIRE(frame != 0U);
+        REQUIRE(sp.proc->address_space().map_user_page(
+            kUserPage, frame, HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+
+        const uintptr_t mask_uaddr = kUserPage;
+        const uintptr_t ev_uaddr = kUserPage + 64U;
+        const uintptr_t ts_uaddr = kUserPage + 128U;
+        const uint64_t usr1_bit = 1ULL << (10U - 1U);
+        REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), mask_uaddr, &usr1_bit,
+                                         sizeof(usr1_bit)) == 0);
+
+        // EFAULT / EBADF / EINVAL checks on signalfd4
+        CHECK(sys_signalfd4(-1, 0U, sizeof(uint64_t), 0U) == ERR_EFAULT);
+        CHECK(sys_signalfd4(99, mask_uaddr, sizeof(uint64_t), 0U) == ERR_EBADF);
+        CHECK(sys_signalfd4(-2, mask_uaddr, sizeof(uint64_t), 0U) == ERR_EBADF);
+
+        const int64_t sfd =
+            sys_signalfd4(-1, mask_uaddr, sizeof(uint64_t), SFD_NONBLOCK | SFD_CLOEXEC);
+        REQUIRE(sfd >= 0);
+
+        const int64_t epfd = sys_epoll_create1(EPOLL_CLOEXEC);
+        REQUIRE(epfd >= 0);
+
+        // EBADF / EINVAL / EFAULT checks on epoll_pwait2
+        CHECK(sys_epoll_pwait2(-1, ev_uaddr, 1, 0U, 0U, 0U) == ERR_EBADF);
+        CHECK(sys_epoll_pwait2(static_cast<int32_t>(sfd), ev_uaddr, 1, 0U, 0U, 0U) == ERR_EINVAL);
+        CHECK(sys_epoll_pwait2(static_cast<int32_t>(epfd), ev_uaddr, 0, 0U, 0U, 0U) == ERR_EINVAL);
+        CHECK(sys_epoll_pwait2(static_cast<int32_t>(epfd), ev_uaddr, 1, 0x1000ULL, 0U, 0U) ==
+              ERR_EFAULT);
+        CHECK(sys_epoll_pwait2(static_cast<int32_t>(epfd), ev_uaddr, 1, 0U, mask_uaddr, 4U) ==
+              ERR_EINVAL);
+        CHECK(sys_epoll_pwait2(static_cast<int32_t>(epfd), ev_uaddr, 1, 0U, 0x1000ULL,
+                               sizeof(uint64_t)) == ERR_EFAULT);
+
+        // Sub-millisecond timeout (500 us) expires cleanly with 0 ready events
+        HostTest::set_switch_callback([]() noexcept {
+            HostTest::advance_timer_ticks(HAL::Platform::timer_frequency_hz() / 1000ULL);
+        });
+        linux_timespec subms_ts{.tv_sec = 0, .tv_nsec = 500000LL};
+        REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), ts_uaddr, &subms_ts,
+                                         sizeof(subms_ts)) == 0);
+        CHECK(sys_epoll_pwait2(static_cast<int32_t>(epfd), ev_uaddr, 4, ts_uaddr, 0U, 0U) == 0);
+        HostTest::set_switch_callback(nullptr);
+        Process::set_current(sp.proc);
+
+        CHECK(sys_close(static_cast<uint64_t>(epfd)) == 0);
+        CHECK(sys_close(static_cast<uint64_t>(sfd)) == 0);
+        sp.proc->address_space().unmap_user_page(kUserPage);
+        Kernel::MM::free_frame(frame);
+    }
+
+    CHECK(Kernel::MM::pfa_free_pages_count() == base_free);
+    CHECK(Process::active_count() == base_procs);
 }
