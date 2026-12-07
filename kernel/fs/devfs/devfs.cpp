@@ -78,7 +78,7 @@ class ConsoleTty final {
 
     void reset() noexcept {
         m_termios = default_termios();
-        m_foreground_pgid = 1U;
+        Kernel::Process::set_foreground_pgid(1U);
         flush_rx_unlocked();
     }
 
@@ -87,13 +87,13 @@ class ConsoleTty final {
         pump_uart_unlocked();
     }
 
-    void set_foreground_pgid(uint32_t pgid) noexcept {
-        if (pgid > 0U) {
-            m_foreground_pgid = pgid;
-        }
+    static void set_foreground_pgid(uint32_t pgid) noexcept {
+        Kernel::Process::set_foreground_pgid(pgid);
     }
 
-    [[nodiscard]] uint32_t foreground_pgid() const noexcept { return m_foreground_pgid; }
+    [[nodiscard]] static uint32_t foreground_pgid() noexcept {
+        return Kernel::Process::get_foreground_pgid();
+    }
 
     [[nodiscard]] int64_t read(File* file, void* buf, size_t count) noexcept {
         if (file == nullptr || (count > 0U && buf == nullptr)) {
@@ -294,7 +294,7 @@ class ConsoleTty final {
         }
 
         case Kernel::UAPI::TIOCGPGRP: {
-            const auto pgrp = static_cast<int32_t>(m_foreground_pgid);
+            const auto pgrp = static_cast<int32_t>(Kernel::Process::get_foreground_pgid());
             const int64_t res = Kernel::MM::copy_to_user(root_paddr, user_arg, &pgrp, sizeof(pgrp));
             return (res < 0) ? kEfault : kOk;
         }
@@ -309,7 +309,7 @@ class ConsoleTty final {
             if (new_pgrp <= 0) {
                 return kEinval;
             }
-            m_foreground_pgid = static_cast<uint32_t>(new_pgrp);
+            Kernel::Process::set_foreground_pgid(static_cast<uint32_t>(new_pgrp));
             return kOk;
         }
 
@@ -357,7 +357,7 @@ class ConsoleTty final {
                         console.write("^C\r\n", 4U);
                     }
                     flush_rx_unlocked();
-                    Kernel::Process::signal_process_group(m_foreground_pgid,
+                    Kernel::Process::signal_process_group(Kernel::Process::get_foreground_pgid(),
                                                           Kernel::Process::SIG_INT);
                     continue;
                 }
@@ -366,7 +366,7 @@ class ConsoleTty final {
                         console.write("^\\\r\n", 4U);
                     }
                     flush_rx_unlocked();
-                    Kernel::Process::signal_process_group(m_foreground_pgid,
+                    Kernel::Process::signal_process_group(Kernel::Process::get_foreground_pgid(),
                                                           Kernel::Process::SIG_QUIT);
                     continue;
                 }
@@ -412,7 +412,6 @@ class ConsoleTty final {
     }
 
     linux_ktermios m_termios{default_termios()};
-    uint32_t m_foreground_pgid{1U};
     uint8_t m_rx_buf[kTtyRxBufSize]{};
     size_t m_rx_head{0U};
     size_t m_rx_tail{0U};
@@ -1431,11 +1430,48 @@ void console_poll_rx() noexcept {
 }
 
 void console_set_foreground_pgid(uint32_t pgid) noexcept {
-    g_console_tty.set_foreground_pgid(pgid);
+    ConsoleTty::set_foreground_pgid(pgid);
 }
 
 uint32_t console_get_foreground_pgid() noexcept {
-    return g_console_tty.foreground_pgid();
+    return ConsoleTty::foreground_pgid();
 }
+
+namespace {
+
+[[nodiscard]] bool devfs_init_process_stdio(Kernel::Process::FdTable& fds) noexcept {
+    File* stdin_file = nullptr;
+    File* stdout_file = nullptr;
+    File* stderr_file = nullptr;
+    if (devfs_open_console(kOpenReadOnly, &stdin_file) != kOk ||
+        devfs_open_console(kOpenWriteOnly, &stdout_file) != kOk ||
+        devfs_open_console(kOpenWriteOnly, &stderr_file) != kOk) {
+        if (stdin_file != nullptr) {
+            (void)vfs_close(stdin_file);
+        }
+        if (stdout_file != nullptr) {
+            (void)vfs_close(stdout_file);
+        }
+        if (stderr_file != nullptr) {
+            (void)vfs_close(stderr_file);
+        }
+        return false;
+    }
+    (void)fds.install(0U, stdin_file, 0U);
+    (void)fds.install(1U, stdout_file, 0U);
+    (void)fds.install(2U, stderr_file, 0U);
+    return true;
+}
+
+class DevfsStdioRegistrar final {
+  public:
+    DevfsStdioRegistrar() noexcept {
+        Kernel::Process::set_default_stdio_initializer(devfs_init_process_stdio);
+    }
+};
+
+const DevfsStdioRegistrar kDevfsStdioRegistrar{};
+
+} // namespace
 
 } // namespace Kernel::FS

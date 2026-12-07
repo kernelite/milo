@@ -4,7 +4,6 @@
 #include "process/Process.hpp"
 
 #include "core/log.hpp"
-#include "fs/devfs/devfs.hpp"
 #include "hal/cpu.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
@@ -22,6 +21,8 @@ Kernel::Process::Process* g_process_list_head = nullptr;
 Kernel::Process::Process* g_process_list_tail = nullptr;
 Kernel::Process::Process* g_current_process = nullptr;
 uint32_t g_next_pid = 1U;
+uint32_t g_foreground_pgid = 1U;
+Kernel::Process::StdioInitFn g_default_stdio_initializer = nullptr;
 
 // Lightweight circular cache preserving tick telemetry after wait4() reaps & deletes a PCB
 constexpr size_t REAPED_TICKS_CACHE_SIZE = 16U;
@@ -259,23 +260,8 @@ Process* Process::create(uint32_t ppid) noexcept {
     proc->m_rlim_nproc_cur = default_rlimit_nproc();
     proc->m_rlim_nproc_max = default_rlimit_nproc();
 
-    Kernel::FS::File* stdin_file = nullptr;
-    Kernel::FS::File* stdout_file = nullptr;
-    Kernel::FS::File* stderr_file = nullptr;
-    if (Kernel::FS::devfs_open_console(Kernel::FS::kOpenReadOnly, &stdin_file) != Kernel::FS::kOk ||
-        Kernel::FS::devfs_open_console(Kernel::FS::kOpenWriteOnly, &stdout_file) !=
-            Kernel::FS::kOk ||
-        Kernel::FS::devfs_open_console(Kernel::FS::kOpenWriteOnly, &stderr_file) !=
-            Kernel::FS::kOk) {
-        if (stdin_file != nullptr) {
-            (void)Kernel::FS::vfs_close(stdin_file);
-        }
-        if (stdout_file != nullptr) {
-            (void)Kernel::FS::vfs_close(stdout_file);
-        }
-        if (stderr_file != nullptr) {
-            (void)Kernel::FS::vfs_close(stderr_file);
-        }
+    if (g_default_stdio_initializer != nullptr &&
+        !g_default_stdio_initializer(proc->m_shared->fds)) {
         proc->m_shared->fds.destroy();
         Kernel::MM::free_frames(kstack_pa, KERNEL_STACK_PAGES);
         proc->m_shared->~SharedProcessState();
@@ -285,9 +271,6 @@ Process* Process::create(uint32_t ppid) noexcept {
         MM::kfree(proc);
         return nullptr;
     }
-    (void)proc->m_shared->fds.install(0U, stdin_file, 0U);
-    (void)proc->m_shared->fds.install(1U, stdout_file, 0U);
-    (void)proc->m_shared->fds.install(2U, stderr_file, 0U);
 
     proc->m_global_prev = g_process_list_tail;
     proc->m_global_next = nullptr;
@@ -676,12 +659,22 @@ uint64_t last_cpu_ticks_for_pid(uint32_t pid) noexcept {
     return 0ULL;
 }
 
+void set_default_stdio_initializer(StdioInitFn fn) noexcept {
+    g_default_stdio_initializer = fn;
+}
+
+StdioInitFn default_stdio_initializer() noexcept {
+    return g_default_stdio_initializer;
+}
+
 void set_foreground_pgid(uint32_t pgid) noexcept {
-    Kernel::FS::console_set_foreground_pgid(pgid);
+    if (pgid != 0U) {
+        g_foreground_pgid = pgid;
+    }
 }
 
 uint32_t get_foreground_pgid() noexcept {
-    return Kernel::FS::console_get_foreground_pgid();
+    return g_foreground_pgid;
 }
 
 } // namespace Kernel::Process

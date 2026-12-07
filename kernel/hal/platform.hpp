@@ -2,14 +2,23 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #pragma once
-#include "drivers/block/block_device.hpp"
 #include "drivers/irq/gicv2.hpp"
 #include "drivers/uart/pl011.hpp"
-#include "drivers/video/framebuffer.hpp"
-#include "net/NetworkDevice.hpp"
 
 #include <cstddef>
 #include <cstdint>
+
+namespace Kernel::Drivers::Block {
+class BlockDevice;
+} // namespace Kernel::Drivers::Block
+
+namespace Kernel::Drivers::Video {
+class Framebuffer;
+} // namespace Kernel::Drivers::Video
+
+namespace Kernel::Net {
+class NetworkDevice;
+} // namespace Kernel::Net
 
 namespace Kernel::Drivers::Virtio {
 class VirtioGpuDevice;
