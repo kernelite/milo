@@ -1,17 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#ifndef MILO_ENABLE_VIRTIO_GPU
+#define MILO_ENABLE_VIRTIO_GPU 1
+#endif
+#ifndef MILO_ENABLE_VIRTIO_INPUT
+#define MILO_ENABLE_VIRTIO_INPUT 1
+#endif
+
 #include "fs/devfs/devfs.hpp"
 
 #include "core/log.hpp"
+#if MILO_ENABLE_VIRTIO_GPU
 #include "drivers/video/framebuffer.hpp"
+#endif
+#if MILO_ENABLE_VIRTIO_INPUT
 #include "drivers/virtio/virtio_input.hpp"
+#endif
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "hal/platform.hpp"
+#if MILO_ENABLE_VIRTIO_INPUT
 #include "input/InputEvent.hpp"
 #include "input/InputQueue.hpp"
+#endif
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
@@ -65,7 +78,7 @@ class ConsoleTty final {
 
     void reset() noexcept {
         m_termios = default_termios();
-        m_foreground_pgid = 1U;
+        Kernel::Process::set_foreground_pgid(1U);
         flush_rx_unlocked();
     }
 
@@ -74,13 +87,13 @@ class ConsoleTty final {
         pump_uart_unlocked();
     }
 
-    void set_foreground_pgid(uint32_t pgid) noexcept {
-        if (pgid > 0U) {
-            m_foreground_pgid = pgid;
-        }
+    static void set_foreground_pgid(uint32_t pgid) noexcept {
+        Kernel::Process::set_foreground_pgid(pgid);
     }
 
-    [[nodiscard]] uint32_t foreground_pgid() const noexcept { return m_foreground_pgid; }
+    [[nodiscard]] static uint32_t foreground_pgid() noexcept {
+        return Kernel::Process::get_foreground_pgid();
+    }
 
     [[nodiscard]] int64_t read(File* file, void* buf, size_t count) noexcept {
         if (file == nullptr || (count > 0U && buf == nullptr)) {
@@ -281,7 +294,7 @@ class ConsoleTty final {
         }
 
         case Kernel::UAPI::TIOCGPGRP: {
-            const auto pgrp = static_cast<int32_t>(m_foreground_pgid);
+            const auto pgrp = static_cast<int32_t>(Kernel::Process::get_foreground_pgid());
             const int64_t res = Kernel::MM::copy_to_user(root_paddr, user_arg, &pgrp, sizeof(pgrp));
             return (res < 0) ? kEfault : kOk;
         }
@@ -296,7 +309,7 @@ class ConsoleTty final {
             if (new_pgrp <= 0) {
                 return kEinval;
             }
-            m_foreground_pgid = static_cast<uint32_t>(new_pgrp);
+            Kernel::Process::set_foreground_pgid(static_cast<uint32_t>(new_pgrp));
             return kOk;
         }
 
@@ -344,7 +357,7 @@ class ConsoleTty final {
                         console.write("^C\r\n", 4U);
                     }
                     flush_rx_unlocked();
-                    Kernel::Process::signal_process_group(m_foreground_pgid,
+                    Kernel::Process::signal_process_group(Kernel::Process::get_foreground_pgid(),
                                                           Kernel::Process::SIG_INT);
                     continue;
                 }
@@ -353,7 +366,7 @@ class ConsoleTty final {
                         console.write("^\\\r\n", 4U);
                     }
                     flush_rx_unlocked();
-                    Kernel::Process::signal_process_group(m_foreground_pgid,
+                    Kernel::Process::signal_process_group(Kernel::Process::get_foreground_pgid(),
                                                           Kernel::Process::SIG_QUIT);
                     continue;
                 }
@@ -399,7 +412,6 @@ class ConsoleTty final {
     }
 
     linux_ktermios m_termios{default_termios()};
-    uint32_t m_foreground_pgid{1U};
     uint8_t m_rx_buf[kTtyRxBufSize]{};
     size_t m_rx_head{0U};
     size_t m_rx_tail{0U};
@@ -412,6 +424,7 @@ uint64_t g_next_devfs_ino = 10ULL;
 bool g_fb0_registered = false;
 ConsoleTty g_console_tty{};
 
+#if MILO_ENABLE_VIRTIO_GPU
 [[nodiscard]] Kernel::Drivers::Video::Framebuffer* active_fb0() noexcept {
     auto* const fb = HAL::Platform::primary_framebuffer();
     if (fb == nullptr || !fb->is_initialized() || fb->virt_base() == 0U || fb->phys_base() == 0U ||
@@ -664,7 +677,9 @@ int32_t fb0_mmap(File* /*file*/, Kernel::MM::AddressSpace& as, uintptr_t vaddr, 
 
     return kOk;
 }
+#endif
 
+#if MILO_ENABLE_VIRTIO_INPUT
 [[nodiscard]] Kernel::Drivers::Virtio::VirtioInputDevice*
 evdev_device_from_file(const File* file) noexcept {
     if (file == nullptr) {
@@ -856,6 +871,7 @@ int32_t evdev_ioctl(File* file, uint64_t request, uint64_t arg) noexcept {
 
     return kEinval;
 }
+#endif
 
 int64_t console_read(File* file, void* buf, size_t count, uint64_t* /*offset*/) noexcept {
     return g_console_tty.read(file, buf, count);
@@ -1102,6 +1118,7 @@ const FileOperations kDevRandomFileOps{
     .mmap = nullptr,
 };
 
+#if MILO_ENABLE_VIRTIO_GPU
 const FileOperations kFb0FileOps{
     .read = fb0_read,
     .write = fb0_write,
@@ -1114,7 +1131,9 @@ const FileOperations kFb0FileOps{
     .poll = nullptr,
     .mmap = fb0_mmap,
 };
+#endif
 
+#if MILO_ENABLE_VIRTIO_INPUT
 const FileOperations kEvdevFileOps{
     .read = evdev_read,
     .write = nullptr,
@@ -1127,6 +1146,7 @@ const FileOperations kEvdevFileOps{
     .poll = evdev_poll,
     .mmap = nullptr,
 };
+#endif
 
 } // namespace
 
@@ -1226,6 +1246,7 @@ int32_t devfs_register_chrdev(StringView name, uint32_t mode, uint64_t rdev,
 
 int32_t devfs_register_input_event(uint32_t event_idx,
                                    Kernel::Drivers::Virtio::VirtioInputDevice* dev) noexcept {
+#if MILO_ENABLE_VIRTIO_INPUT
     if (dev == nullptr || event_idx >= 64U) {
         return kEinval;
     }
@@ -1257,15 +1278,22 @@ int32_t devfs_register_input_event(uint32_t event_idx,
         (kEvdevMajor << 8U) | (kEvdevMinorBase + static_cast<uint64_t>(event_idx));
     return devfs_register_chrdev_at(input_dir, StringView(node_name, pos), 0660U, rdev,
                                     &kEvdevFileOps, dev);
+#else
+    (void)event_idx;
+    (void)dev;
+    return kEnodev;
+#endif
 }
 
 void devfs_register_fb0() noexcept {
+#if MILO_ENABLE_VIRTIO_GPU
     if (g_fb0_registered || active_fb0() == nullptr) {
         return;
     }
     if (devfs_register_chrdev("fb0", 0660U, Kernel::UAPI::FB0_RDEV, &kFb0FileOps) == kOk) {
         g_fb0_registered = true;
     }
+#endif
 }
 
 const FileOperations kDevKmsgFileOps{
@@ -1402,11 +1430,48 @@ void console_poll_rx() noexcept {
 }
 
 void console_set_foreground_pgid(uint32_t pgid) noexcept {
-    g_console_tty.set_foreground_pgid(pgid);
+    ConsoleTty::set_foreground_pgid(pgid);
 }
 
 uint32_t console_get_foreground_pgid() noexcept {
-    return g_console_tty.foreground_pgid();
+    return ConsoleTty::foreground_pgid();
 }
+
+namespace {
+
+[[nodiscard]] bool devfs_init_process_stdio(Kernel::Process::FdTable& fds) noexcept {
+    File* stdin_file = nullptr;
+    File* stdout_file = nullptr;
+    File* stderr_file = nullptr;
+    if (devfs_open_console(kOpenReadOnly, &stdin_file) != kOk ||
+        devfs_open_console(kOpenWriteOnly, &stdout_file) != kOk ||
+        devfs_open_console(kOpenWriteOnly, &stderr_file) != kOk) {
+        if (stdin_file != nullptr) {
+            (void)vfs_close(stdin_file);
+        }
+        if (stdout_file != nullptr) {
+            (void)vfs_close(stdout_file);
+        }
+        if (stderr_file != nullptr) {
+            (void)vfs_close(stderr_file);
+        }
+        return false;
+    }
+    (void)fds.install(0U, stdin_file, 0U);
+    (void)fds.install(1U, stdout_file, 0U);
+    (void)fds.install(2U, stderr_file, 0U);
+    return true;
+}
+
+class DevfsStdioRegistrar final {
+  public:
+    DevfsStdioRegistrar() noexcept {
+        Kernel::Process::set_default_stdio_initializer(devfs_init_process_stdio);
+    }
+};
+
+const DevfsStdioRegistrar kDevfsStdioRegistrar{};
+
+} // namespace
 
 } // namespace Kernel::FS

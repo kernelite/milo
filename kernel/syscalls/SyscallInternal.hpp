@@ -72,6 +72,14 @@ void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr
                                            Kernel::FS::Dentry*& out_base) noexcept;
 void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) noexcept;
 
+// Pluggable syscall domain handler (e.g. AF_UNIX socket subsystem).
+// Returns true if syscall_num was claimed and handled (writing the return value to out_ret).
+using SyscallDomainHandler = bool (*)(uint64_t syscall_num, const uint64_t args[6],
+                                      int64_t& out_ret) noexcept;
+
+void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept;
+[[nodiscard]] SyscallDomainHandler socket_syscall_handler() noexcept;
+
 // Socket syscalls (SocketSyscalls.cpp)
 [[nodiscard]] int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept;
 [[nodiscard]] int64_t sys_socketpair(int32_t domain, int32_t raw_type, int32_t protocol,

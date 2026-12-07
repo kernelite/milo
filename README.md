@@ -75,6 +75,7 @@ Browse the documentation on [GitHub Pages](https://kernelite.github.io/milo/) or
 * [docs/07-contributing-and-debugging.md](docs/07-contributing-and-debugging.md) — QEMU + GDB debugging workflow, panic/fault diagnostics, commit/license rules, and checklists for adding syscalls, drivers, or host tests.
 * [docs/08-testing-and-ci.md](docs/08-testing-and-ci.md) — Host `snitch` ASan/UBSan test harness, `gcovr` coverage, quality gates, on-target `milo>` tests, and GitHub Actions CI workflows.
 * [docs/09-design-patterns-and-best-practices.md](docs/09-design-patterns-and-best-practices.md) — Freestanding C++20 patterns, RAII/Rule of Five, HAL & DDK isolation, dual-target testing, forensic logging, and quality gates with external references.
+* [docs/10-microkernel-boundary-audit.md](docs/10-microkernel-boundary-audit.md) — Ring-0 vs. userspace subsystem classification across `kernel/`, direct coupling inventory, and build-target separation plan (Epic #307).
 * [docs/reference.md](docs/reference.md) — Detailed feature summary, repository directory layout, toolchain/host prerequisites, build/shell commands, and roadmap.
 * [docs/adr/0001-unit-testing-framework.md](docs/adr/0001-unit-testing-framework.md) — Architectural decision record for the `snitch` host test runner, HAL mocks, and QEMU test coexistence.
 

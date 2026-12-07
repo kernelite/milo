@@ -16,10 +16,6 @@ void el0_sysreg_test_entry() noexcept;
 void kernel_thread_trampoline() noexcept;
 void* memcpy(void* dest, const void* src, size_t count) noexcept;
 
-[[noreturn]] void kthread_exit_trampoline() noexcept {
-    Kernel::Process::exit_current_process(0);
-}
-
 extern const uint8_t el0_tty_ioctl_suite_start[];
 extern const uint8_t el0_tty_ioctl_suite_end[];
 extern const uint8_t el0_tty_echo_start[];

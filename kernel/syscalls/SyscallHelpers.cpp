@@ -9,6 +9,20 @@
 
 namespace Kernel::Syscalls {
 
+namespace {
+
+SyscallDomainHandler g_socket_syscall_handler = nullptr;
+
+} // namespace
+
+void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept {
+    g_socket_syscall_handler = handler;
+}
+
+SyscallDomainHandler socket_syscall_handler() noexcept {
+    return g_socket_syscall_handler;
+}
+
 void wait_for_event_or_tick() noexcept {
     auto& cpu = HAL::get_cpu();
     Kernel::Scheduler::yield();

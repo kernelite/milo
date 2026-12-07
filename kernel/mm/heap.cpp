@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#ifndef MILO_ENABLE_KERNEL_SHELL
+#define MILO_ENABLE_KERNEL_SHELL 1
+#endif
+
 #include "mm/heap.hpp"
 
 #include "hal/cpu.hpp"
@@ -18,9 +22,11 @@
 #include <thread>
 #else
 #include "hal/console.hpp"
+#if MILO_ENABLE_KERNEL_SHELL
 #include "hal/test_hooks.hpp"
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
+#endif
 #endif
 #include "core/log.hpp"
 
@@ -101,6 +107,7 @@ inline void* slab_get_next(const void* slot) noexcept {
     return reinterpret_cast<void*>(next_addr);
 }
 
+#if defined(HOST_TEST) || MILO_ENABLE_KERNEL_SHELL
 struct RefcountStressWorkerArgs {
     uintptr_t shared_paddr{0U};
     uint32_t iterations{0U};
@@ -122,6 +129,7 @@ void refcount_stress_worker_entry(uintptr_t raw_arg) noexcept {
     page_put(args->shared_paddr);
     __atomic_store_n(&args->completed_iterations, args->iterations, __ATOMIC_RELEASE);
 }
+#endif
 
 } // namespace
 
@@ -449,6 +457,7 @@ HeapStats KernelHeap::stats() const noexcept {
     return m_stats;
 }
 
+#if defined(HOST_TEST) || MILO_ENABLE_KERNEL_SHELL
 bool run_concurrent_refcount_test() noexcept {
     constexpr uint32_t OPS_PER_WORKER = 500000U; // 2 * 500,000 = 1,000,000 parallel get/put pairs
     const size_t free_before = pfa_free_pages_count();
@@ -544,5 +553,10 @@ bool run_concurrent_refcount_test() noexcept {
     Kernel::Log::trace("mm_test", "3: refcount test done ok={}", workers_ok);
     return workers_ok && still_held && reclaimed_cleanly;
 }
+#else
+bool run_concurrent_refcount_test() noexcept {
+    return false;
+}
+#endif
 
 } // namespace Kernel::MM

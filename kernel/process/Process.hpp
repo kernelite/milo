@@ -261,8 +261,12 @@ class Process {
 
 uint64_t last_cpu_ticks_for_pid(uint32_t pid) noexcept;
 
-// Console TTY polling & foreground job-control group helpers
-void poll_console_tty() noexcept;
+// Pluggable stdio initializer for newly created root processes (registered by devfs when present)
+using StdioInitFn = bool (*)(FdTable& fds) noexcept;
+void set_default_stdio_initializer(StdioInitFn fn) noexcept;
+[[nodiscard]] StdioInitFn default_stdio_initializer() noexcept;
+
+// Foreground job-control group helpers (decoupled from devfs)
 void set_foreground_pgid(uint32_t pgid) noexcept;
 [[nodiscard]] uint32_t get_foreground_pgid() noexcept;
 

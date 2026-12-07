@@ -12,8 +12,9 @@ AS      := $(PREFIX)as
 LD      := $(PREFIX)ld
 OBJCOPY := $(PREFIX)objcopy
 
-BUILD_DIR          := build
+BUILD_DIR          ?= build
 REPORTS_DIR        := $(BUILD_DIR)/reports
+MODULES_DIR        := $(BUILD_DIR)/modules
 INITRDS_DIR        := initrds
 BUSYBOX_ROOTFS_DIR     := $(BUILD_DIR)/rootfs-busybox
 BASH_ROOTFS_DIR        := $(BUILD_DIR)/rootfs-bash
@@ -48,10 +49,14 @@ DRIVER_SRCS := drivers/dummy/DummyDriver.cpp
 DRIVER_OBJS := $(patsubst %.cpp, $(BUILD_DIR)/%.o, $(DRIVER_SRCS))
 DRIVER_DEPS := $(DRIVER_OBJS:.o=.d)
 
+# Link in-tree DummyDriver into kernel.elf only when the in-kernel DDK shell test is enabled.
+KERNEL_LINK_DRIVER_OBJS := $(if $(filter 1,$(ENABLE_KERNEL_SHELL)),$(DRIVER_OBJS),)
+ALL_CXX_SRCS := $(ALL_ARCH_CXX) $(ALL_KERNEL_CXX_SRCS)
+
 # Map sources to build output objects
 OBJS := $(patsubst %.cpp, $(BUILD_DIR)/%.o, $(SRCS_CXX)) \
         $(patsubst %.s, $(BUILD_DIR)/%.o, $(SRCS_ASM))
-DEPS := $(OBJS:.o=.d) $(DRIVER_DEPS)
+DEPS := $(OBJS:.o=.d) $(KERNEL_LINK_DRIVER_OBJS:.o=.d)
 
 # --- Host Unit Testing Toolchain (snitch & gcovr pre-installed in devcontainer) ---
 HOST_CXX       ?= g++
@@ -85,10 +90,27 @@ HOST_COV_OBJS := $(patsubst %.cpp, $(HOST_COV_DIR)/%.o, $(HOST_TEST_SRCS))
 HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
-.PHONY: all clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
+.PHONY: all kernel kernel-minimal modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
         test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-hooks loc export-ddk
 
-all: $(BUILD_DIR)/$(TARGET) $(INITRD)
+all: kernel $(INITRD)
+
+kernel: $(BUILD_DIR)/$(TARGET)
+
+kernel-minimal:
+	@$(MAKE) BUILD_DIR=$(BUILD_DIR)/minimal \
+		ENABLE_KERNEL_SHELL=0 ENABLE_IN_TREE_BOOT=0 \
+		ENABLE_AF_UNIX=0 ENABLE_EXT2=0 \
+		ENABLE_VIRTIO_NET=0 ENABLE_VIRTIO_BLK=0 \
+		ENABLE_VIRTIO_GPU=0 ENABLE_VIRTIO_INPUT=0 \
+		kernel
+	@echo "[KERNEL-MINIMAL] Built slimmed Ring-0 image: $(BUILD_DIR)/minimal/$(TARGET)"
+
+modules: export-ddk
+	@$(MAKE) -C drivers/dummy \
+		MILO_DDK_DIR="$(CURDIR)/$(DDK_EXPORT_DIR)" \
+		BUILD_DIR="$(CURDIR)/$(MODULES_DIR)/dummy" all
+	@echo "[MODULES] Built standalone DDK module archives in $(MODULES_DIR)/"
 
 DDK_EXPORT_DIR := $(BUILD_DIR)/ddk
 export-ddk:
@@ -103,7 +125,7 @@ arch/memory_config.hpp: arch/$(ARCH)/memory_config.hpp
 	cp $< $@
 
 # Link as ELF executable first
-$(BUILD_DIR)/kernel.elf: $(OBJS) $(DRIVER_OBJS)
+$(BUILD_DIR)/kernel.elf: $(OBJS) $(KERNEL_LINK_DRIVER_OBJS)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) -o $@ $^
 
@@ -171,8 +193,18 @@ UNIX_SMOKE_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/unix_sock_smoke)
 TEST_MILO_USER_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/test_milo)
 WL_COMPOSITOR_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/wl_compositor)
 WL_CLIENT_BIN      := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/wl_client)
+USERSPACE_SERVER_BINS := $(UNIX_SRV_BIN) $(WL_COMPOSITOR_BIN)
+USERSPACE_APP_BINS    := $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) \
+                         $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_CLI_BIN) \
+                         $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(WL_CLIENT_BIN)
 MUSL_LDSO_LIB := $(wildcard $(MUSL_SYSROOT)/lib/libc.so)
 LINUX_VER := 6.6.63
+
+servers: $(USERSPACE_SERVER_BINS)
+	@echo "[SERVERS] Built EL0 userspace server binaries."
+
+userspace: servers $(USERSPACE_APP_BINS)
+	@echo "[USERSPACE] Built EL0 server and application binaries."
 
 setup-musl:
 	@curl -fL https://musl.libc.org/releases/musl-1.2.5.tar.gz | tar -xz -C /tmp
@@ -394,7 +426,8 @@ setup-debian-bash: $(DEBIAN_BASH_CPIO)
 -include $(HOST_COV_DEPS)
 
 clean:
-	rm -rf $(BUILD_DIR)/kernel $(BUILD_DIR)/arch $(BUILD_DIR)/drivers $(DDK_EXPORT_DIR) \
+	rm -rf $(BUILD_DIR)/kernel $(BUILD_DIR)/arch $(BUILD_DIR)/drivers $(BUILD_DIR)/minimal \
+	       $(MODULES_DIR) $(DDK_EXPORT_DIR) \
 	       $(BUILD_DIR)/$(TARGET) $(BUILD_DIR)/kernel.elf \
 	       $(HOST_BUILD_DIR) $(HOST_COV_DIR) $(REPORTS_DIR) \
 	       $(BUSYBOX_ROOTFS_DIR) $(BASH_ROOTFS_DIR) $(DEBIAN_BASH_ROOTFS_DIR) arch/memory_config.hpp
@@ -460,7 +493,7 @@ compile_commands.json: Makefile kernel/kernel.mk arch/$(ARCH)/arch.mk arch/memor
 		--cxxflags "$(CXXFLAGS)" \
 		--kernel-includes "-Iinclude -Ikernel -Iarch/$(ARCH)" \
 		--build-dir "$(BUILD_DIR)" \
-		--kernel-srcs $(SRCS_CXX) \
+		--kernel-srcs $(ALL_CXX_SRCS) \
 		--host-cxx "$(HOST_CXX)" \
 		--host-cxxflags "$(HOST_CXXFLAGS)" \
 		--host-includes "$(HOST_INCLUDES)" \
@@ -475,11 +508,11 @@ lint: compile_commands.json
 
 format:
 	@echo "[FORMAT] Formatting sources with clang-format..."
-	clang-format -i $(SRCS_CXX) $(DRIVER_SRCS) $(TEST_FORMAT_SRCS) $(SRCS_C) $(HDRS)
+	clang-format -i $(ALL_CXX_SRCS) $(DRIVER_SRCS) $(TEST_FORMAT_SRCS) $(SRCS_C) $(HDRS)
 
 format-check:
 	@echo "[FORMAT-CHECK] Checking source formatting..."
-	clang-format --dry-run --Werror $(SRCS_CXX) $(DRIVER_SRCS) $(TEST_FORMAT_SRCS) $(SRCS_C) $(HDRS)
+	clang-format --dry-run --Werror $(ALL_CXX_SRCS) $(DRIVER_SRCS) $(TEST_FORMAT_SRCS) $(SRCS_C) $(HDRS)
 
 lint-report: compile_commands.json
 	@python3 scripts/generate_quality_report.py -j $(NPROC)

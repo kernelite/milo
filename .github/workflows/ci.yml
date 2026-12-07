@@ -26,6 +26,9 @@ jobs:
       - name: Build AArch64 kernel and initrd
         run: make -j$(nproc) all
 
+      - name: Verify separated minimal kernel, DDK modules, and EL0 server targets
+        run: make -j$(nproc) kernel-minimal modules servers
+
       - name: Run quality gate (format, clang-tidy, host tests + coverage)
         run: make -j$(nproc) quality
 
