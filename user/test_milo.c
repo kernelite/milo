@@ -10,11 +10,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -263,6 +265,61 @@ static void check_ipc_and_poll(void) {
         record_pass("AF_UNIX socketpair");
     } else {
         record_fail("AF_UNIX socketpair", "socketpair echo mismatch");
+    }
+
+    // 4. signalfd4 (74) + epoll_pwait2 (441) end-to-end in EL0
+    const uint64_t usr1_mask = 1ULL << (SIGUSR1 - 1);
+    sigset_t set;
+    sigset_t oldset;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    sigemptyset(&oldset);
+    if (sigprocmask(SIG_BLOCK, &set, &oldset) == 0) {
+        const long sfd = syscall(74L, -1L, (long)&usr1_mask, (long)sizeof(usr1_mask),
+                                 (long)(O_NONBLOCK | O_CLOEXEC));
+        const int epfd = epoll_create1(EPOLL_CLOEXEC);
+        if (sfd >= 0 && epfd >= 0) {
+            struct epoll_event ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.events = EPOLLIN;
+            ev.data.u64 = 0x53494746ULL;
+            if (epoll_ctl(epfd, EPOLL_CTL_ADD, (int)sfd, &ev) == 0 &&
+                kill(getpid(), SIGUSR1) == 0) {
+                struct epoll_event out_ev;
+                memset(&out_ev, 0, sizeof(out_ev));
+                struct timespec ts_zero = {0, 0};
+                const long nready =
+                    syscall(441L, (long)epfd, (long)&out_ev, 1L, (long)&ts_zero, 0L, 0L);
+                uint8_t ssi[128];
+                memset(ssi, 0, sizeof(ssi));
+                const ssize_t sr_len = read((int)sfd, ssi, sizeof(ssi));
+                uint32_t ssi_signo = 0U;
+                memcpy(&ssi_signo, ssi, sizeof(ssi_signo));
+
+                struct timespec ts_subms = {0, 500000L};
+                const long empty_ready =
+                    syscall(441L, (long)epfd, (long)&out_ev, 1L, (long)&ts_subms, 0L, 0L);
+                if (nready == 1 && out_ev.data.u64 == 0x53494746ULL && sr_len == 128 &&
+                    ssi_signo == (uint32_t)SIGUSR1 && empty_ready == 0) {
+                    record_pass("signalfd4 + epoll_pwait2 EL0");
+                } else {
+                    record_fail("signalfd4 + epoll_pwait2 EL0", "unexpected event or ssi");
+                }
+            } else {
+                record_fail("signalfd4 + epoll_pwait2 EL0", "epoll_ctl or kill failed");
+            }
+        } else {
+            record_fail("signalfd4 + epoll_pwait2 EL0", "signalfd4 or epoll_create1 failed");
+        }
+        if (epfd >= 0) {
+            close(epfd);
+        }
+        if (sfd >= 0) {
+            close((int)sfd);
+        }
+        sigprocmask(SIG_SETMASK, &oldset, NULL);
+    } else {
+        record_fail("signalfd4 + epoll_pwait2 EL0", "sigprocmask failed");
     }
 }
 
