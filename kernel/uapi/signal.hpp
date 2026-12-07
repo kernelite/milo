@@ -15,6 +15,16 @@
 #undef SIG_IGN
 #undef SA_NODEFER
 #undef SA_RESETHAND
+#undef SA_ONSTACK
+#undef SA_SIGINFO
+#undef SS_ONSTACK
+#undef SS_DISABLE
+#undef MINSIGSTKSZ
+#undef SIGSTKSZ
+#undef SI_USER
+#undef SI_KERNEL
+#undef SI_QUEUE
+#undef SI_TKILL
 #endif
 
 namespace Kernel::UAPI {
@@ -40,9 +50,23 @@ inline constexpr uint64_t SIGCHLD_NUM = 17ULL;
 // Signal disposition & sigaction flags
 inline constexpr uint64_t SIG_DFL = 0ULL;
 inline constexpr uint64_t SIG_IGN = 1ULL;
+inline constexpr uint64_t SA_SIGINFO = 0x00000004ULL;
 inline constexpr uint64_t SA_FLAG_RESTORER = 0x04000000ULL;
+inline constexpr uint64_t SA_ONSTACK = 0x08000000ULL;
 inline constexpr uint64_t SA_NODEFER = 0x40000000ULL;
 inline constexpr uint64_t SA_RESETHAND = 0x80000000ULL;
+
+// sigaltstack() flags & bounds
+inline constexpr uint32_t SS_ONSTACK = 1U;
+inline constexpr uint32_t SS_DISABLE = 2U;
+inline constexpr size_t MINSIGSTKSZ = 2048U;
+inline constexpr size_t SIGSTKSZ = 8192U;
+
+// siginfo_t si_code values
+inline constexpr int32_t SI_USER = 0;
+inline constexpr int32_t SI_KERNEL = 0x80;
+inline constexpr int32_t SI_QUEUE = -1;
+inline constexpr int32_t SI_TKILL = -6;
 
 // rt_sigprocmask() how selectors & signal bitmasks
 inline constexpr uint64_t SIG_BLOCK = 0ULL;
@@ -111,3 +135,37 @@ static_assert(offsetof(linux_rt_sigframe, elr_el1) == 272U);
 static_assert(offsetof(linux_rt_sigframe, spsr_el1) == 280U);
 static_assert(offsetof(linux_rt_sigframe, tpidr_el0) == 288U);
 static_assert(offsetof(linux_rt_sigframe, trampoline) == 296U);
+
+extern "C" struct linux_stack_t {
+    uint64_t ss_sp;
+    int32_t ss_flags;
+    int32_t pad;
+    uint64_t ss_size;
+};
+static_assert(std::is_standard_layout_v<linux_stack_t>, "linux_stack_t must be standard layout");
+static_assert(std::is_trivial_v<linux_stack_t>, "linux_stack_t must be trivial");
+static_assert(sizeof(linux_stack_t) == 24U, "linux_stack_t must be 24 bytes");
+static_assert(offsetof(linux_stack_t, ss_sp) == 0U);
+static_assert(offsetof(linux_stack_t, ss_flags) == 8U);
+static_assert(offsetof(linux_stack_t, ss_size) == 16U);
+
+extern "C" struct linux_siginfo_t {
+    int32_t si_signo;
+    int32_t si_errno;
+    int32_t si_code;
+    int32_t pad0;
+    int32_t si_pid;
+    uint32_t si_uid;
+    uint64_t si_value;
+    uint8_t pad1[96];
+};
+static_assert(std::is_standard_layout_v<linux_siginfo_t>,
+              "linux_siginfo_t must be standard layout");
+static_assert(std::is_trivial_v<linux_siginfo_t>, "linux_siginfo_t must be trivial");
+static_assert(sizeof(linux_siginfo_t) == 128U, "linux_siginfo_t must be 128 bytes");
+static_assert(offsetof(linux_siginfo_t, si_signo) == 0U);
+static_assert(offsetof(linux_siginfo_t, si_errno) == 4U);
+static_assert(offsetof(linux_siginfo_t, si_code) == 8U);
+static_assert(offsetof(linux_siginfo_t, si_pid) == 16U);
+static_assert(offsetof(linux_siginfo_t, si_uid) == 20U);
+static_assert(offsetof(linux_siginfo_t, si_value) == 24U);

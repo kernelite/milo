@@ -142,6 +142,14 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_rt_sigprocmask(uint64_t how, uintptr_t user_set, uintptr_t user_oldset,
                                          uint64_t sigsetsize) noexcept;
 [[nodiscard]] int64_t sys_rt_sigreturn(HAL::CpuContext& ctx) noexcept;
+[[nodiscard]] int64_t sys_sigaltstack(HAL::CpuContext& ctx, uintptr_t user_ss,
+                                      uintptr_t user_old_ss) noexcept;
+[[nodiscard]] int64_t sys_rt_sigsuspend(uintptr_t user_mask, uint64_t sigsetsize) noexcept;
+[[nodiscard]] int64_t sys_rt_sigpending(uintptr_t user_set, uint64_t sigsetsize) noexcept;
+[[nodiscard]] int64_t sys_rt_sigtimedwait(uintptr_t user_uthese, uintptr_t user_uinfo,
+                                          uintptr_t user_uts, uint64_t sigsetsize) noexcept;
+[[nodiscard]] int64_t sys_rt_sigqueueinfo(int32_t tgid, uint64_t sig,
+                                          uintptr_t user_uinfo) noexcept;
 [[nodiscard]] int64_t sys_kill(int32_t pid, uint64_t sig) noexcept;
 
 // Process lifecycle & job-control syscalls (ProcessSyscalls.cpp)
