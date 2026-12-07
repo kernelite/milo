@@ -38,6 +38,7 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/ipc/Endpoint.cpp \
     kernel/ipc/EventLoop.cpp \
     kernel/ipc/Pipe.cpp \
+    kernel/ipc/ShmRegion.cpp \
     kernel/loader/elf64.cpp \
     kernel/loader/elf_loader.cpp \
     kernel/mm/AddressSpace.cpp \
@@ -54,6 +55,7 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/syscalls/EventSyscalls.cpp \
     kernel/syscalls/IpcSyscalls.cpp \
     kernel/syscalls/MemorySyscalls.cpp \
+    kernel/syscalls/ShmSyscalls.cpp \
     kernel/syscalls/SyscallHelpers.cpp
 
 # 2. Ring-0 target-only kernel sources

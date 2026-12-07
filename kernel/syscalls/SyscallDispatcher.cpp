@@ -7,6 +7,7 @@
 #include "process/scheduler.hpp"
 #include "syscalls/SyscallInternal.hpp"
 #include "uapi/ipc.hpp"
+#include "uapi/shm.hpp"
 
 #include <cstdint>
 
@@ -619,6 +620,41 @@ class SyscallDispatcher : public HAL::TrapHandler {
         case SYS_MILO_IPC_CLOSE:
             ret_val = sys_milo_ipc_close(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))));
+            break;
+
+        case SYS_MILO_SHM_CREATE:
+            ret_val = sys_milo_shm_create(cpu.get_syscall_arg(ctx, 0U),
+                                          static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_MILO_SHM_MAP:
+            ret_val = sys_milo_shm_map(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
+                cpu.get_syscall_arg(ctx, 3U), cpu.get_syscall_arg(ctx, 4U));
+            break;
+
+        case SYS_MILO_SHM_UNMAP:
+            ret_val = sys_milo_shm_unmap(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                         cpu.get_syscall_arg(ctx, 1U));
+            break;
+
+        case SYS_MILO_SHM_GRANT:
+            ret_val = sys_milo_shm_grant(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_MILO_SHM_ATTACH:
+            ret_val = sys_milo_shm_attach(cpu.get_syscall_arg(ctx, 0U),
+                                          static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_MILO_SHM_STAT:
+            ret_val = sys_milo_shm_stat(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
             break;
 
         default: {

@@ -234,4 +234,13 @@ void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept;
 [[nodiscard]] int64_t sys_milo_ipc_reply(int32_t fd, uintptr_t user_reply) noexcept;
 [[nodiscard]] int64_t sys_milo_ipc_close(int32_t fd) noexcept;
 
+// Core microkernel shared-memory syscalls (ShmSyscalls.cpp)
+[[nodiscard]] int64_t sys_milo_shm_create(uint64_t size_bytes, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_shm_map(int32_t fd, uintptr_t hint_vaddr, uint64_t prot,
+                                       uint64_t offset, uint64_t length) noexcept;
+[[nodiscard]] int64_t sys_milo_shm_unmap(uintptr_t vaddr, uint64_t length) noexcept;
+[[nodiscard]] int64_t sys_milo_shm_grant(int32_t fd, uint32_t target_pid, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_shm_attach(uint64_t shm_id, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_shm_stat(int32_t fd, uintptr_t user_info) noexcept;
+
 } // namespace Kernel::Syscalls

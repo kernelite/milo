@@ -48,6 +48,7 @@ void cmd_test_cow_isolation() noexcept;
 void cmd_test_demand_paging() noexcept;
 void run_lazy_memory_acceptance_suite() noexcept;
 void cmd_test_ipc() noexcept;
+void cmd_test_shm() noexcept;
 void cmd_test_af_unix() noexcept;
 void cmd_test_unix_socket() noexcept;
 void cmd_test_wayland() noexcept;
