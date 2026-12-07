@@ -95,14 +95,12 @@ class ScopedStdioInitializer final {
 
 class ScopedFilePageResolver final {
   public:
-    explicit ScopedFilePageResolver(Kernel::MM::AddressSpace::FilePageResolverFn fn) noexcept
-        : m_prev(Kernel::MM::AddressSpace::default_file_page_resolver()) {
-        Kernel::MM::AddressSpace::set_default_file_page_resolver(fn);
+    explicit ScopedFilePageResolver(Kernel::FS::Inode::PageResolverFn fn) noexcept
+        : m_prev(Kernel::FS::Inode::default_page_resolver()) {
+        Kernel::FS::Inode::set_default_page_resolver(fn);
     }
 
-    ~ScopedFilePageResolver() noexcept {
-        Kernel::MM::AddressSpace::set_default_file_page_resolver(m_prev);
-    }
+    ~ScopedFilePageResolver() noexcept { Kernel::FS::Inode::set_default_page_resolver(m_prev); }
 
     ScopedFilePageResolver(const ScopedFilePageResolver&) = delete;
     ScopedFilePageResolver& operator=(const ScopedFilePageResolver&) = delete;
@@ -110,7 +108,7 @@ class ScopedFilePageResolver final {
     ScopedFilePageResolver& operator=(ScopedFilePageResolver&&) = delete;
 
   private:
-    Kernel::MM::AddressSpace::FilePageResolverFn m_prev{nullptr};
+    Kernel::FS::Inode::PageResolverFn m_prev{nullptr};
 };
 
 class ScopedSocketSyscallHandler final {
@@ -228,9 +226,9 @@ TEST_CASE("Process foreground PGID and stdio initializer work without devfs coup
         const ScopedStdioInitializer guard(nullptr);
         Kernel::Process::Process* const proc = Kernel::Process::Process::create(0U);
         REQUIRE(proc != nullptr);
-        CHECK(proc->fds().get_file(0U) == nullptr);
-        CHECK(proc->fds().get_file(1U) == nullptr);
-        CHECK(proc->fds().get_file(2U) == nullptr);
+        CHECK(proc->fds().get_handle(0U) == nullptr);
+        CHECK(proc->fds().get_handle(1U) == nullptr);
+        CHECK(proc->fds().get_handle(2U) == nullptr);
         Kernel::Process::Process::destroy(*proc);
     }
 
@@ -253,7 +251,7 @@ TEST_CASE("AddressSpace resolves file-backed faults through pluggable resolver w
     Kernel::FS::vfs_reset();
 
     // PageCache self-registered its resolver on startup
-    CHECK(Kernel::MM::AddressSpace::default_file_page_resolver() != nullptr);
+    CHECK(Kernel::FS::Inode::default_page_resolver() != nullptr);
 
     Kernel::FS::Superblock* const sb = Kernel::FS::vfs_alloc_superblock();
     REQUIRE(sb != nullptr);

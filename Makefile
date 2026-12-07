@@ -100,7 +100,7 @@ kernel: $(BUILD_DIR)/$(TARGET)
 kernel-minimal:
 	@$(MAKE) BUILD_DIR=$(BUILD_DIR)/minimal \
 		ENABLE_KERNEL_SHELL=0 ENABLE_IN_TREE_BOOT=0 \
-		ENABLE_AF_UNIX=0 ENABLE_EXT2=0 \
+		ENABLE_VFS=0 ENABLE_AF_UNIX=0 ENABLE_EXT2=0 \
 		ENABLE_VIRTIO_NET=0 ENABLE_VIRTIO_BLK=0 \
 		ENABLE_VIRTIO_GPU=0 ENABLE_VIRTIO_INPUT=0 \
 		kernel
@@ -202,7 +202,9 @@ UNIX_SMOKE_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/unix_sock_smoke)
 TEST_MILO_USER_BIN := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/test_milo)
 WL_COMPOSITOR_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/wl_compositor)
 WL_CLIENT_BIN      := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/wl_client)
-USERSPACE_SERVER_BINS := $(UNIX_SRV_BIN) $(WL_COMPOSITOR_BIN)
+ROOT_VFS_SRV_BIN   := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/root_vfs_server)
+NET_TCPIP_SRV_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/net_tcpip_server)
+USERSPACE_SERVER_BINS := $(UNIX_SRV_BIN) $(WL_COMPOSITOR_BIN) $(ROOT_VFS_SRV_BIN) $(NET_TCPIP_SRV_BIN)
 USERSPACE_APP_BINS    := $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) \
                          $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_CLI_BIN) \
                          $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(WL_CLIENT_BIN)
@@ -272,6 +274,14 @@ $(BUILD_DIR)/user/wl_client: user/wl_client.c user/wl_proto.h
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -O2 -Wall -Wextra -Werror -pthread $< -o $@
 
+$(BUILD_DIR)/user/root_vfs_server: user/root_vfs_server.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -O2 -Wall -Wextra -Werror $< -o $@
+
+$(BUILD_DIR)/user/net_tcpip_server: user/net_tcpip_server.c
+	@mkdir -p $(dir $@)
+	$(MUSL_CC) -static -O2 -Wall -Wextra -Werror $< -o $@
+
 # --- BusyBox Initrd (initrds/busybox.cpio) ---
 BUSYBOX_VER := 1.36.1
 BUSYBOX_BIN := $(BUILD_DIR)/busybox-$(BUSYBOX_VER)/busybox
@@ -287,7 +297,7 @@ $(BUSYBOX_BIN):
 		sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config && \
 		$(MAKE) -j$$(nproc) CROSS_COMPILE=aarch64-linux-musl- CC="$(MUSL_CC)"
 
-$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(wildcard $(BUSYBOX_BIN))
+$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(ROOT_VFS_SRV_BIN) $(NET_TCPIP_SRV_BIN) $(wildcard $(BUSYBOX_BIN))
 	@rm -rf $(BUSYBOX_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(BUSYBOX_ROOTFS_DIR)/bin $(BUSYBOX_ROOTFS_DIR)/lib $(BUSYBOX_ROOTFS_DIR)/dev $(BUSYBOX_ROOTFS_DIR)/proc $(BUSYBOX_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BUSYBOX_ROOTFS_DIR)/init.txt
@@ -321,6 +331,12 @@ $(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_U
 	fi
 	@if [ -f "$(BUILD_DIR)/user/wl_client" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/wl_client $(BUSYBOX_ROOTFS_DIR)/bin/wl_client; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/root_vfs_server" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/root_vfs_server $(BUSYBOX_ROOTFS_DIR)/bin/root_vfs_server; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/net_tcpip_server" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/net_tcpip_server $(BUSYBOX_ROOTFS_DIR)/bin/net_tcpip_server; \
 	fi
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
 		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BUSYBOX_ROOTFS_DIR)/lib/libc.so && \
@@ -364,7 +380,7 @@ $(BASH_BIN):
 		$(MAKE) -j$$(nproc) && \
 		aarch64-linux-musl-strip bash
 
-$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(BASH_BIN)
+$(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(ROOT_VFS_SRV_BIN) $(NET_TCPIP_SRV_BIN) $(BASH_BIN)
 	@rm -rf $(BASH_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(BASH_ROOTFS_DIR)/bin $(BASH_ROOTFS_DIR)/lib $(BASH_ROOTFS_DIR)/dev $(BASH_ROOTFS_DIR)/proc $(BASH_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BASH_ROOTFS_DIR)/init.txt
@@ -398,6 +414,12 @@ $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER
 	fi
 	@if [ -f "$(BUILD_DIR)/user/wl_client" ]; then \
 		install -m 0755 $(BUILD_DIR)/user/wl_client $(BASH_ROOTFS_DIR)/bin/wl_client; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/root_vfs_server" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/root_vfs_server $(BASH_ROOTFS_DIR)/bin/root_vfs_server; \
+	fi
+	@if [ -f "$(BUILD_DIR)/user/net_tcpip_server" ]; then \
+		install -m 0755 $(BUILD_DIR)/user/net_tcpip_server $(BASH_ROOTFS_DIR)/bin/net_tcpip_server; \
 	fi
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
 		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BASH_ROOTFS_DIR)/lib/libc.so && \

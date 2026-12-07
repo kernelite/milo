@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "fs/File.hpp"
+#include "core/KernelHandle.hpp"
 #include "ipc/Endpoint.hpp"
 #include "process/Process.hpp"
 #include "uapi/service.hpp"
@@ -56,8 +56,8 @@ class SyscallRouter final {
                                                  Kernel::IPC::Endpoint* ep, uint64_t remote_handle,
                                                  uint32_t open_flags, uint32_t fd_flags,
                                                  bool is_socket) noexcept;
-    [[nodiscard]] static bool is_proxy_file(const Kernel::FS::File* file) noexcept;
-    [[nodiscard]] static bool is_proxy_socket(const Kernel::FS::File* file) noexcept;
+    [[nodiscard]] static bool is_proxy_handle(const Kernel::Core::KernelHandle* handle) noexcept;
+    [[nodiscard]] static bool is_proxy_socket(const Kernel::Core::KernelHandle* handle) noexcept;
     [[nodiscard]] static size_t active_proxy_handle_count() noexcept;
 
     // Server-backed socket routing (AF_INET/AF_INET6 via net.tcpip and proxy socket FDs)

@@ -107,8 +107,9 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
     }
 
     const bool is_anon = (flags & MAP_ANONYMOUS) != 0U;
-    Kernel::FS::File* backing_file = nullptr;
-    Kernel::FS::Inode* backing_inode = nullptr;
+    Kernel::Core::KernelHandle* backing_handle = nullptr;
+    Kernel::MM::MemoryObject* backing_obj = nullptr;
+    bool direct_mmap = false;
 
     if (is_anon) {
         if (static_cast<int64_t>(raw_fd) != -1 || offset != 0U) {
@@ -129,21 +130,15 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
         }
 
         const auto* const desc = proc->fds().at(static_cast<size_t>(raw_fd));
-        if (desc == nullptr || !desc->is_open() || desc->file() == nullptr) {
+        if (desc == nullptr || !desc->is_open() || desc->handle() == nullptr) {
             return ERR_EBADF;
         }
 
-        backing_file = desc->file();
-        backing_inode = backing_file->get_inode();
-        if (backing_inode == nullptr) {
-            return ERR_EBADF;
-        }
+        backing_handle = desc->handle();
+        backing_obj = backing_handle->backing_memory_object();
+        direct_mmap = backing_handle->requires_direct_mmap();
 
-        if (backing_inode->is_chr()) {
-            if (backing_file->get_f_ops() == nullptr ||
-                backing_file->get_f_ops()->mmap == nullptr) {
-                return ERR_ENODEV;
-            }
+        if (direct_mmap) {
             if (!has_shared) {
                 return ERR_EINVAL;
             }
@@ -151,14 +146,16 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
                 return ERR_EACCES;
             }
         } else {
+            if (backing_obj == nullptr) {
+                return ERR_ENODEV;
+            }
             if ((prot & PROT_READ) != 0U && !desc->is_readable()) {
                 return ERR_EACCES;
             }
             if ((prot & PROT_WRITE) != 0U && has_shared && !desc->is_writable()) {
                 return ERR_EACCES;
             }
-            if ((prot & PROT_WRITE) != 0U && has_shared && backing_inode->get_sb() != nullptr &&
-                backing_inode->get_sb()->is_read_only()) {
+            if ((prot & PROT_WRITE) != 0U && has_shared && backing_handle->is_read_only_backing()) {
                 return ERR_EROFS;
             }
         }
@@ -277,16 +274,13 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
         (flags & (MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS)) | (is_anon ? MAP_ANONYMOUS : 0ULL);
 
     if (!proc->address_space().add_vma(map_start, map_end, page_flags, prot, recorded_map_flags,
-                                       backing_inode, is_anon ? 0ULL : offset)) {
+                                       backing_obj, is_anon ? 0ULL : offset)) {
         return ERR_ENOMEM;
     }
 
-    if (!is_anon && backing_inode != nullptr && backing_inode->is_chr() &&
-        backing_file != nullptr && backing_file->get_f_ops() != nullptr &&
-        backing_file->get_f_ops()->mmap != nullptr) {
-        const int32_t mmap_rc =
-            backing_file->get_f_ops()->mmap(backing_file, proc->address_space(), map_start,
-                                            static_cast<size_t>(aligned_len), page_flags, offset);
+    if (!is_anon && direct_mmap && backing_handle != nullptr) {
+        const int32_t mmap_rc = backing_handle->mmap(
+            proc->address_space(), map_start, static_cast<size_t>(aligned_len), page_flags, offset);
         if (mmap_rc != 0) {
             (void)proc->address_space().unmap_vma_range(map_start, map_end);
             return mmap_rc;

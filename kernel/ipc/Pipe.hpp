@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "fs/Vfs.hpp"
+#include "core/KernelHandle.hpp"
 #include "process/wait_queue.hpp"
 
 #include <cstddef>
@@ -23,10 +23,10 @@ class Pipe final {
     Pipe(Pipe&&) = delete;
     Pipe& operator=(Pipe&&) = delete;
 
-    // Allocates a Pipe ring buffer backed by an anonymous VFS Inode and read/write File instances.
-    [[nodiscard]] static int32_t create_files(Kernel::FS::File** out_read_file,
-                                              Kernel::FS::File** out_write_file,
-                                              uint32_t extra_flags = 0U) noexcept;
+    // Allocates a Pipe ring buffer and read/write KernelHandle endpoints.
+    [[nodiscard]] static int32_t create_handles(Kernel::Core::KernelHandle** out_read_handle,
+                                                Kernel::Core::KernelHandle** out_write_handle,
+                                                uint32_t extra_flags = 0U) noexcept;
 
     [[nodiscard]] int64_t read(void* dst, size_t count, bool nonblock) noexcept;
     [[nodiscard]] int64_t write(const void* src, size_t count, bool nonblock) noexcept;
@@ -50,10 +50,10 @@ class Pipe final {
     uint8_t m_buffer[PIPE_BUF_SIZE]{};
 };
 
-[[nodiscard]] inline int32_t create_pipe_files(Kernel::FS::File** out_read_file,
-                                               Kernel::FS::File** out_write_file,
-                                               uint32_t extra_flags = 0U) noexcept {
-    return Pipe::create_files(out_read_file, out_write_file, extra_flags);
+[[nodiscard]] inline int32_t create_pipe_handles(Kernel::Core::KernelHandle** out_read_handle,
+                                                 Kernel::Core::KernelHandle** out_write_handle,
+                                                 uint32_t extra_flags = 0U) noexcept {
+    return Pipe::create_handles(out_read_handle, out_write_handle, extra_flags);
 }
 
 } // namespace Kernel::IPC

@@ -14,7 +14,6 @@ extern "C" void* memcpy(void* dest, const void* src, size_t count) noexcept;
 namespace {
 
 constexpr int64_t ERR_EFAULT = -14;
-Kernel::MM::AddressSpace::FilePageResolverFn g_default_file_page_resolver = nullptr;
 
 [[nodiscard]] const Kernel::MM::Vma* find_vma_for_root(uintptr_t root_paddr,
                                                        uintptr_t vaddr) noexcept {
@@ -36,16 +35,16 @@ Kernel::MM::AddressSpace::FilePageResolverFn g_default_file_page_resolver = null
 
 namespace Kernel::MM {
 
-void AddressSpace::retain_vma_inode(const Vma& vma) noexcept {
-    if (vma.inode != nullptr) {
-        vma.inode->retain();
+void AddressSpace::retain_vma_backing(const Vma& vma) noexcept {
+    if (vma.backing_obj != nullptr) {
+        vma.backing_obj->retain();
     }
 }
 
-void AddressSpace::release_vma_inode(Vma& vma) noexcept {
-    if (vma.inode != nullptr) {
-        vma.inode->release();
-        vma.inode = nullptr;
+void AddressSpace::release_vma_backing(Vma& vma) noexcept {
+    if (vma.backing_obj != nullptr) {
+        vma.backing_obj->release();
+        vma.backing_obj = nullptr;
     }
 }
 
@@ -75,7 +74,7 @@ void AddressSpace::clear_vmas() noexcept {
         const uintptr_t page_mask = page_size - 1U;
 
         for (size_t idx = 0U; idx < m_vma_count; ++idx) {
-            if (m_vmas[idx].inode != nullptr &&
+            if (m_vmas[idx].backing_obj != nullptr &&
                 (m_vmas[idx].map_flags & Kernel::UAPI::MAP_SHARED) != 0ULL) {
                 for (uintptr_t page_vaddr = m_vmas[idx].start_vaddr;
                      page_vaddr < m_vmas[idx].end_vaddr; page_vaddr += page_size) {
@@ -87,7 +86,7 @@ void AddressSpace::clear_vmas() noexcept {
                     }
                 }
             }
-            release_vma_inode(m_vmas[idx]);
+            release_vma_backing(m_vmas[idx]);
             m_vmas[idx] = Vma{};
         }
         Kernel::MM::free_frame(virt_to_phys(reinterpret_cast<uintptr_t>(m_vmas)));
@@ -97,7 +96,7 @@ void AddressSpace::clear_vmas() noexcept {
 }
 
 bool AddressSpace::add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::PageFlags flags,
-                           uint64_t prot, uint64_t map_flags, Kernel::FS::Inode* backing_inode,
+                           uint64_t prot, uint64_t map_flags, MemoryObject* backing_obj,
                            uint64_t file_offset) noexcept {
     if (start_vaddr >= end_vaddr || m_vma_count >= MAX_VMAS) {
         return false;
@@ -140,10 +139,10 @@ bool AddressSpace::add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::Page
         .page_flags = flags,
         .prot = prot,
         .map_flags = map_flags,
-        .inode = backing_inode,
+        .backing_obj = backing_obj,
         .file_offset = file_offset,
     };
-    retain_vma_inode(entry);
+    retain_vma_backing(entry);
     m_vmas[insert_idx] = entry;
     ++m_vma_count;
     return true;
@@ -204,10 +203,10 @@ bool AddressSpace::unmap_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr) n
                 .page_flags = cur.page_flags,
                 .prot = cur.prot,
                 .map_flags = cur.map_flags,
-                .inode = cur.inode,
+                .backing_obj = cur.backing_obj,
                 .file_offset = cur.file_offset + static_cast<uint64_t>(end_vaddr - cur.start_vaddr),
             };
-            retain_vma_inode(tail_vma);
+            retain_vma_backing(tail_vma);
 
             m_vmas[idx].end_vaddr = start_vaddr;
 
@@ -234,7 +233,7 @@ bool AddressSpace::unmap_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr) n
             continue;
         }
 
-        release_vma_inode(m_vmas[idx]);
+        release_vma_backing(m_vmas[idx]);
         for (size_t shift = idx; shift + 1U < m_vma_count; ++shift) {
             m_vmas[shift] = m_vmas[shift + 1U];
         }
@@ -277,7 +276,7 @@ bool AddressSpace::protect_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
                 .page_flags = new_flags,
                 .prot = new_prot,
                 .map_flags = cur.map_flags,
-                .inode = cur.inode,
+                .backing_obj = cur.backing_obj,
                 .file_offset =
                     cur.file_offset + static_cast<uint64_t>(start_vaddr - cur.start_vaddr),
             };
@@ -287,11 +286,11 @@ bool AddressSpace::protect_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
                 .page_flags = cur.page_flags,
                 .prot = cur.prot,
                 .map_flags = cur.map_flags,
-                .inode = cur.inode,
+                .backing_obj = cur.backing_obj,
                 .file_offset = cur.file_offset + static_cast<uint64_t>(end_vaddr - cur.start_vaddr),
             };
-            retain_vma_inode(mid_vma);
-            retain_vma_inode(tail_vma);
+            retain_vma_backing(mid_vma);
+            retain_vma_backing(tail_vma);
 
             m_vmas[idx].end_vaddr = start_vaddr;
 
@@ -316,10 +315,10 @@ bool AddressSpace::protect_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
                 .page_flags = new_flags,
                 .prot = new_prot,
                 .map_flags = cur.map_flags,
-                .inode = cur.inode,
+                .backing_obj = cur.backing_obj,
                 .file_offset = cur.file_offset,
             };
-            retain_vma_inode(head_vma);
+            retain_vma_backing(head_vma);
 
             m_vmas[idx].start_vaddr = end_vaddr;
             m_vmas[idx].file_offset =
@@ -345,11 +344,11 @@ bool AddressSpace::protect_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
                 .page_flags = new_flags,
                 .prot = new_prot,
                 .map_flags = cur.map_flags,
-                .inode = cur.inode,
+                .backing_obj = cur.backing_obj,
                 .file_offset =
                     cur.file_offset + static_cast<uint64_t>(start_vaddr - cur.start_vaddr),
             };
-            retain_vma_inode(tail_vma);
+            retain_vma_backing(tail_vma);
 
             m_vmas[idx].end_vaddr = start_vaddr;
 
@@ -429,14 +428,6 @@ bool AddressSpace::protect_user_page(uintptr_t vaddr, HAL::PageFlags flags) cons
     return HAL::AddressSpaceBackend::protect_user_page(m_root_paddr, vaddr, flags);
 }
 
-void AddressSpace::set_default_file_page_resolver(FilePageResolverFn resolver) noexcept {
-    g_default_file_page_resolver = resolver;
-}
-
-AddressSpace::FilePageResolverFn AddressSpace::default_file_page_resolver() noexcept {
-    return g_default_file_page_resolver;
-}
-
 bool AddressSpace::resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vaddr,
                                             bool require_write, bool require_exec,
                                             uintptr_t& out_paddr) noexcept {
@@ -446,7 +437,7 @@ bool AddressSpace::resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vadd
     }
 
     const Vma* const vma = find_vma_for_root(root_paddr, vaddr);
-    if (vma == nullptr || !vma->is_file_backed() || vma->inode == nullptr) {
+    if (vma == nullptr || !vma->is_file_backed() || vma->backing_obj == nullptr) {
         return false;
     }
 
@@ -470,13 +461,8 @@ bool AddressSpace::resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vadd
         vma->file_offset + static_cast<uint64_t>(aligned_vaddr - vma->start_vaddr);
 
     uintptr_t cached_paddr = 0U;
-    int32_t pc_rc = Kernel::FS::kEinval;
-    if (vma->inode->get_i_ops() != nullptr && vma->inode->get_i_ops()->get_page != nullptr) {
-        pc_rc = vma->inode->get_i_ops()->get_page(vma->inode, page_offset, page_size, cached_paddr);
-    } else if (g_default_file_page_resolver != nullptr) {
-        pc_rc = g_default_file_page_resolver(vma->inode, page_offset, page_size, cached_paddr);
-    }
-    if (pc_rc != Kernel::FS::kOk || cached_paddr == 0U) {
+    const int32_t pc_rc = vma->backing_obj->resolve_page(page_offset, page_size, cached_paddr);
+    if (pc_rc != 0 || cached_paddr == 0U) {
         return false;
     }
 
@@ -637,7 +623,7 @@ Result<AddressSpace, AddressSpaceError> AddressSpace::clone() const noexcept {
         for (size_t idx = 0U; idx < m_vma_count; ++idx) {
             const Vma& src_vma = m_vmas[idx];
             if (!dst_space.add_vma(src_vma.start_vaddr, src_vma.end_vaddr, src_vma.page_flags,
-                                   src_vma.prot, src_vma.map_flags, src_vma.inode,
+                                   src_vma.prot, src_vma.map_flags, src_vma.backing_obj,
                                    src_vma.file_offset)) {
                 return AddressSpaceError::OutOfMemory;
             }

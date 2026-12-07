@@ -227,7 +227,7 @@ TEST_CASE("SHM grant/attach maps identical physical pages across distinct Addres
     // Close client FD & unmap client before server finishes: server mapping stays valid!
     Kernel::Process::Process::set_current(client);
     client->fds().close(static_cast<size_t>(cli_fd));
-    CHECK(client->fds().get_file(static_cast<size_t>(cli_fd)) == nullptr);
+    CHECK(client->fds().get_handle(static_cast<size_t>(cli_fd)) == nullptr);
     CHECK(Kernel::Syscalls::sys_milo_shm_unmap(cli_va, 8192ULL) == 0);
 
     std::memset(observed, 0, sizeof(observed));
@@ -348,13 +348,13 @@ TEST_CASE("SHM syscalls enforce W^X, bounds, and invalid handle errors", "[ipc][
     CHECK(Kernel::Syscalls::sys_milo_shm_attach(0x9999ULL, 0U) == ERR_ENOENT);
     CHECK(Kernel::Syscalls::sys_milo_shm_stat(fd, 0U) == ERR_EFAULT);
 
-    Kernel::FS::File* pipe_r = nullptr;
-    Kernel::FS::File* pipe_w = nullptr;
-    REQUIRE(Kernel::IPC::create_pipe_files(&pipe_r, &pipe_w) == Kernel::FS::kOk);
+    Kernel::Core::KernelHandle* pipe_r = nullptr;
+    Kernel::Core::KernelHandle* pipe_w = nullptr;
+    REQUIRE(Kernel::IPC::create_pipe_handles(&pipe_r, &pipe_w) == 0);
     const int pipe_fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
     REQUIRE(pipe_fd >= 0);
     REQUIRE(proc->fds().install(static_cast<size_t>(pipe_fd), pipe_r, 0U));
-    (void)Kernel::FS::vfs_close(pipe_w);
+    pipe_w->release();
     CHECK(Kernel::Syscalls::sys_milo_shm_map(pipe_fd, 0U, PROT_READ, 0ULL, 4096ULL) == ERR_EINVAL);
 
     // W^X: PROT_EXEC rejected, PROT_NONE rejected, unaligned offset and OOB length rejected

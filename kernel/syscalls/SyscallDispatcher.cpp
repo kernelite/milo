@@ -103,6 +103,44 @@ constexpr uint64_t SYS_FACCESSAT2 = 439U;
 
 } // namespace
 
+#if !MILO_ENABLE_VFS
+namespace {
+
+int64_t sys_openat_route_only(int32_t dirfd, uintptr_t user_pathname, uint64_t flags,
+                              uint64_t mode) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EBADF;
+    }
+    if (dirfd != AT_FDCWD) {
+        return ERR_ENOSYS;
+    }
+    char raw_path[Kernel::Process::MAX_PATH_LEN]{};
+    size_t path_len = 0U;
+    const int64_t copy_res = copy_user_cstring(proc->address_space().root_paddr(), user_pathname,
+                                               raw_path, sizeof(raw_path), path_len);
+    if (copy_res < 0) {
+        return copy_res;
+    }
+    char canon_path[Kernel::Process::MAX_PATH_LEN]{};
+    if (!normalize_vfs_path(proc->cwd(), raw_path, canon_path, sizeof(canon_path))) {
+        return ERR_ENOENT;
+    }
+    int64_t routed_res = 0;
+    const uint32_t acc = static_cast<uint32_t>(flags & 0x3ULL);
+    const uint32_t vfs_flags = (acc <= 2U) ? (acc + 1U) : Kernel::Core::kHandleReadOnly;
+    const uint32_t fd_flags =
+        ((flags & 0x80000ULL) != 0ULL) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
+    if (SyscallRouter::try_route_openat(*proc, canon_path, vfs_flags, static_cast<uint32_t>(mode),
+                                        fd_flags, routed_res)) {
+        return routed_res;
+    }
+    return ERR_ENOSYS;
+}
+
+} // namespace
+#endif // !MILO_ENABLE_VFS
+
 class SyscallDispatcher : public HAL::TrapHandler {
   public:
     constexpr SyscallDispatcher() = default;
@@ -118,10 +156,12 @@ class SyscallDispatcher : public HAL::TrapHandler {
         int64_t ret_val = ERR_ENOSYS;
 
         switch (syscall_num) {
+#if MILO_ENABLE_VFS
         case SYS_GETCWD:
             ret_val = sys_getcwd(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                  cpu.get_syscall_arg(ctx, 1U));
             break;
+#endif
 
         case SYS_EVENTFD2:
             ret_val = sys_eventfd2(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)),
@@ -168,6 +208,7 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
             break;
 
+#if MILO_ENABLE_VFS
         case SYS_FACCESSAT:
             ret_val = sys_faccessat(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
@@ -248,12 +289,20 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                  static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
                                  static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U)));
             break;
+#endif
 
         case SYS_OPENAT:
+#if MILO_ENABLE_VFS
             ret_val = sys_openat(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
                 cpu.get_syscall_arg(ctx, 3U));
+#else
+            ret_val = sys_openat_route_only(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
+                cpu.get_syscall_arg(ctx, 3U));
+#endif
             break;
 
         case SYS_CLOSE:
@@ -265,11 +314,13 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                 cpu.get_syscall_arg(ctx, 1U));
             break;
 
+#if MILO_ENABLE_VFS
         case SYS_GETDENTS64:
             ret_val = sys_getdents64(cpu.get_syscall_arg(ctx, 0U),
                                      static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
                                      cpu.get_syscall_arg(ctx, 2U));
             break;
+#endif
 
         case SYS_LSEEK:
             ret_val = sys_lseek(cpu.get_syscall_arg(ctx, 0U),
@@ -312,6 +363,7 @@ class SyscallDispatcher : public HAL::TrapHandler {
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)), cpu.get_syscall_arg(ctx, 4U));
             break;
 
+#if MILO_ENABLE_VFS
         case SYS_READLINKAT:
             ret_val = sys_readlinkat(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
@@ -330,6 +382,7 @@ class SyscallDispatcher : public HAL::TrapHandler {
             ret_val = sys_fstat(cpu.get_syscall_arg(ctx, 0U),
                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
             break;
+#endif
 
         case SYS_FSYNC:
             ret_val = sys_fsync(cpu.get_syscall_arg(ctx, 0U), 0);
@@ -359,12 +412,14 @@ class SyscallDispatcher : public HAL::TrapHandler {
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
             break;
 
+#if MILO_ENABLE_VFS
         case SYS_UTIMENSAT:
             ret_val = sys_utimensat(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)), cpu.get_syscall_arg(ctx, 3U));
             break;
+#endif
 
         case SYS_EXIT:
             sys_exit(cpu.get_syscall_arg(ctx, 0U));
@@ -585,10 +640,12 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                     cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U));
             break;
 
+#if MILO_ENABLE_VFS
         case SYS_MEMFD_CREATE:
             ret_val = sys_memfd_create(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                        static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
             break;
+#endif
 
         case SYS_MILO_IPC_CREATE:
             ret_val = sys_milo_ipc_create(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)));

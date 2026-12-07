@@ -260,9 +260,10 @@ TEST_CASE("Device delegation syscalls handle MMIO mapping, level-IRQ mask/ack, a
     CHECK(info.total_irqs == 1ULL);
 
     // Poll reports POLLIN while IRQ is pending
-    Kernel::FS::File* const dev_file = drv->fds().get_file(static_cast<uint64_t>(dev_fd));
-    REQUIRE(dev_file != nullptr);
-    auto* const grant_obj = DeviceGrant::from_file(dev_file);
+    Kernel::Core::KernelHandle* const dev_handle =
+        drv->fds().get_handle(static_cast<uint64_t>(dev_fd));
+    REQUIRE(dev_handle != nullptr);
+    auto* const grant_obj = DeviceGrant::from_handle(dev_handle);
     REQUIRE(grant_obj != nullptr);
     CHECK(grant_obj->poll(POLLIN) == POLLIN);
 

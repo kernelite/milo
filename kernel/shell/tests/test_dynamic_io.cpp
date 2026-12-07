@@ -50,25 +50,25 @@ void cmd_test_dynamic_io() noexcept {
             break;
         }
 
-        Kernel::FS::File* read_file = nullptr;
-        Kernel::FS::File* write_file = nullptr;
-        if (Kernel::IPC::create_pipe_files(&read_file, &write_file) != Kernel::FS::kOk) {
+        Kernel::Core::KernelHandle* read_handle = nullptr;
+        Kernel::Core::KernelHandle* write_handle = nullptr;
+        if (Kernel::IPC::create_pipe_handles(&read_handle, &write_handle) != 0) {
             pipes_ok = false;
             break;
         }
 
-        (void)proc->fds().install(static_cast<size_t>(rfd), read_file, 0U);
+        (void)proc->fds().install(static_cast<size_t>(rfd), read_handle, 0U);
 
         const int wfd =
             proc->fds().allocate(proc->rlim_nofile().rlim_cur, static_cast<size_t>(rfd) + 1U);
         if (wfd < 0) {
             proc->fds().close(static_cast<size_t>(rfd));
-            (void)Kernel::FS::vfs_close(write_file);
+            write_handle->release();
             pipes_ok = false;
             break;
         }
 
-        (void)proc->fds().install(static_cast<size_t>(wfd), write_file, 0U);
+        (void)proc->fds().install(static_cast<size_t>(wfd), write_handle, 0U);
         read_fds[i] = rfd;
         write_fds[i] = wfd;
     }

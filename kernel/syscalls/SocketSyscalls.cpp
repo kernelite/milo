@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#include "fs/Vfs.hpp"
 #include "ipc/ServiceRegistry.hpp"
 #include "net/af_unix.hpp"
 #include "syscalls/SyscallInternal.hpp"
@@ -41,7 +42,7 @@ constexpr uint64_t kSysRecvmsg = 212U;
 constexpr uint64_t kSysAccept4 = 242U;
 
 [[nodiscard]] bool is_proc_proxy_socket(Kernel::Process::Process& proc, uint64_t raw_fd) noexcept {
-    return SyscallRouter::is_proxy_socket(proc.fds().get_file(raw_fd));
+    return SyscallRouter::is_proxy_socket(proc.fds().get_handle(raw_fd));
 }
 
 int64_t lookup_socket(Kernel::Process::Process& proc, uint64_t raw_fd,
@@ -50,11 +51,12 @@ int64_t lookup_socket(Kernel::Process::Process& proc, uint64_t raw_fd,
     out_sock = nullptr;
     const auto fd_idx = static_cast<size_t>(raw_fd);
     const auto* const desc = proc.fds().at(fd_idx);
-    if (desc == nullptr || !desc->is_open() || desc->file() == nullptr) {
+    Kernel::FS::File* const file = (desc != nullptr && desc->is_open())
+                                       ? Kernel::FS::File::from_handle(desc->handle())
+                                       : nullptr;
+    if (file == nullptr) {
         return ERR_EBADF;
     }
-
-    Kernel::FS::File* const file = desc->file();
     if (file->get_f_ops() != &Kernel::Net::unix_socket_file_ops() ||
         file->get_private_data() == nullptr) {
         return ERR_ENOTSOCK;
@@ -890,7 +892,7 @@ namespace {
 void release_rights_batch_files(Kernel::Net::UnixRightsBatch& batch) noexcept {
     for (size_t idx = 0U; idx < batch.count && idx < Kernel::Net::kUnixMaxRightsPerMsg; ++idx) {
         if (batch.files[idx] != nullptr) {
-            (void)Kernel::FS::vfs_close(batch.files[idx]);
+            batch.files[idx]->release();
             batch.files[idx] = nullptr;
         }
     }
@@ -943,7 +945,8 @@ int64_t parse_scm_rights_from_user(Kernel::Process::Process& proc, uintptr_t roo
                     release_rights_batch_files(out_rights);
                     return ERR_EBADF;
                 }
-                Kernel::FS::File* const file = proc.fds().get_file(static_cast<uint64_t>(raw_fd));
+                Kernel::Core::KernelHandle* const file =
+                    proc.fds().get_handle(static_cast<uint64_t>(raw_fd));
                 if (file == nullptr) {
                     release_rights_batch_files(out_rights);
                     return ERR_EBADF;

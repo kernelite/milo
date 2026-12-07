@@ -4,7 +4,6 @@
 #include "ipc/DeviceGrant.hpp"
 
 #include "drivers/irq/gicv2.hpp"
-#include "fs/Vfs.hpp"
 #include "hal/cpu.hpp"
 #include "hal/platform.hpp"
 #include "mm/AddressSpace.hpp"
@@ -13,6 +12,7 @@
 #include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
 #include "uapi/errno.hpp"
+#include "uapi/event.hpp"
 #include "uapi/ipc.hpp"
 #include "uapi/sys.hpp"
 
@@ -28,9 +28,6 @@ DeviceGrant* g_dev_list_head = nullptr;
 DeviceGrant* g_dev_list_tail = nullptr;
 size_t g_dev_count = 0U;
 uint64_t g_next_dev_grant_id = 1ULL;
-
-Kernel::FS::Superblock g_dev_sb{};
-bool g_dev_sb_initialized = false;
 
 class DeviceGrantRefGuard final {
   public:
@@ -86,113 +83,98 @@ void yield_or_poll_once() noexcept {
     }
 }
 
-void dev_destroy_inode(Kernel::FS::Inode* inode) noexcept {
-    if (inode == nullptr) {
-        return;
-    }
-    auto* const grant = static_cast<DeviceGrant*>(inode->get_fs_private());
-    inode->reset();
-    if (grant != nullptr) {
-        grant->release();
-    }
-}
-
-int32_t dev_file_release(Kernel::FS::Inode* /*inode*/, Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::FS::kOk;
-    }
-    auto* const grant = static_cast<DeviceGrant*>(file->get_private_data());
-    file->set_private_data(nullptr);
-    grant->revoke();
-    return Kernel::FS::kOk;
-}
-
-int64_t dev_file_lseek(Kernel::FS::File* /*file*/, int64_t /*offset*/,
-                       Kernel::FS::SeekWhence /*whence*/) noexcept {
-    return Kernel::FS::kEspipe;
-}
-
-int16_t dev_file_poll(Kernel::FS::File* file, int16_t events) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::UAPI::POLLNVAL;
-    }
-    const auto* const grant = static_cast<const DeviceGrant*>(file->get_private_data());
-    return grant->poll(events);
-}
-
-int32_t dev_file_mmap(Kernel::FS::File* file, Kernel::MM::AddressSpace& adrsp, uintptr_t map_start,
-                      size_t length, HAL::PageFlags page_flags, uint64_t offset) noexcept {
-    if (file == nullptr || file->get_private_data() == nullptr) {
-        return Kernel::FS::kEbadf;
-    }
-    auto* const grant = static_cast<DeviceGrant*>(file->get_private_data());
-    if (grant->is_revoked()) {
-        return static_cast<int32_t>(Kernel::UAPI::ERR_EPIPE);
-    }
-    if (grant->mmio_size() == 0U || grant->mmio_paddr() == 0U) {
-        return static_cast<int32_t>(Kernel::UAPI::ERR_ENODEV);
-    }
-    if (HAL::has_flag(page_flags, HAL::PageFlags::Execute)) {
-        return Kernel::FS::kEinval;
-    }
-    if (grant->is_mmio_readonly() && HAL::has_flag(page_flags, HAL::PageFlags::Write)) {
-        return Kernel::FS::kEacces;
-    }
-
-    const size_t page_size = HAL::get_platform_info().page_size;
-    if (page_size == 0U || length == 0U || (offset % page_size) != 0ULL ||
-        (length % page_size) != 0U || offset > grant->mmio_size() ||
-        length > (grant->mmio_size() - offset)) {
-        return Kernel::FS::kEinval;
-    }
-
-    const HAL::PageFlags dev_flags =
-        page_flags | HAL::PageFlags::User | HAL::PageFlags::Device | HAL::PageFlags::Shared;
-    size_t mapped_bytes = 0U;
-    for (size_t off = 0U; off < length; off += page_size) {
-        const uintptr_t va = map_start + off;
-        const uintptr_t pa = grant->mmio_paddr() + static_cast<uintptr_t>(offset) + off;
-        if (!adrsp.map_user_page(va, pa, dev_flags)) {
-            for (size_t undo = 0U; undo < mapped_bytes; undo += page_size) {
-                (void)adrsp.unmap_user_page(map_start + undo);
-            }
-            return Kernel::FS::kEnomem;
+class DeviceGrantHandle final : public Kernel::Core::KernelHandle {
+  public:
+    DeviceGrantHandle(DeviceGrant* grant, uint32_t open_flags) noexcept : m_grant(grant) {
+        if (m_grant != nullptr) {
+            m_grant->retain();
+            const uint32_t acc = m_grant->is_mmio_readonly() ? Kernel::Core::kHandleReadOnly
+                                                             : Kernel::Core::kHandleReadWrite;
+            m_open_flags = acc | (open_flags & Kernel::Core::kHandleNonBlock);
         }
-        mapped_bytes += page_size;
     }
-    return Kernel::FS::kOk;
-}
-
-const Kernel::FS::SuperblockOperations kDevSbOps{
-    .destroy_inode = dev_destroy_inode,
-};
-
-const Kernel::FS::FileOperations kDevFileOps{
-    .read = nullptr,
-    .write = nullptr,
-    .open = nullptr,
-    .release = dev_file_release,
-    .lseek = dev_file_lseek,
-    .ioctl = nullptr,
-    .fsync = nullptr,
-    .readdir = nullptr,
-    .poll = dev_file_poll,
-    .mmap = dev_file_mmap,
-};
-
-Kernel::FS::Superblock* ensure_dev_superblock() noexcept {
-    const Sync::IrqGuard irq_guard;
-    if (!g_dev_sb_initialized || !g_dev_sb.is_active()) {
-        g_dev_sb.reset();
-        g_dev_sb.set_fs_type("devgrant");
-        g_dev_sb.set_block_size(static_cast<uint32_t>(HAL::get_platform_info().page_size));
-        g_dev_sb.set_flags(0U);
-        g_dev_sb.set_ops(&kDevSbOps);
-        g_dev_sb.set_active(true);
-        g_dev_sb_initialized = true;
+    ~DeviceGrantHandle() noexcept override {
+        if (m_grant != nullptr) {
+            m_grant->revoke();
+            // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDelete)
+            m_grant->release();
+            m_grant = nullptr;
+        }
     }
-    return &g_dev_sb;
-}
+
+    DeviceGrantHandle(const DeviceGrantHandle&) = delete;
+    DeviceGrantHandle& operator=(const DeviceGrantHandle&) = delete;
+    DeviceGrantHandle(DeviceGrantHandle&&) = delete;
+    DeviceGrantHandle& operator=(DeviceGrantHandle&&) = delete;
+
+    void retain() noexcept override { m_refs.fetch_add(1U, std::memory_order_relaxed); }
+    void release() noexcept override {
+        if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+            delete this;
+        }
+    }
+
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::DeviceGrant;
+    }
+    [[nodiscard]] uint32_t open_flags() const noexcept override { return m_open_flags; }
+    void set_status_flags(uint32_t status_flags) noexcept override {
+        m_open_flags = (m_open_flags & ~Kernel::Core::kHandleNonBlock) |
+                       (status_flags & Kernel::Core::kHandleNonBlock);
+    }
+    [[nodiscard]] int16_t poll(int16_t events) noexcept override {
+        return (m_grant != nullptr) ? m_grant->poll(events) : Kernel::UAPI::POLLNVAL;
+    }
+    [[nodiscard]] bool requires_direct_mmap() const noexcept override { return true; }
+    [[nodiscard]] int32_t mmap(Kernel::MM::AddressSpace& adrsp, uintptr_t map_start, size_t length,
+                               HAL::PageFlags page_flags, uint64_t offset) noexcept override {
+        if (m_grant == nullptr) {
+            return static_cast<int32_t>(Kernel::UAPI::ERR_EBADF);
+        }
+        if (m_grant->is_revoked()) {
+            return static_cast<int32_t>(Kernel::UAPI::ERR_EPIPE);
+        }
+        if (m_grant->mmio_size() == 0U || m_grant->mmio_paddr() == 0U) {
+            return static_cast<int32_t>(Kernel::UAPI::ERR_ENODEV);
+        }
+        if (HAL::has_flag(page_flags, HAL::PageFlags::Execute)) {
+            return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
+        }
+        if (m_grant->is_mmio_readonly() && HAL::has_flag(page_flags, HAL::PageFlags::Write)) {
+            return static_cast<int32_t>(Kernel::UAPI::ERR_EACCES);
+        }
+
+        const size_t page_size = HAL::get_platform_info().page_size;
+        if (page_size == 0U || length == 0U || (offset % page_size) != 0ULL ||
+            (length % page_size) != 0U || offset > m_grant->mmio_size() ||
+            length > (m_grant->mmio_size() - offset)) {
+            return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
+        }
+
+        const HAL::PageFlags dev_flags =
+            page_flags | HAL::PageFlags::User | HAL::PageFlags::Device | HAL::PageFlags::Shared;
+        size_t mapped_bytes = 0U;
+        for (size_t off = 0U; off < length; off += page_size) {
+            const uintptr_t va = map_start + off;
+            const uintptr_t pa = m_grant->mmio_paddr() + static_cast<uintptr_t>(offset) + off;
+            if (!adrsp.map_user_page(va, pa, dev_flags)) {
+                for (size_t undo = 0U; undo < mapped_bytes; undo += page_size) {
+                    (void)adrsp.unmap_user_page(map_start + undo);
+                }
+                return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
+            }
+            mapped_bytes += page_size;
+        }
+        return 0;
+    }
+
+    [[nodiscard]] DeviceGrant* grant() const noexcept { return m_grant; }
+
+  private:
+    std::atomic<uint32_t> m_refs{1U};
+    DeviceGrant* m_grant{nullptr};
+    uint32_t m_open_flags{Kernel::Core::kHandleReadWrite};
+};
 
 } // namespace
 
@@ -362,11 +344,12 @@ DeviceGrant* DeviceGrant::find_by_id(uint64_t grant_id) noexcept {
     return nullptr;
 }
 
-DeviceGrant* DeviceGrant::from_file(Kernel::FS::File* file) noexcept {
-    if (file == nullptr || file->get_f_ops() != &kDevFileOps) {
+DeviceGrant* DeviceGrant::from_handle(Kernel::Core::KernelHandle* handle) noexcept {
+    if (handle == nullptr || handle->handle_kind() != Kernel::Core::HandleKind::DeviceGrant) {
         return nullptr;
     }
-    return static_cast<DeviceGrant*>(file->get_private_data());
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+    return static_cast<DeviceGrantHandle*>(handle)->grant();
 }
 
 void DeviceGrant::retain() noexcept {
@@ -403,12 +386,12 @@ void DeviceGrant::handle_irq_locked(uint32_t irq) noexcept {
     m_irq_wq.wake_one();
 }
 
-int32_t DeviceGrant::claim_file(uint32_t caller_pid, uint32_t open_flags,
-                                Kernel::FS::File** out_file) noexcept {
-    if (out_file == nullptr) {
-        return Kernel::FS::kEinval;
+int32_t DeviceGrant::claim_handle(uint32_t caller_pid, uint32_t open_flags,
+                                  Kernel::Core::KernelHandle** out_handle) noexcept {
+    if (out_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
     }
-    *out_file = nullptr;
+    *out_handle = nullptr;
 
     {
         const Sync::IrqGuard irq_guard;
@@ -416,7 +399,7 @@ int32_t DeviceGrant::claim_file(uint32_t caller_pid, uint32_t open_flags,
             return static_cast<int32_t>(Kernel::UAPI::ERR_EPIPE);
         }
         if (m_owner_pid != 0U && caller_pid != m_owner_pid) {
-            return Kernel::FS::kEacces;
+            return static_cast<int32_t>(Kernel::UAPI::ERR_EACCES);
         }
         if (m_claimed) {
             return static_cast<int32_t>(Kernel::UAPI::ERR_EBUSY);
@@ -434,47 +417,19 @@ int32_t DeviceGrant::claim_file(uint32_t caller_pid, uint32_t open_flags,
         m_claimed = true;
     }
 
-    Kernel::FS::Superblock* const sb = ensure_dev_superblock();
-    auto* const inode = Kernel::FS::vfs_alloc_inode(sb);
-    if (inode == nullptr) {
+    auto* const handle = new (std::nothrow) DeviceGrantHandle(this, open_flags);
+    if (handle == nullptr) {
         const Sync::IrqGuard irq_guard;
         if (m_irq_bound) {
             (void)HAL::Platform::irq_unregister_handler(m_irq_line);
             m_irq_bound = false;
         }
         m_claimed = false;
-        return Kernel::FS::kEnomem;
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
     }
 
-    retain(); // Owned by Inode until dev_destroy_inode()
-    inode->set_ino(m_id);
-    inode->set_mode(Kernel::FS::kModeChr | 0600U);
-    inode->set_size(m_mmio_size);
-    inode->set_f_ops(&kDevFileOps);
-    inode->set_fs_private(this);
-
-    auto* const file = Kernel::FS::vfs_alloc_file();
-    if (file == nullptr) {
-        {
-            const Sync::IrqGuard irq_guard;
-            if (m_irq_bound) {
-                (void)HAL::Platform::irq_unregister_handler(m_irq_line);
-                m_irq_bound = false;
-            }
-            m_claimed = false;
-        }
-        inode->release(); // Drops Inode's grant ref
-        return Kernel::FS::kEnfile;
-    }
-
-    const uint32_t acc_flags =
-        is_mmio_readonly() ? Kernel::FS::kOpenReadOnly : Kernel::FS::kOpenReadWrite;
-    file->set_inode(inode);
-    file->set_flags(acc_flags | (open_flags & Kernel::FS::kOpenNonBlock));
-    file->set_f_ops(&kDevFileOps);
-    file->set_private_data(this);
-    *out_file = file;
-    return Kernel::FS::kOk;
+    *out_handle = handle;
+    return 0;
 }
 
 int64_t DeviceGrant::wait_irq(uint64_t timeout_ns) noexcept {
@@ -655,8 +610,6 @@ void DeviceGrant::reset_registry() noexcept {
         }
         head->revoke();
     }
-    const Sync::IrqGuard irq_guard;
-    g_dev_sb_initialized = false;
 }
 
 } // namespace Kernel::IPC

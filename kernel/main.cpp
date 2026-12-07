@@ -2,14 +2,19 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "boot/fdt.hpp"
+#include "boot/initrd_cpio.hpp"
+#include "core/KernelHandle.hpp"
 #include "core/log.hpp"
 #include "core/subsystems.hpp"
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "hal/platform.hpp"
+#include "ipc/ServiceRegistry.hpp"
+#include "mm/AddressSpace.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
+#include "process/Process.hpp"
 #include "process/scheduler.hpp"
 
 #include <cstddef>
@@ -17,6 +22,55 @@
 
 uintptr_t g_dtb_paddr = 0;
 Kernel::Boot::InitrdLocation g_initrd_loc{};
+
+namespace {
+
+class UartConsoleHandle final : public Kernel::Core::KernelHandle {
+  public:
+    void retain() noexcept override { __atomic_add_fetch(&m_refs, 1U, __ATOMIC_RELAXED); }
+    void release() noexcept override { (void)__atomic_sub_fetch(&m_refs, 1U, __ATOMIC_ACQ_REL); }
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::Generic;
+    }
+    [[nodiscard]] bool is_active() const noexcept override { return true; }
+    [[nodiscard]] uint32_t open_flags() const noexcept override {
+        return Kernel::Core::kHandleReadWrite;
+    }
+    void set_status_flags(uint32_t /*flags*/) noexcept override {}
+    [[nodiscard]] bool is_tty() const noexcept override { return true; }
+    [[nodiscard]] int64_t read(void* /*buf*/, size_t /*count*/) noexcept override { return 0; }
+    [[nodiscard]] int64_t write(const void* buf, size_t count) noexcept override {
+        auto& console = HAL::get_console();
+        const auto* const chars = static_cast<const char*>(buf);
+        for (size_t i = 0U; i < count; ++i) {
+            if (chars[i] == '\n') {
+                console.putc('\r');
+            }
+            console.putc(chars[i]);
+        }
+        return static_cast<int64_t>(count);
+    }
+    [[nodiscard]] int32_t ioctl(uint64_t /*req*/, uint64_t /*arg*/) noexcept override { return 0; }
+    [[nodiscard]] int16_t poll(int16_t events) noexcept override {
+        return static_cast<int16_t>(static_cast<uint16_t>(events) & 0x0004U);
+    }
+
+  private:
+    uint32_t m_refs{1U};
+};
+
+UartConsoleHandle g_minimal_console_handle{};
+
+void install_minimal_stdio(Kernel::Process::Process& proc) noexcept {
+    for (size_t fd = 0U; fd < 3U; ++fd) {
+        if (proc.fds().get_handle(fd) == nullptr) {
+            g_minimal_console_handle.retain();
+            (void)proc.fds().install(fd, &g_minimal_console_handle, 0U);
+        }
+    }
+}
+
+} // namespace
 
 extern "C" {
 extern char _text_start[];
@@ -87,6 +141,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     // Stage 6: Kernel Slab & Compound Heap Allocator Initialization
     Kernel::MM::heap_init();
     Kernel::Log::info("kernel", "Kernel Heap Allocator initialized.");
+    Kernel::IPC::ServiceRegistry::set_initrd(&g_initrd_loc);
 
     const Kernel::Core::BootContext boot_ctx{
         .dtb_paddr = dtb_paddr,
@@ -107,10 +162,37 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     Kernel::Core::SubsystemRegistry::run_stage(Kernel::Core::BootStage::PlatformDevices, boot_ctx);
     Kernel::Core::SubsystemRegistry::run_stage(Kernel::Core::BootStage::LateMounts, boot_ctx);
 
-    // Stage 8: Hand off to registered interactive shell hook or halt cleanly in minimal Ring-0
+    // Stage 8: Hand off to registered interactive shell hook or bootstrap EL0 root server
     if (Kernel::Core::SubsystemRegistry::has_hooks(Kernel::Core::BootStage::InteractiveShell)) {
         Kernel::Core::SubsystemRegistry::run_stage(Kernel::Core::BootStage::InteractiveShell,
                                                    boot_ctx);
+    } else if (g_initrd_loc.valid) {
+        const uint8_t* root_data = nullptr;
+        size_t root_size = 0U;
+        static constexpr char kRootServerPath[] = "/bin/root_vfs_server";
+        if (Kernel::Boot::initrd_lookup_file(g_initrd_loc, kRootServerPath, root_data, root_size)) {
+            uint32_t root_pid = 0U;
+            const int64_t s_rc = Kernel::IPC::ServiceRegistry::spawn_server(
+                kRootServerPath, Kernel::UAPI::SVC_NAME_VFS, Kernel::UAPI::ServiceKind::Filesystem,
+                0U, 0U, root_pid);
+            if (s_rc > 0 && root_pid != 0U) {
+                if (auto* const root_proc = Kernel::Process::Process::find_by_pid(root_pid);
+                    root_proc != nullptr) {
+                    install_minimal_stdio(*root_proc);
+                    const uintptr_t orig_root = Kernel::MM::AddressSpace::current_root_paddr();
+                    Kernel::Scheduler::run_until_quiescent();
+                    Kernel::MM::AddressSpace::activate_root(orig_root);
+                    if (Kernel::IPC::ServiceRegistry::query_state(Kernel::UAPI::SVC_NAME_VFS) ==
+                        Kernel::UAPI::ServiceState::Ready) {
+                        Kernel::Log::info("kernel", "EL0 root_vfs_server ready (pid={}).",
+                                          root_pid);
+                    }
+                    if (root_proc->state() == Kernel::Process::ProcessState::Zombie) {
+                        Kernel::Process::Process::destroy(*root_proc);
+                    }
+                }
+            }
+        }
     }
 
     HAL::get_cpu().disable_interrupts();

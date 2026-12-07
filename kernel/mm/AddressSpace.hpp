@@ -3,10 +3,10 @@
 
 #pragma once
 
-#include "fs/Inode.hpp"
 #include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "loader/elf64.hpp"
+#include "mm/MemoryObject.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -43,7 +43,7 @@ struct Vma {
     HAL::PageFlags page_flags{HAL::PageFlags::None};
     uint64_t prot{0ULL};
     uint64_t map_flags{0ULL};
-    Kernel::FS::Inode* inode{nullptr};
+    MemoryObject* backing_obj{nullptr};
     uint64_t file_offset{0ULL};
 
     [[nodiscard]] constexpr size_t size() const noexcept {
@@ -54,9 +54,9 @@ struct Vma {
         return vaddr >= start_vaddr && vaddr < end_vaddr;
     }
 
-    [[nodiscard]] constexpr bool is_file_backed() const noexcept { return inode != nullptr; }
+    [[nodiscard]] constexpr bool is_file_backed() const noexcept { return backing_obj != nullptr; }
 
-    [[nodiscard]] constexpr bool is_anonymous() const noexcept { return inode == nullptr; }
+    [[nodiscard]] constexpr bool is_anonymous() const noexcept { return backing_obj == nullptr; }
 };
 
 const char* address_space_error_str(AddressSpaceError error) noexcept;
@@ -86,7 +86,7 @@ class AddressSpace {
 
     [[nodiscard]] bool add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::PageFlags flags,
                                uint64_t prot, uint64_t map_flags,
-                               Kernel::FS::Inode* backing_inode = nullptr,
+                               MemoryObject* backing_obj = nullptr,
                                uint64_t file_offset = 0ULL) noexcept;
     [[nodiscard]] const Vma* find_vma(uintptr_t vaddr) const noexcept;
     [[nodiscard]] Vma* find_vma(uintptr_t vaddr) noexcept;
@@ -136,13 +136,7 @@ class AddressSpace {
     static bool remap_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintptr_t paddr,
                                 HAL::PageFlags flags) noexcept;
 
-    // Pluggable fallback pager for file-backed VMAs whose Inode does not provide get_page().
-    using FilePageResolverFn = int32_t (*)(Kernel::FS::Inode* inode, uint64_t page_offset,
-                                           size_t page_size, uintptr_t& out_paddr) noexcept;
-    static void set_default_file_page_resolver(FilePageResolverFn resolver) noexcept;
-    [[nodiscard]] static FilePageResolverFn default_file_page_resolver() noexcept;
-
-    // Resolves a translation fault on a file-backed VMA via Inode::get_page or fallback pager.
+    // Resolves a translation fault on a file/pager-backed VMA via MemoryObject::resolve_page.
     [[nodiscard]] static bool resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vaddr,
                                                        bool require_write, bool require_exec,
                                                        uintptr_t& out_paddr) noexcept;
@@ -156,8 +150,8 @@ class AddressSpace {
     static uintptr_t current_root_paddr() noexcept;
 
   private:
-    static void release_vma_inode(Vma& vma) noexcept;
-    static void retain_vma_inode(const Vma& vma) noexcept;
+    static void release_vma_backing(Vma& vma) noexcept;
+    static void retain_vma_backing(const Vma& vma) noexcept;
 
     uintptr_t m_root_paddr{0U};
     Vma* m_vmas{nullptr};

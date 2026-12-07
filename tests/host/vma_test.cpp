@@ -124,7 +124,7 @@ TEST_CASE("AddressSpace VMA lookup, split, unmap, protect, clone, and Inode rele
     CHECK(found->start_vaddr == BASE);
     CHECK(found->end_vaddr == END);
     CHECK(found->file_offset == 0x1000ULL);
-    CHECK(found->inode == inode);
+    CHECK(found->backing_obj == inode);
     CHECK(as.find_vma(END) == nullptr);
 
     // Split middle [0x20002000, 0x20003000) to Read-Only
@@ -218,7 +218,7 @@ TEST_CASE("sys_mmap, sys_munmap, and sys_mprotect support file-backed and anonym
 
     const Kernel::MM::Vma* const vma = proc->address_space().find_vma(mapped_addr);
     REQUIRE(vma != nullptr);
-    CHECK(vma->inode == ro_inode);
+    CHECK(vma->backing_obj == ro_inode);
     CHECK(vma->file_offset == 4096ULL);
 
     // No L3 PTE mapped eagerly for un-faulted VMA
@@ -320,9 +320,9 @@ TEST_CASE("sys_mmap edge cases: closing fd, MAP_FIXED overwrite, overflow, and l
     const Kernel::MM::Vma* const second_vma = proc->address_space().find_vma(addr_a + 4096U);
     REQUIRE(first_vma != nullptr);
     REQUIRE(second_vma != nullptr);
-    CHECK(first_vma->inode == inode_b);
+    CHECK(first_vma->backing_obj == inode_b);
     CHECK(first_vma->file_offset == 8192ULL);
-    CHECK(second_vma->inode == inode_a);
+    CHECK(second_vma->backing_obj == inode_a);
     CHECK(second_vma->file_offset == 8192ULL);
 
     proc->fds().close(4U);
@@ -405,7 +405,7 @@ TEST_CASE("sys_mmap all three edge cases: close after mmap, MAP_FIXED overwrite,
     REQUIRE(replaced_vma != nullptr);
     CHECK(replaced_vma->start_vaddr == addr_a);
     CHECK(replaced_vma->end_vaddr == addr_a + 8192U);
-    CHECK(replaced_vma->inode == inode_b);
+    CHECK(replaced_vma->backing_obj == inode_b);
     CHECK(replaced_vma->file_offset == 8192ULL);
 
     proc->fds().close(4U);
@@ -458,7 +458,7 @@ TEST_CASE("sys_mmap, sys_munmap, and sys_mprotect lifecycle, permissions, and fi
     const Kernel::MM::Vma* const anon_vma = proc->address_space().find_vma(anon_addr);
     REQUIRE(anon_vma != nullptr);
     CHECK(anon_vma->is_anonymous());
-    CHECK(anon_vma->inode == nullptr);
+    CHECK(anon_vma->backing_obj == nullptr);
     CHECK(anon_vma->file_offset == 0ULL);
 
     uintptr_t dummy_paddr = 0U;

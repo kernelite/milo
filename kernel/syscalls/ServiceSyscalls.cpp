@@ -26,11 +26,12 @@ int64_t sys_milo_svc_register(uintptr_t user_desc) noexcept {
         return ERR_EBADF;
     }
 
-    Kernel::FS::File* const ep_file = proc->fds().get_file(static_cast<uint64_t>(desc.endpoint_fd));
-    if (ep_file == nullptr) {
+    Kernel::Core::KernelHandle* const ep_handle =
+        proc->fds().get_handle(static_cast<uint64_t>(desc.endpoint_fd));
+    if (ep_handle == nullptr) {
         return ERR_EBADF;
     }
-    auto* const ep = Kernel::IPC::Endpoint::from_file(ep_file);
+    auto* const ep = Kernel::IPC::Endpoint::from_handle(ep_handle);
     if (ep == nullptr) {
         return ERR_EINVAL;
     }
@@ -80,19 +81,19 @@ int64_t sys_milo_svc_lookup(uintptr_t user_name, uint32_t flags) noexcept {
     }
 
     const uint32_t open_flags =
-        ((flags & Kernel::UAPI::SERVICE_FLAG_NONBLOCK) != 0U) ? Kernel::FS::kOpenNonBlock : 0U;
+        ((flags & Kernel::UAPI::SERVICE_FLAG_NONBLOCK) != 0U) ? Kernel::Core::kHandleNonBlock : 0U;
 
-    Kernel::FS::File* ep_file = nullptr;
-    const int64_t l_rc = Kernel::IPC::ServiceRegistry::lookup_file(name, open_flags, &ep_file);
-    if (l_rc < 0 || ep_file == nullptr) {
+    Kernel::Core::KernelHandle* ep_handle = nullptr;
+    const int64_t l_rc = Kernel::IPC::ServiceRegistry::lookup_handle(name, open_flags, &ep_handle);
+    if (l_rc < 0 || ep_handle == nullptr) {
         return (l_rc < 0) ? l_rc : ERR_ENOSYS;
     }
 
     const uint32_t fd_flags = ((flags & Kernel::UAPI::SERVICE_FLAG_CLOEXEC) != 0U)
                                   ? Kernel::Process::FD_FLAG_CLOEXEC
                                   : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), ep_file, fd_flags)) {
-        (void)Kernel::FS::vfs_close(ep_file);
+    if (!proc->fds().install(static_cast<size_t>(fd), ep_handle, fd_flags)) {
+        ep_handle->release();
         return ERR_EMFILE;
     }
     return fd;

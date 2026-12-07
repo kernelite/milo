@@ -377,15 +377,16 @@ TEST_CASE("AF_INET sockets route to userspace net.tcpip server alongside local A
     CHECK(Kernel::Syscalls::sys_socket(AF_INET, SOCK_STREAM, 0) == ERR_EAFNOSUPPORT);
     const int64_t local_unix_fd = Kernel::Syscalls::sys_socket(AF_UNIX, SOCK_STREAM, 0);
     REQUIRE(local_unix_fd >= 0);
-    CHECK(
-        !SyscallRouter::is_proxy_socket(cli->fds().get_file(static_cast<uint64_t>(local_unix_fd))));
+    CHECK(!SyscallRouter::is_proxy_socket(
+        cli->fds().get_handle(static_cast<uint64_t>(local_unix_fd))));
     CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(local_unix_fd)) == 0);
 
     // Start mock net.tcpip userspace server
     Kernel::Process::Process::set_current(srv);
     const int64_t srv_ep_fd = Kernel::Syscalls::sys_milo_ipc_create(0U);
     REQUIRE(srv_ep_fd >= 0);
-    auto* const srv_ep = Endpoint::from_file(srv->fds().get_file(static_cast<uint64_t>(srv_ep_fd)));
+    auto* const srv_ep =
+        Endpoint::from_handle(srv->fds().get_handle(static_cast<uint64_t>(srv_ep_fd)));
     REQUIRE(srv_ep != nullptr);
 
     service_desc net_desc{};
@@ -410,7 +411,7 @@ TEST_CASE("AF_INET sockets route to userspace net.tcpip server alongside local A
         AF_INET, static_cast<int32_t>(static_cast<uint32_t>(SOCK_STREAM) | 0x80000U), 0);
     REQUIRE(inet_fd_i64 >= 0);
     const auto inet_fd = static_cast<uint64_t>(inet_fd_i64);
-    CHECK(SyscallRouter::is_proxy_socket(cli->fds().get_file(inet_fd)));
+    CHECK(SyscallRouter::is_proxy_socket(cli->fds().get_handle(inet_fd)));
     CHECK(SyscallRouter::active_proxy_handle_count() == 1U);
 
     // connect + getsockname
@@ -512,7 +513,8 @@ TEST_CASE("Path-prefix and custom syscall routes dispatch cleanly alongside loca
     Kernel::Process::Process::set_current(srv);
     const int64_t srv_ep_fd = Kernel::Syscalls::sys_milo_ipc_create(0U);
     REQUIRE(srv_ep_fd >= 0);
-    auto* const srv_ep = Endpoint::from_file(srv->fds().get_file(static_cast<uint64_t>(srv_ep_fd)));
+    auto* const srv_ep =
+        Endpoint::from_handle(srv->fds().get_handle(static_cast<uint64_t>(srv_ep_fd)));
     REQUIRE(srv_ep != nullptr);
 
     service_desc desc{};
@@ -554,8 +556,8 @@ TEST_CASE("Path-prefix and custom syscall routes dispatch cleanly alongside loca
     const int64_t srv_fd_i64 = Kernel::Syscalls::sys_openat(AT_FDCWD, cli_va, O_RDWR, 0644U);
     REQUIRE(srv_fd_i64 >= 0);
     const auto srv_fd = static_cast<uint64_t>(srv_fd_i64);
-    CHECK(SyscallRouter::is_proxy_file(cli->fds().get_file(srv_fd)));
-    CHECK(!SyscallRouter::is_proxy_socket(cli->fds().get_file(srv_fd)));
+    CHECK(SyscallRouter::is_proxy_handle(cli->fds().get_handle(srv_fd)));
+    CHECK(!SyscallRouter::is_proxy_socket(cli->fds().get_handle(srv_fd)));
 
     const char kMsg[] = "routed-vfs";
     REQUIRE(Kernel::MM::copy_to_user(cli->address_space(), cli_va + 64U, kMsg, sizeof(kMsg) - 1U) ==
@@ -581,7 +583,7 @@ TEST_CASE("Path-prefix and custom syscall routes dispatch cleanly alongside loca
     const int64_t local_fd =
         Kernel::Syscalls::sys_openat(AT_FDCWD, cli_va + 256U, O_CREAT | O_RDWR, 0644U);
     REQUIRE(local_fd >= 0);
-    CHECK(!SyscallRouter::is_proxy_file(cli->fds().get_file(static_cast<uint64_t>(local_fd))));
+    CHECK(!SyscallRouter::is_proxy_handle(cli->fds().get_handle(static_cast<uint64_t>(local_fd))));
     CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(local_fd)) == 0);
 
     // 3) Custom syscall route dispatches cleanly via SyscallRouter::dispatch_extended

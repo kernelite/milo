@@ -5,6 +5,7 @@
 
 #include "fs/PageCache.hpp"
 #include "fs/VfsTypes.hpp"
+#include "mm/MemoryObject.hpp"
 
 namespace Kernel::FS {
 
@@ -23,10 +24,10 @@ struct InodeOperations {
                         uintptr_t& out_paddr){nullptr};
 };
 
-class Inode final {
+class Inode final : public Kernel::MM::MemoryObject {
   public:
     constexpr Inode() noexcept = default;
-    ~Inode() noexcept = default;
+    ~Inode() noexcept override = default;
 
     Inode(const Inode&) = delete;
     Inode& operator=(const Inode&) = delete;
@@ -60,8 +61,15 @@ class Inode final {
         m_active = true;
     }
 
-    void retain() noexcept;
-    void release() noexcept;
+    void retain() noexcept override;
+    void release() noexcept override;
+    [[nodiscard]] int32_t resolve_page(uint64_t page_offset, size_t page_size,
+                                       uintptr_t& out_paddr) noexcept override;
+
+    using PageResolverFn = int32_t (*)(Inode* inode, uint64_t page_offset, size_t page_size,
+                                       uintptr_t& out_paddr) noexcept;
+    static void set_default_page_resolver(PageResolverFn resolver) noexcept;
+    [[nodiscard]] static PageResolverFn default_page_resolver() noexcept;
 
     [[nodiscard]] constexpr uint64_t get_ino() const noexcept { return m_ino; }
     constexpr void set_ino(uint64_t new_ino) noexcept { m_ino = new_ino; }

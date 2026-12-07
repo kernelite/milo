@@ -180,7 +180,7 @@ The following table tracks direct `#include` and call edges from non-test Ring-0
 | `kernel/mm/heap.cpp` & `arch/aarch64-linux-gnu/{arch_test.cpp,user_test.s}` | Kernel-thread self-test harness (`HAL::Test`) | **Decoupled (#311):** Moved `kthread_exit_trampoline` to `arch/aarch64-linux-gnu/cpu.cpp`, gated `run_concurrent_refcount_test()` on `HOST_TEST || MILO_ENABLE_KERNEL_SHELL`, and gated `arch_test.cpp` / `user_test.s` on `ENABLE_KERNEL_SHELL=1`. |
 | `kernel/process/Process.cpp` | `fs/devfs/devfs.hpp` (`console_{set,get}_foreground_pgid`, `devfs_open_console`) | **Decoupled (#311):** Foreground PGID state now lives in Ring-0 `Process.cpp` (`devfs` delegates to it), and stdio FD setup uses pluggable `Kernel::Process::StdioInitFn` self-registered by `devfs.cpp`. |
 | `kernel/syscalls/SyscallDispatcher.cpp` | Direct calls into `SocketSyscalls.cpp` (`sys_socket`..`sys_recvmsg`) | **Decoupled (#311):** Socket syscalls dispatch via pluggable `Kernel::Syscalls::SyscallDomainHandler` (`register_socket_syscall_handler`), self-registered by `SocketSyscalls.cpp` when `ENABLE_AF_UNIX=1` and returning `ERR_ENOSYS` when omitted (`kernel-minimal`). |
-| `kernel/process/FileDescriptor.hpp` & `FdTable.cpp` | `fs/File.hpp`, `fs/Inode.hpp`, `fs/Vfs.hpp` | **Planned (Workstream 2/3):** Generalize `FdTable` entries from `FS::File*` to a refcounted `KernelHandle` base interface implemented by IPC endpoints, pipes, event/timer FDs, and (transitionally) VFS files. |
+| `kernel/process/FileDescriptor.hpp` & `FdTable.cpp` | `fs/File.hpp`, `fs/Inode.hpp`, `fs/Vfs.hpp` | **Decoupled (#329):** `FdTable` stores `Kernel::Core::KernelHandle*` and `AddressSpace` VMAs store `Kernel::MM::MemoryObject*`; Ring-0 IPC/Shm/Device/Pipe/Event/Proxy handles and `FS::File`/`FS::Inode` implement these interfaces without `kernel/fs/` coupling in Ring 0. |
 | `kernel/ipc/Pipe.hpp`, `EventLoop.{hpp,cpp}` | `fs/Vfs.hpp`, `fs/File.hpp` | **Planned (Workstream 2/3):** Implement `Pipe`, `EventFd`, `TimerFd`, and `EpollInstance` directly on the generalized `KernelHandle` interface rather than allocating dummy VFS `Inode`s. |
 | `kernel/syscalls/SyscallInternal.hpp` | `fs/Vfs.hpp` | **Planned (Workstream 2/3):** Remove VFS header dependency once handle abstractions replace `FS::File*` / `FS::Dentry*`. |
 | `kernel/syscalls/FileSyscalls.cpp` | `fs/devfs/devfs.hpp`, `fs/tmpfs/tmpfs.hpp` (`tmpfs_create_anon_file`) | **Planned (Workstream 3):** Back `memfd_create` with a Ring-0 anonymous `ShmObject` rather than `tmpfs`, and route filesystem syscalls through an abstract `VfsBackend` / IPC proxy interface. |
@@ -200,14 +200,14 @@ In [`kernel/kernel.mk`](../kernel/kernel.mk) and [`Makefile`](../Makefile), comp
    - `kernel/sync/Futex.cpp`, `kernel/ipc/{EventLoop,Pipe}.cpp`, `kernel/loader/{elf64,elf_loader}.cpp`
    - `kernel/syscalls/{EventSyscalls,MemorySyscalls,SyscallHelpers}.cpp`
    - Plus target-only Ring-0 files: `arch/$(ARCH)/cpu.cpp`, `kernel/hal/targets/qemu_virt/{platform_board,timer}.cpp`, `kernel/main.cpp`, `kernel/runtime/cxx_abi.cpp`, `kernel/syscalls/{ProcessSyscalls,SignalSyscalls,SyscallDispatcher,TimeSyscalls}.cpp`.
-2. **`KERNEL_MOD_*_SRCS`** *(transitional in-tree subsystems gated by `ENABLE_IN_TREE_BOOT`, `ENABLE_AF_UNIX`, `ENABLE_EXT2`, `ENABLE_VIRTIO_NET`, `ENABLE_VIRTIO_BLK`, `ENABLE_VIRTIO_GPU`, `ENABLE_VIRTIO_INPUT`, and derived `ENABLE_VIRTIO_BUS`)*:
+2. **`KERNEL_MOD_*_SRCS`** *(transitional in-tree subsystems gated by `ENABLE_IN_TREE_BOOT`, `ENABLE_VFS`, `ENABLE_AF_UNIX`, `ENABLE_EXT2`, `ENABLE_VIRTIO_NET`, `ENABLE_VIRTIO_BLK`, `ENABLE_VIRTIO_GPU`, `ENABLE_VIRTIO_INPUT`, and derived `ENABLE_VIRTIO_BUS`)*:
    - `kernel/hal/targets/qemu_virt/in_tree_subsystems.cpp` *(staged boot hooks for transitional in-tree mounts, drivers, and shell)*
    - `kernel/fs/**`, `kernel/net/af_unix.cpp`, `kernel/input/InputQueue.cpp`
    - `kernel/drivers/{firmware,video,virtio}/**`, `kernel/hal/targets/qemu_virt/platform_{block,gpu,input,net}.cpp`
    - `kernel/syscalls/{FileSyscalls,SocketSyscalls}.cpp` *(shrinking into thin IPC proxies as servers move to `EL0`)*.
 3. **Standalone Build Targets (`Makefile`)**:
    - `make kernel`: builds only `build/kernel.bin` (default full configuration).
-   - `make kernel-minimal`: builds a slimmed Ring-0 image into `build/minimal/kernel.bin` with `ENABLE_KERNEL_SHELL=0 ENABLE_IN_TREE_BOOT=0 ENABLE_AF_UNIX=0 ENABLE_EXT2=0 ENABLE_VIRTIO_NET=0 ENABLE_VIRTIO_BLK=0 ENABLE_VIRTIO_GPU=0 ENABLE_VIRTIO_INPUT=0` (and omits `DummyDriver`, `arch_test.cpp`, and `user_test.s` from `kernel.elf`).
+   - `make kernel-minimal`: builds a slimmed Ring-0 image into `build/minimal/kernel.bin` with `ENABLE_KERNEL_SHELL=0 ENABLE_IN_TREE_BOOT=0 ENABLE_VFS=0 ENABLE_AF_UNIX=0 ENABLE_EXT2=0 ENABLE_VIRTIO_NET=0 ENABLE_VIRTIO_BLK=0 ENABLE_VIRTIO_GPU=0 ENABLE_VIRTIO_INPUT=0` (omits `kernel/fs/`, `DummyDriver`, `arch_test.cpp`, and `user_test.s` from `kernel.elf`, bootstrapping `/bin/root_vfs_server` in EL0 via `kernel/boot/initrd_cpio.cpp`).
    - `make modules`: exports the standalone DDK SDK (`build/ddk/`) and builds out-of-tree DDK module archives (`build/modules/dummy/libdummy_driver.a`) strictly against `-Ibuild/ddk/include`.
    - `make servers` / `make userspace`: builds `USERSPACE_SERVER_BINS` (`wl_compositor`, `unix_echo_server`) and `USERSPACE_APP_BINS` independently of `kernel.elf`.
 4. **`KERNEL_SHELL_SRCS` / `KERNEL_SHELL_TEST_SRCS`** *(gated by `ENABLE_KERNEL_SHELL`, default `1`)*:
@@ -221,8 +221,8 @@ Automated QEMU verification (`make verify-qemu` / [`scripts/verify_qemu_microker
 
 | Profile | Build Target / Toggles | Image Size | Verified Workloads |
 | :--- | :--- | ---: | :--- |
-| **Ring-0 Minimal** | `make kernel-minimal` (all 8 `ENABLE_*=0`) | ~663 KiB | Clean AArch64 boot to `[milo] Minimal Ring-0 kernel ready` |
-| **Slimmed Desktop** | `make kernel-slim-desktop` (`ENABLE_EXT2=0`, `ENABLE_VIRTIO_NET=0`, `ENABLE_VIRTIO_BLK=0`) | ~861 KiB | Debian arm64 glibc `/bin/bash`, `/bin/hello_dyn`, `test dyn_exec` (4/4), `test wayland` (11/11), `test svc_mgr` (6/6), `test sys_route` (6/6) with zero block/net hardware |
+| **Ring-0 Minimal** | `make kernel-minimal` (all 9 `ENABLE_*=0`, zero `kernel/fs/`) | ~340 KiB | Clean AArch64 boot + bootstraps `/bin/root_vfs_server` in EL0 from initrd CPIO |
+| **Slimmed Desktop** | `make kernel-slim-desktop` (`ENABLE_EXT2=0`, `ENABLE_VIRTIO_NET=0`, `ENABLE_VIRTIO_BLK=0`) | ~885 KiB | Debian arm64 glibc `/bin/bash`, `/bin/hello_dyn`, `test dyn_exec` (4/4), `test wayland` (11/11), `test svc_mgr` (6/6), `test sys_route` (6/6) with zero block/net hardware |
 | **Full Parity** | `make all` (default) | ~932 KiB | Debian arm64 glibc `/bin/bash`, `/bin/hello_dyn`, `test dyn_exec` (4/4), `test wayland` (11/11), `test distro_abi` (19/19), and `test all` (301/301, `failed=0`) |
 
-Remaining post-Epic-#307 extraction items (decoupling `FdTable`/`AddressSpace` from `FS::File`/`FS::Inode` to drop `KERNEL_MOD_FS_SRCS` from `kernel-minimal`, booting an EL0 root server directly from `kernel-minimal`, and migrating concrete drivers/filesystems into standalone EL0 server binaries) are tracked in follow-up issue [#329](https://github.com/kernelite/milo/issues/329).
+Standalone EL0 server binaries (`user/root_vfs_server.c` and `user/net_tcpip_server.c`, plus `user/wl_compositor.c` and `user/unix_echo_server.c`) are built via `make servers` and packaged into the initrds. Remaining post-#329 work is incremental migration of remaining QEMU tests and optional `EL0` block/ext2 drivers.

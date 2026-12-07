@@ -3,6 +3,12 @@
 
 #include "fs/Vfs.hpp"
 
+#include "ipc/ServiceRegistry.hpp"
+#include "mm/heap.hpp"
+#include "mm/pfa.hpp"
+#include "syscalls/SyscallInternal.hpp"
+#include "uapi/errno.hpp"
+
 namespace Kernel::FS {
 
 namespace {
@@ -323,6 +329,133 @@ void ascend_parent(RefPtr<Dentry>& curr, Mount*& curr_mount) noexcept {
 
 // --- Inode lifecycle methods ---
 
+namespace {
+
+Inode::PageResolverFn g_default_inode_page_resolver = nullptr;
+
+int64_t vfs_service_elf_reader(const char* path, size_t max_bytes, uint8_t*& out_buf,
+                               size_t& out_len) noexcept {
+    out_buf = nullptr;
+    out_len = 0U;
+
+    File* elf_file = nullptr;
+    const int32_t open_rc = vfs_open(path, kOpenReadOnly, 0U, &elf_file);
+    if (open_rc != kOk || elf_file == nullptr) {
+        return (open_rc < 0) ? static_cast<int64_t>(open_rc) : Kernel::UAPI::ERR_ENOENT;
+    }
+
+    const Inode* const inode = elf_file->get_inode();
+    if (inode == nullptr || !inode->is_reg()) {
+        (void)vfs_close(elf_file);
+        return Kernel::UAPI::ERR_EACCES;
+    }
+    const uint64_t file_size = inode->get_size();
+    if (file_size == 0ULL || file_size > max_bytes) {
+        (void)vfs_close(elf_file);
+        return Kernel::UAPI::ERR_ENOEXEC;
+    }
+
+    auto* const buf =
+        static_cast<uint8_t*>(Kernel::MM::kmalloc(static_cast<size_t>(file_size), 16U));
+    if (buf == nullptr) {
+        (void)vfs_close(elf_file);
+        return Kernel::UAPI::ERR_ENOMEM;
+    }
+
+    size_t total_read = 0U;
+    while (total_read < static_cast<size_t>(file_size)) {
+        const int64_t nread =
+            vfs_read(elf_file, buf + total_read, static_cast<size_t>(file_size) - total_read);
+        if (nread <= 0) {
+            break;
+        }
+        total_read += static_cast<size_t>(nread);
+    }
+    (void)vfs_close(elf_file);
+
+    if (total_read != static_cast<size_t>(file_size)) {
+        Kernel::MM::kfree(buf);
+        return Kernel::UAPI::ERR_EIO;
+    }
+
+    out_buf = buf;
+    out_len = total_read;
+    return 0;
+}
+
+int64_t vfs_exec_binary_reader(const char* path, size_t page_size, uintptr_t& out_buf_paddr,
+                               size_t& out_num_pages, size_t& out_file_size) noexcept {
+    out_buf_paddr = 0U;
+    out_num_pages = 0U;
+    out_file_size = 0U;
+
+    File* exec_file = nullptr;
+    const int32_t orc = vfs_open(StringView(path), kOpenReadOnly, 0U, &exec_file);
+    if (orc != kOk || exec_file == nullptr) {
+        return orc;
+    }
+    if (exec_file->get_inode() == nullptr || !exec_file->get_inode()->is_reg() ||
+        exec_file->get_inode()->get_size() == 0U) {
+        (void)vfs_close(exec_file);
+        return Kernel::UAPI::ERR_ENOEXEC;
+    }
+
+    const auto file_size = static_cast<size_t>(exec_file->get_inode()->get_size());
+    const size_t num_pages = (file_size + page_size - 1U) / page_size;
+    const uintptr_t buf_paddr = Kernel::MM::alloc_frames(num_pages);
+    if (buf_paddr == 0U) {
+        (void)vfs_close(exec_file);
+        return Kernel::UAPI::ERR_ENOMEM;
+    }
+
+    auto* const dst = reinterpret_cast<uint8_t*>(Kernel::MM::phys_to_virt(buf_paddr));
+    size_t total = 0U;
+    while (total < file_size) {
+        const int64_t nread = vfs_read(exec_file, dst + total, file_size - total);
+        if (nread <= 0) {
+            Kernel::MM::free_frames(buf_paddr, num_pages);
+            (void)vfs_close(exec_file);
+            return (nread < 0) ? nread : Kernel::UAPI::ERR_ENOEXEC;
+        }
+        total += static_cast<size_t>(nread);
+    }
+    (void)vfs_close(exec_file);
+
+    out_buf_paddr = buf_paddr;
+    out_num_pages = num_pages;
+    out_file_size = file_size;
+    return 0;
+}
+
+struct VfsElfReaderRegistrar final {
+    VfsElfReaderRegistrar() noexcept {
+        Kernel::IPC::ServiceRegistry::set_elf_reader(vfs_service_elf_reader);
+        Kernel::Syscalls::set_exec_binary_reader(vfs_exec_binary_reader);
+    }
+};
+
+const VfsElfReaderRegistrar g_vfs_elf_reader_registrar{};
+
+} // namespace
+
+void Inode::set_default_page_resolver(PageResolverFn resolver) noexcept {
+    g_default_inode_page_resolver = resolver;
+}
+
+Inode::PageResolverFn Inode::default_page_resolver() noexcept {
+    return g_default_inode_page_resolver;
+}
+
+int32_t Inode::resolve_page(uint64_t page_offset, size_t page_size, uintptr_t& out_paddr) noexcept {
+    if (m_i_ops != nullptr && m_i_ops->get_page != nullptr) {
+        return m_i_ops->get_page(this, page_offset, page_size, out_paddr);
+    }
+    if (g_default_inode_page_resolver != nullptr) {
+        return g_default_inode_page_resolver(this, page_offset, page_size, out_paddr);
+    }
+    return kEinval;
+}
+
 void Inode::retain() noexcept {
     if (m_active) {
         ++m_refcount;
@@ -502,6 +635,39 @@ int64_t File::seek(int64_t delta, SeekWhence whence) noexcept {
     }
     m_offset = static_cast<uint64_t>(target);
     return target;
+}
+
+bool File::is_tty() const noexcept {
+    return m_active && m_inode != nullptr && m_inode->is_chr() && m_f_ops != nullptr &&
+           m_f_ops->ioctl != nullptr;
+}
+
+int64_t File::seek_raw(int64_t offset, int32_t whence) noexcept {
+    if (whence < 0 || whence > 2) {
+        return kEinval;
+    }
+    return seek(offset, static_cast<SeekWhence>(whence));
+}
+
+int32_t File::mmap(Kernel::MM::AddressSpace& as, uintptr_t vaddr, size_t length,
+                   HAL::PageFlags page_flags, uint64_t file_offset) noexcept {
+    if (!m_active || m_f_ops == nullptr || m_f_ops->mmap == nullptr) {
+        return kEnodev;
+    }
+    return m_f_ops->mmap(this, as, vaddr, length, page_flags, file_offset);
+}
+
+Kernel::MM::MemoryObject* File::backing_memory_object() noexcept {
+    return (m_active && m_inode != nullptr) ? m_inode : nullptr;
+}
+
+bool File::is_read_only_backing() const noexcept {
+    return m_active && m_inode != nullptr && m_inode->get_sb() != nullptr &&
+           m_inode->get_sb()->is_read_only();
+}
+
+bool File::requires_direct_mmap() const noexcept {
+    return m_active && m_inode != nullptr && m_inode->is_chr();
 }
 
 int32_t File::ioctl(uint64_t request, uint64_t arg) noexcept {

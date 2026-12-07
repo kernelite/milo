@@ -85,7 +85,7 @@ TEST_CASE("FdTable lifecycle, growth, dup, cloexec, and clone", "[process][fdtab
     REQUIRE(uninit.capacity() == 0U);
     REQUIRE(uninit.at(0U) == nullptr);
     REQUIRE(static_cast<const FdTable&>(uninit).at(0U) == nullptr);
-    REQUIRE(uninit.get_file(0U) == nullptr);
+    REQUIRE(uninit.get_handle(0U) == nullptr);
     REQUIRE(!uninit.install(0U, nullptr, 0U));
     REQUIRE(!uninit.dup_slot(0U, 1U, false));
     uninit.close(0U);
@@ -100,19 +100,19 @@ TEST_CASE("FdTable lifecycle, growth, dup, cloexec, and clone", "[process][fdtab
     // Re-init destroys previous entries
     File* f0 = open_console_file(kOpenReadOnly);
     REQUIRE(table.install(0U, f0, FD_FLAG_CLOEXEC));
-    REQUIRE(table.get_file(0U) == f0);
+    REQUIRE(table.get_handle(0U) == f0);
     REQUIRE(table.at(0U)->has_cloexec());
     REQUIRE(table.at(0U)->is_readable());
     REQUIRE(!table.at(0U)->is_writable());
     REQUIRE(table.at(0U)->is_tty());
     REQUIRE(table.init(4U));
     REQUIRE(table.capacity() == 4U);
-    REQUIRE(table.get_file(0U) == nullptr);
+    REQUIRE(table.get_handle(0U) == nullptr);
 
     // Out-of-bounds checks
     REQUIRE(table.at(4U) == nullptr);
     REQUIRE(static_cast<const FdTable&>(table).at(4U) == nullptr);
-    REQUIRE(table.get_file(4U) == nullptr);
+    REQUIRE(table.get_handle(4U) == nullptr);
     REQUIRE(!table.install(4U, nullptr, 0U));
     table.close(4U);
     table.close(1U); // closing already-closed slot
@@ -140,7 +140,7 @@ TEST_CASE("FdTable lifecycle, growth, dup, cloexec, and clone", "[process][fdtab
     // Overwrite open slot 0
     File* replacement = open_console_file(kOpenWriteOnly);
     REQUIRE(table.install(0U, replacement, FD_FLAG_CLOEXEC));
-    REQUIRE(table.get_file(0U) == replacement);
+    REQUIRE(table.get_handle(0U) == replacement);
     REQUIRE(table.at(0U)->is_writable());
     REQUIRE(!table.at(0U)->is_readable());
 
@@ -155,7 +155,7 @@ TEST_CASE("FdTable lifecycle, growth, dup, cloexec, and clone", "[process][fdtab
     REQUIRE(!table.dup_slot(0U, 999U, false));
     REQUIRE(table.dup_slot(0U, 0U, true)); // self-dup is no-op
     REQUIRE(table.dup_slot(1U, 0U, true)); // clears cloexec & closes old slot 1
-    REQUIRE(table.get_file(1U) == replacement);
+    REQUIRE(table.get_handle(1U) == replacement);
     REQUIRE(!table.at(1U)->has_cloexec());
     REQUIRE(table.dup_slot(6U, 0U, false)); // keeps cloexec
     REQUIRE(table.at(6U)->has_cloexec());
@@ -163,13 +163,13 @@ TEST_CASE("FdTable lifecycle, growth, dup, cloexec, and clone", "[process][fdtab
 
     // close_cloexec closes 0, 2, 4, 6 but keeps 1, 3, 5
     table.close_cloexec();
-    REQUIRE(table.get_file(0U) == nullptr);
-    REQUIRE(table.get_file(2U) == nullptr);
-    REQUIRE(table.get_file(4U) == nullptr);
-    REQUIRE(table.get_file(6U) == nullptr);
-    REQUIRE(table.get_file(1U) == replacement);
-    REQUIRE(table.get_file(3U) != nullptr);
-    REQUIRE(table.get_file(5U) != nullptr);
+    REQUIRE(table.get_handle(0U) == nullptr);
+    REQUIRE(table.get_handle(2U) == nullptr);
+    REQUIRE(table.get_handle(4U) == nullptr);
+    REQUIRE(table.get_handle(6U) == nullptr);
+    REQUIRE(table.get_handle(1U) == replacement);
+    REQUIRE(table.get_handle(3U) != nullptr);
+    REQUIRE(table.get_handle(5U) != nullptr);
 
     // clone_from smaller -> larger and then empty source
     FdTable cloned;
@@ -178,7 +178,7 @@ TEST_CASE("FdTable lifecycle, growth, dup, cloexec, and clone", "[process][fdtab
     REQUIRE(cloned.install(0U, dummy, 0U));
     REQUIRE(cloned.clone_from(table));
     REQUIRE(cloned.capacity() >= table.capacity());
-    REQUIRE(cloned.get_file(1U) == replacement);
+    REQUIRE(cloned.get_handle(1U) == replacement);
 
     // Move constructor and move assignment
     FdTable moved_ctor(static_cast<FdTable&&>(cloned));

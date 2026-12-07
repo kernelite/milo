@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/KernelHandle.hpp"
 #include "fs/VfsTypes.hpp"
 
 namespace HAL {
@@ -29,10 +30,10 @@ struct FileOperations {
                     HAL::PageFlags page_flags, uint64_t file_offset){nullptr};
 };
 
-class File final {
+class File final : public Kernel::Core::KernelHandle {
   public:
     constexpr File() noexcept = default;
-    ~File() noexcept = default;
+    ~File() noexcept override = default;
 
     File(const File&) = delete;
     File& operator=(const File&) = delete;
@@ -56,8 +57,19 @@ class File final {
         m_active = true;
     }
 
-    void retain() noexcept;
-    void release() noexcept;
+    void retain() noexcept override;
+    void release() noexcept override;
+
+    [[nodiscard]] static File* from_handle(Kernel::Core::KernelHandle* handle) noexcept {
+        return (handle != nullptr && handle->handle_kind() == Kernel::Core::HandleKind::VfsFile)
+                   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+                   ? static_cast<File*>(handle)
+                   : nullptr;
+    }
+
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::VfsFile;
+    }
 
     [[nodiscard]] constexpr Inode* get_inode() const noexcept { return m_inode; }
     constexpr void set_inode(Inode* new_inode) noexcept { m_inode = new_inode; }
@@ -70,10 +82,12 @@ class File final {
 
     [[nodiscard]] constexpr uint32_t get_flags() const noexcept { return m_flags; }
     constexpr void set_flags(uint32_t new_flags) noexcept { m_flags = new_flags; }
-    constexpr void set_status_flags(uint32_t status_flags) noexcept {
+    [[nodiscard]] uint32_t open_flags() const noexcept override { return m_flags; }
+    void set_status_flags(uint32_t status_flags) noexcept override {
         constexpr uint32_t kMutableStatusMask = kOpenNonBlock | kOpenAppend;
         m_flags = (m_flags & ~kMutableStatusMask) | (status_flags & kMutableStatusMask);
     }
+    [[nodiscard]] bool is_tty() const noexcept override;
 
     [[nodiscard]] constexpr const FileOperations* get_f_ops() const noexcept { return m_f_ops; }
     constexpr void set_f_ops(const FileOperations* new_ops) noexcept { m_f_ops = new_ops; }
@@ -84,16 +98,22 @@ class File final {
     [[nodiscard]] constexpr uint32_t get_refcount() const noexcept { return m_refcount; }
     constexpr void set_refcount(uint32_t new_refcount) noexcept { m_refcount = new_refcount; }
 
-    [[nodiscard]] constexpr bool is_active() const noexcept { return m_active; }
+    [[nodiscard]] bool is_active() const noexcept override { return m_active; }
     constexpr void set_active(bool active) noexcept { m_active = active; }
 
-    [[nodiscard]] int64_t read(void* buf, size_t count) noexcept;
-    [[nodiscard]] int64_t write(const void* buf, size_t count) noexcept;
+    [[nodiscard]] int64_t read(void* buf, size_t count) noexcept override;
+    [[nodiscard]] int64_t write(const void* buf, size_t count) noexcept override;
     [[nodiscard]] int64_t seek(int64_t delta, SeekWhence whence) noexcept;
-    [[nodiscard]] int32_t ioctl(uint64_t request, uint64_t arg) noexcept;
-    [[nodiscard]] int16_t poll(int16_t events) noexcept;
+    [[nodiscard]] int64_t seek_raw(int64_t offset, int32_t whence) noexcept override;
+    [[nodiscard]] int32_t ioctl(uint64_t request, uint64_t arg) noexcept override;
+    [[nodiscard]] int16_t poll(int16_t events) noexcept override;
     [[nodiscard]] int32_t readdir(DirEntryInfo* out_entry) noexcept;
-    [[nodiscard]] int32_t fsync(int32_t datasync = 0) noexcept;
+    [[nodiscard]] int32_t fsync(int32_t datasync = 0) noexcept override;
+    [[nodiscard]] int32_t mmap(Kernel::MM::AddressSpace& as, uintptr_t vaddr, size_t length,
+                               HAL::PageFlags page_flags, uint64_t file_offset) noexcept override;
+    [[nodiscard]] Kernel::MM::MemoryObject* backing_memory_object() noexcept override;
+    [[nodiscard]] bool is_read_only_backing() const noexcept override;
+    [[nodiscard]] bool requires_direct_mmap() const noexcept override;
 
   private:
     Inode* m_inode{nullptr};

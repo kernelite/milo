@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "fs/File.hpp"
+#include "core/KernelHandle.hpp"
 #include "process/wait_queue.hpp"
 #include "uapi/ipc.hpp"
 
@@ -24,11 +24,12 @@ class Endpoint final {
     Endpoint& operator=(Endpoint&&) = delete;
 
     [[nodiscard]] static Endpoint* create(uint32_t owner_pid = 0U) noexcept;
-    [[nodiscard]] static int32_t create_file(uint32_t open_flags, uint32_t owner_pid,
-                                             Kernel::FS::File** out_file) noexcept;
-    [[nodiscard]] static int32_t create_file_for_endpoint(Endpoint* ep, uint32_t open_flags,
-                                                          Kernel::FS::File** out_file) noexcept;
-    [[nodiscard]] static Endpoint* from_file(Kernel::FS::File* file) noexcept;
+    [[nodiscard]] static int32_t create_handle(uint32_t open_flags, uint32_t owner_pid,
+                                               Kernel::Core::KernelHandle** out_handle) noexcept;
+    [[nodiscard]] static int32_t
+    create_handle_for_endpoint(Endpoint* ep, uint32_t open_flags,
+                               Kernel::Core::KernelHandle** out_handle) noexcept;
+    [[nodiscard]] static Endpoint* from_handle(Kernel::Core::KernelHandle* handle) noexcept;
 
     void retain() noexcept;
     void release() noexcept;
