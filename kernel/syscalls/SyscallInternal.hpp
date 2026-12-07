@@ -245,6 +245,11 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_epoll_pwait(int32_t epfd, uintptr_t user_events, int32_t maxevents,
                                       int32_t timeout_ms, uintptr_t user_sigmask,
                                       uint64_t sigsetsize) noexcept;
+[[nodiscard]] int64_t sys_epoll_pwait2(int32_t epfd, uintptr_t user_events, int32_t maxevents,
+                                       uintptr_t user_timeout, uintptr_t user_sigmask,
+                                       uint64_t sigsetsize) noexcept;
+[[nodiscard]] int64_t sys_signalfd4(int32_t ufd, uintptr_t user_mask, uint64_t sizemask,
+                                    uint32_t flags) noexcept;
 [[nodiscard]] int64_t sys_timerfd_create(int32_t clockid, uint32_t flags) noexcept;
 [[nodiscard]] int64_t sys_timerfd_settime(int32_t fd, uint32_t flags, uintptr_t user_new_value,
                                           uintptr_t user_old_value) noexcept;

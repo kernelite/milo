@@ -719,4 +719,184 @@ EpollInstance* EpollInstance::from_handle(Kernel::Core::KernelHandle* handle) no
     return static_cast<EpollHandle*>(handle)->epoll();
 }
 
+// ==========================================================================
+// SignalFd Implementation
+// ==========================================================================
+
+namespace {
+
+class SignalFdHandle final : public Kernel::Core::KernelHandle {
+  public:
+    SignalFdHandle(SignalFd* sfd, uint32_t open_flags) noexcept
+        : m_sfd(sfd), m_open_flags(open_flags & Kernel::Core::kHandleNonBlock) {
+        if (m_sfd != nullptr) {
+            m_sfd->retain();
+        }
+    }
+    ~SignalFdHandle() noexcept override {
+        if (m_sfd != nullptr) {
+            m_sfd->release();
+            m_sfd = nullptr;
+        }
+    }
+
+    SignalFdHandle(const SignalFdHandle&) = delete;
+    SignalFdHandle& operator=(const SignalFdHandle&) = delete;
+    SignalFdHandle(SignalFdHandle&&) = delete;
+    SignalFdHandle& operator=(SignalFdHandle&&) = delete;
+
+    void retain() noexcept override { m_refs.fetch_add(1U, std::memory_order_relaxed); }
+    void release() noexcept override {
+        if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+            delete this;
+        }
+    }
+
+    [[nodiscard]] Kernel::Core::HandleKind handle_kind() const noexcept override {
+        return Kernel::Core::HandleKind::SignalFd;
+    }
+    [[nodiscard]] bool is_active() const noexcept override { return m_sfd != nullptr; }
+    [[nodiscard]] uint32_t open_flags() const noexcept override {
+        return Kernel::Core::kHandleReadOnly | m_open_flags;
+    }
+    void set_status_flags(uint32_t flags) noexcept override {
+        m_open_flags = flags & Kernel::Core::kHandleNonBlock;
+    }
+    [[nodiscard]] int64_t read(void* buf, size_t count) noexcept override {
+        if (m_sfd == nullptr) {
+            return Kernel::UAPI::ERR_EBADF;
+        }
+        return m_sfd->read_signals(buf, count,
+                                   (m_open_flags & Kernel::Core::kHandleNonBlock) != 0U);
+    }
+    [[nodiscard]] int16_t poll(int16_t events) noexcept override {
+        return (m_sfd != nullptr) ? m_sfd->poll(events) : int16_t{0};
+    }
+    [[nodiscard]] SignalFd* signalfd() const noexcept { return m_sfd; }
+
+  private:
+    std::atomic<uint32_t> m_refs{1U};
+    SignalFd* m_sfd{nullptr};
+    uint32_t m_open_flags{0U};
+};
+
+} // namespace
+
+SignalFd::SignalFd(uint64_t mask) noexcept
+    : m_mask(mask & ~Process::SignalTable::UNMASKABLE_MASK) {}
+
+void SignalFd::retain() noexcept {
+    m_refs.fetch_add(1U, std::memory_order_acq_rel);
+}
+
+void SignalFd::release() noexcept {
+    if (m_refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+        delete this;
+    }
+}
+
+void SignalFd::set_mask(uint64_t mask) noexcept {
+    const Sync::IrqGuard irq_guard;
+    m_mask = mask & ~Process::SignalTable::UNMASKABLE_MASK;
+}
+
+int16_t SignalFd::poll(int16_t events) const noexcept {
+    const auto* const proc = Process::Process::current();
+    if (proc == nullptr) {
+        return 0;
+    }
+    const Sync::IrqGuard irq_guard;
+    if ((proc->signals().pending() & m_mask) != 0ULL) {
+        const auto kPollInBits =
+            static_cast<uint16_t>(static_cast<uint16_t>(Kernel::UAPI::POLLIN) |
+                                  static_cast<uint16_t>(Kernel::UAPI::POLLRDNORM));
+        return static_cast<int16_t>(static_cast<uint16_t>(events) & kPollInBits);
+    }
+    return 0;
+}
+
+int64_t SignalFd::read_signals(void* buf, size_t count, bool nonblock) const noexcept {
+    if (buf == nullptr) {
+        return Kernel::UAPI::ERR_EFAULT;
+    }
+    if (count < sizeof(linux_signalfd_siginfo)) {
+        return Kernel::UAPI::ERR_EINVAL;
+    }
+    auto* const proc = Process::Process::current();
+    if (proc == nullptr) {
+        return Kernel::UAPI::ERR_EINVAL;
+    }
+
+    auto* const out_bytes = static_cast<uint8_t*>(buf);
+    size_t bytes_written = 0U;
+
+    while (true) {
+        uint64_t watch_mask = 0ULL;
+        {
+            const Sync::IrqGuard irq_guard;
+            watch_mask = m_mask;
+            while (bytes_written + sizeof(linux_signalfd_siginfo) <= count) {
+                uint32_t sig = 0U;
+                linux_siginfo_t info{};
+                if (!proc->signals().dequeue_matching(watch_mask, sig, info)) {
+                    break;
+                }
+                linux_signalfd_siginfo ssi{};
+                ssi.ssi_signo = sig;
+                ssi.ssi_errno = info.si_errno;
+                ssi.ssi_code = info.si_code;
+                ssi.ssi_pid = static_cast<uint32_t>(info.si_pid);
+                ssi.ssi_uid = info.si_uid;
+                ssi.ssi_ptr = info.si_value;
+                std::memcpy(out_bytes + bytes_written, &ssi, sizeof(ssi));
+                bytes_written += sizeof(ssi);
+            }
+        }
+
+        if (bytes_written > 0U) {
+            return static_cast<int64_t>(bytes_written);
+        }
+        if (nonblock) {
+            return Kernel::UAPI::ERR_EAGAIN;
+        }
+        if (Process::has_unblocked_pending_signal(*proc)) {
+            return Kernel::UAPI::ERR_EINTR;
+        }
+        if (Process::Process::has_runnable()) {
+            Kernel::Scheduler::yield();
+        } else {
+            HAL::get_cpu().poll_interrupts_once();
+        }
+    }
+}
+
+int32_t SignalFd::create_handle(uint64_t mask, uint32_t open_flags,
+                                Kernel::Core::KernelHandle** out_handle) noexcept {
+    if (out_handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
+    }
+    *out_handle = nullptr;
+
+    auto* const sfd = new (std::nothrow) SignalFd(mask);
+    if (sfd == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
+    }
+
+    auto* const handle = new (std::nothrow) SignalFdHandle(sfd, open_flags);
+    sfd->release();
+    if (handle == nullptr) {
+        return static_cast<int32_t>(Kernel::UAPI::ERR_ENOMEM);
+    }
+    *out_handle = handle;
+    return 0;
+}
+
+SignalFd* SignalFd::from_handle(Kernel::Core::KernelHandle* handle) noexcept {
+    if (handle == nullptr || handle->handle_kind() != Kernel::Core::HandleKind::SignalFd) {
+        return nullptr;
+    }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+    return static_cast<SignalFdHandle*>(handle)->signalfd();
+}
+
 } // namespace Kernel::IPC

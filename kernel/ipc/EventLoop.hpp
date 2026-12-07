@@ -121,4 +121,32 @@ class EpollInstance final {
     WatchEntry m_watches[kEpollMaxWatches]{};
 };
 
+class SignalFd final {
+  public:
+    explicit SignalFd(uint64_t mask) noexcept;
+    ~SignalFd() noexcept = default;
+
+    SignalFd(const SignalFd&) = delete;
+    SignalFd& operator=(const SignalFd&) = delete;
+    SignalFd(SignalFd&&) = delete;
+    SignalFd& operator=(SignalFd&&) = delete;
+
+    void retain() noexcept;
+    void release() noexcept;
+
+    void set_mask(uint64_t mask) noexcept;
+    [[nodiscard]] constexpr uint64_t mask() const noexcept { return m_mask; }
+
+    [[nodiscard]] int64_t read_signals(void* buf, size_t count, bool nonblock) const noexcept;
+    [[nodiscard]] int16_t poll(int16_t events) const noexcept;
+
+    [[nodiscard]] static int32_t create_handle(uint64_t mask, uint32_t open_flags,
+                                               Kernel::Core::KernelHandle** out_handle) noexcept;
+    [[nodiscard]] static SignalFd* from_handle(Kernel::Core::KernelHandle* handle) noexcept;
+
+  private:
+    std::atomic<uint32_t> m_refs{1U};
+    uint64_t m_mask{0ULL};
+};
+
 } // namespace Kernel::IPC
