@@ -253,4 +253,12 @@ void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept;
 [[nodiscard]] int64_t sys_milo_dev_stat(int32_t fd, uintptr_t user_info) noexcept;
 [[nodiscard]] int64_t sys_milo_dev_revoke(uint64_t grant_id) noexcept;
 
+// Core microkernel userspace server lifecycle syscalls (ServiceSyscalls.cpp)
+[[nodiscard]] int64_t sys_milo_svc_register(uintptr_t user_desc) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_unregister(uintptr_t user_name) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_lookup(uintptr_t user_name, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_stat(uintptr_t user_name, uintptr_t user_info) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_spawn(uintptr_t user_path, uintptr_t user_name, uint32_t kind,
+                                         uint32_t flags) noexcept;
+
 } // namespace Kernel::Syscalls
