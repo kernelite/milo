@@ -19,6 +19,14 @@ bool irq_is_initialized() noexcept {
     return HAL::QemuVirt::GicV2::is_initialized();
 }
 
+void irq_enable(uint32_t irq) noexcept {
+    HAL::QemuVirt::GicV2::enable_irq(irq);
+}
+
+void irq_disable(uint32_t irq) noexcept {
+    HAL::QemuVirt::GicV2::disable_irq(irq);
+}
+
 bool irq_is_enabled(uint32_t irq) noexcept {
     return HAL::QemuVirt::GicV2::is_irq_enabled(irq);
 }
@@ -38,6 +46,26 @@ bool irq_unregister_handler(uint32_t irq) noexcept {
 
 bool irq_dispatch(uint32_t irq) noexcept {
     return HAL::QemuVirt::GicV2::dispatch_irq(irq);
+}
+
+bool is_delegatable_mmio_range(uintptr_t paddr, size_t size) noexcept {
+    if (paddr == 0U || size == 0U || size > (UINTPTR_MAX - paddr)) {
+        return false;
+    }
+    const uintptr_t end = paddr + size;
+
+    // Allow QEMU VirtIO-MMIO bus window (32 x 512 B slots spanning 4 x 4 KiB pages)
+    const uintptr_t virtio_base = HAL::QemuVirt::VIRTIO_MMIO_BASE;
+    const uintptr_t virtio_end =
+        virtio_base + (HAL::QemuVirt::VIRTIO_MMIO_SLOTS * HAL::QemuVirt::VIRTIO_MMIO_STRIDE);
+    if (paddr >= virtio_base && end <= virtio_end) {
+        return true;
+    }
+
+    // Allow QEMU fw_cfg MMIO window (1 x 4 KiB page)
+    const uintptr_t fwcfg_base = HAL::QemuVirt::FW_CFG_MMIO_BASE;
+    const uintptr_t fwcfg_end = fwcfg_base + 4096U;
+    return paddr >= fwcfg_base && end <= fwcfg_end;
 }
 
 uint32_t timer_irq_id() noexcept {

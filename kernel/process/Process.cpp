@@ -5,6 +5,7 @@
 
 #include "core/log.hpp"
 #include "hal/cpu.hpp"
+#include "ipc/DeviceGrant.hpp"
 #include "ipc/Endpoint.hpp"
 #include "ipc/ShmRegion.hpp"
 #include "mm/heap.hpp"
@@ -401,6 +402,7 @@ void Process::destroy(Process& proc) noexcept {
             shared->fds.destroy();
             IPC::Endpoint::on_process_exit(proc.m_tgid);
             IPC::ShmRegion::on_process_exit(proc.m_tgid);
+            IPC::DeviceGrant::on_process_exit(proc.m_tgid);
             if (!shared->address_space.is_valid() && proc.m_user_stack.phys_base != 0U &&
                 proc.m_user_stack.num_pages > 0U) {
                 Kernel::MM::free_frames(proc.m_user_stack.phys_base, proc.m_user_stack.num_pages);
@@ -593,6 +595,7 @@ void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_
     proc->fds().destroy();
     IPC::Endpoint::on_process_exit(group_tgid);
     IPC::ShmRegion::on_process_exit(group_tgid);
+    IPC::DeviceGrant::on_process_exit(group_tgid);
 
     // Reparent any orphaned children to PID 1
     auto* const init_proc = (group_tgid != 1U) ? Process::find_by_pid(1U) : nullptr;

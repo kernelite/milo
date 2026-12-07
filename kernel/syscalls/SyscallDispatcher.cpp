@@ -6,6 +6,7 @@
 #include "hal/trap.hpp"
 #include "process/scheduler.hpp"
 #include "syscalls/SyscallInternal.hpp"
+#include "uapi/device.hpp"
 #include "uapi/ipc.hpp"
 #include "uapi/shm.hpp"
 
@@ -655,6 +656,44 @@ class SyscallDispatcher : public HAL::TrapHandler {
             ret_val = sys_milo_shm_stat(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_MILO_DEV_GRANT:
+            ret_val = sys_milo_dev_grant(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                         static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_MILO_DEV_CLAIM:
+            ret_val = sys_milo_dev_claim(cpu.get_syscall_arg(ctx, 0U),
+                                         static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_MILO_DEV_MAP_MMIO:
+            ret_val = sys_milo_dev_map_mmio(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
+                cpu.get_syscall_arg(ctx, 3U), cpu.get_syscall_arg(ctx, 4U));
+            break;
+
+        case SYS_MILO_DEV_IRQ_WAIT:
+            ret_val = sys_milo_dev_irq_wait(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                cpu.get_syscall_arg(ctx, 1U));
+            break;
+
+        case SYS_MILO_DEV_IRQ_ACK:
+            ret_val = sys_milo_dev_irq_ack(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))));
+            break;
+
+        case SYS_MILO_DEV_STAT:
+            ret_val = sys_milo_dev_stat(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_MILO_DEV_REVOKE:
+            ret_val = sys_milo_dev_revoke(cpu.get_syscall_arg(ctx, 0U));
             break;
 
         default: {

@@ -84,6 +84,8 @@ void set_primary_framebuffer(Kernel::Drivers::Video::Framebuffer* fb) noexcept;
 // IRQ controller & periodic timer lifecycle
 void init_irq_controller() noexcept;
 [[nodiscard]] bool irq_is_initialized() noexcept;
+void irq_enable(uint32_t irq) noexcept;
+void irq_disable(uint32_t irq) noexcept;
 [[nodiscard]] bool irq_is_enabled(uint32_t irq) noexcept;
 [[nodiscard]] bool irq_has_handler(uint32_t irq) noexcept;
 [[nodiscard]] bool irq_register_handler(uint32_t irq, Kernel::Drivers::IRQ::IrqHandler handler,
@@ -91,6 +93,7 @@ void init_irq_controller() noexcept;
                                         Kernel::Drivers::IRQ::IrqTriggerMode mode) noexcept;
 [[nodiscard]] bool irq_unregister_handler(uint32_t irq) noexcept;
 [[nodiscard]] bool irq_dispatch(uint32_t irq) noexcept;
+[[nodiscard]] bool is_delegatable_mmio_range(uintptr_t paddr, size_t size) noexcept;
 [[nodiscard]] uint32_t timer_irq_id() noexcept;
 [[nodiscard]] uint32_t probe_spi_irq_id() noexcept;
 void enable_timer_irq() noexcept;
