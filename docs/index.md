@@ -23,6 +23,7 @@
 | [07 — Contributing and Debugging](07-contributing-and-debugging.md) | QEMU + GDB debugging workflow, panic/fault diagnostics, commit/license rules, and checklists for adding syscalls, drivers, or host tests. |
 | [08 — Testing and CI](08-testing-and-ci.md) | Host `snitch` ASan/UBSan test harness, `gcovr` coverage, quality gates, on-target `milo>` tests, and GitHub Actions CI workflows. |
 | [09 — Engineering Patterns & Best Practices](09-design-patterns-and-best-practices.md) | Freestanding C++20 patterns, RAII/Rule of Five, HAL & DDK isolation, dual-target testing, forensic logging, and quality gates. |
+| [10 — Microkernel Boundary Audit](10-microkernel-boundary-audit.md) | Ring-0 vs. userspace subsystem classification across `kernel/`, direct coupling inventory, and build-target separation plan (Epic #307). |
 
 ## Reference & Architecture Decision Records
 
