@@ -133,6 +133,29 @@ int64_t sys_openat(int32_t dirfd, uintptr_t user_pathname, uint64_t flags, uint6
         vfs_flags |= Kernel::FS::kOpenNonBlock;
     }
 
+    const uint32_t effective_mode = static_cast<uint32_t>(mode) & ~proc->umask();
+    const uint32_t fd_flags = ((flags & O_CLOEXEC) != 0ULL) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
+
+    if (SyscallRouter::has_path_routes()) {
+        char base_buf[Kernel::Process::MAX_PATH_LEN]{};
+        const char* base_dir = proc->cwd();
+        if (base_dentry != nullptr) {
+            build_dentry_path(base_dentry, base_buf, sizeof(base_buf));
+            base_dir = base_buf;
+        }
+        char norm_path[Kernel::Process::MAX_PATH_LEN]{};
+        if (normalize_vfs_path(base_dir, raw_path, norm_path, sizeof(norm_path))) {
+            int64_t routed_ret = 0;
+            if (SyscallRouter::try_route_openat(*proc, norm_path, vfs_flags, effective_mode,
+                                                fd_flags, routed_ret)) {
+                if (base_dentry != nullptr) {
+                    base_dentry->release();
+                }
+                return routed_ret;
+            }
+        }
+    }
+
     const int slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
     if (slot < 0) {
         if (base_dentry != nullptr) {
@@ -141,7 +164,6 @@ int64_t sys_openat(int32_t dirfd, uintptr_t user_pathname, uint64_t flags, uint6
         return slot;
     }
 
-    const uint32_t effective_mode = static_cast<uint32_t>(mode) & ~proc->umask();
     Kernel::FS::File* file = nullptr;
     const int32_t open_rc = Kernel::FS::vfs_open_at(
         base_dentry, Kernel::FS::StringView(raw_path, path_len), vfs_flags, effective_mode, &file);
@@ -152,7 +174,6 @@ int64_t sys_openat(int32_t dirfd, uintptr_t user_pathname, uint64_t flags, uint6
         return open_rc;
     }
 
-    const uint32_t fd_flags = ((flags & O_CLOEXEC) != 0ULL) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
     (void)proc->fds().install(static_cast<size_t>(slot), file, fd_flags);
     return slot;
 }

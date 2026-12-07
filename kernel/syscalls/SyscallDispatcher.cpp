@@ -722,21 +722,22 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                          static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U)));
             break;
 
+        case SYS_MILO_SVC_ROUTE:
+            ret_val = sys_milo_svc_route(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)));
+            break;
+
         default: {
-            if (const auto handler = socket_syscall_handler(); handler != nullptr) {
-                const uint64_t args[6] = {
-                    cpu.get_syscall_arg(ctx, 0U), cpu.get_syscall_arg(ctx, 1U),
-                    cpu.get_syscall_arg(ctx, 2U), cpu.get_syscall_arg(ctx, 3U),
-                    cpu.get_syscall_arg(ctx, 4U), cpu.get_syscall_arg(ctx, 5U),
-                };
-                if (handler(syscall_num, args, ret_val)) {
-                    break;
-                }
+            const uint64_t args[6] = {
+                cpu.get_syscall_arg(ctx, 0U), cpu.get_syscall_arg(ctx, 1U),
+                cpu.get_syscall_arg(ctx, 2U), cpu.get_syscall_arg(ctx, 3U),
+                cpu.get_syscall_arg(ctx, 4U), cpu.get_syscall_arg(ctx, 5U),
+            };
+            if (SyscallRouter::dispatch_extended(syscall_num, args, ret_val)) {
+                break;
             }
             Kernel::Log::debug("sys", "ENOSYS nr={} a0={:x} a1={:x} a2={:x}", syscall_num,
-                               Kernel::Log::hex(cpu.get_syscall_arg(ctx, 0U)),
-                               Kernel::Log::hex(cpu.get_syscall_arg(ctx, 1U)),
-                               Kernel::Log::hex(cpu.get_syscall_arg(ctx, 2U)));
+                               Kernel::Log::hex(args[0]), Kernel::Log::hex(args[1]),
+                               Kernel::Log::hex(args[2]));
             ret_val = ERR_ENOSYS;
             break;
         }

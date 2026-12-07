@@ -60,7 +60,8 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/syscalls/MemorySyscalls.cpp \
     kernel/syscalls/ServiceSyscalls.cpp \
     kernel/syscalls/ShmSyscalls.cpp \
-    kernel/syscalls/SyscallHelpers.cpp
+    kernel/syscalls/SyscallHelpers.cpp \
+    kernel/syscalls/SyscallRouter.cpp
 
 # 2. Ring-0 target-only kernel sources
 KERNEL_RING0_TARGET_SRCS := \
