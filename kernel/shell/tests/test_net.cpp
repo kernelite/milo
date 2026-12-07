@@ -18,6 +18,10 @@ namespace Kernel::Shell::Tests {
 void cmd_test_net() noexcept {
     Kernel::Log::info(kTestTag, "Running VirtIO-MMIO Ethernet NIC Verification Suite...");
 
+#if !MILO_ENABLE_VIRTIO_NET
+    Kernel::Log::info(kTestTag,
+                      "VirtIO-Net disabled in this build (ENABLE_VIRTIO_NET=0); skipping.");
+#else
     assert_test(sizeof(Kernel::Drivers::Virtio::VirtioNetHdr) == 12U,
                 "VirtioNetHdr matches modern VirtIO v1.2 12-byte header size");
 
@@ -69,6 +73,7 @@ void cmd_test_net() noexcept {
     uint8_t rx_buf[Kernel::Net::ETH_MAX_FRAME_LEN]{};
     const int rx_rc = primary->receive_frame(rx_buf, sizeof(rx_buf));
     assert_test(rx_rc >= 0, "receive_frame drained queued RX ring without error");
+#endif
 }
 
 } // namespace Kernel::Shell::Tests

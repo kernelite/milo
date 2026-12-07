@@ -7,6 +7,7 @@
 #include "hal/mmu.hpp"
 #include "mm/AddressSpace.hpp"
 #include "process/Process.hpp"
+#include "syscalls/SyscallRouter.hpp"
 #include "time/Duration.hpp"
 #include "uapi/errno.hpp"
 #include "uapi/fs.hpp"
@@ -72,11 +73,7 @@ void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr
                                            Kernel::FS::Dentry*& out_base) noexcept;
 void build_dentry_path(const Kernel::FS::Dentry* target, char* out, size_t cap) noexcept;
 
-// Pluggable syscall domain handler (e.g. AF_UNIX socket subsystem).
-// Returns true if syscall_num was claimed and handled (writing the return value to out_ret).
-using SyscallDomainHandler = bool (*)(uint64_t syscall_num, const uint64_t args[6],
-                                      int64_t& out_ret) noexcept;
-
+// Pluggable socket syscall domain registration (delegates to SyscallRouter)
 void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept;
 [[nodiscard]] SyscallDomainHandler socket_syscall_handler() noexcept;
 
@@ -252,5 +249,14 @@ void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept;
 [[nodiscard]] int64_t sys_milo_dev_irq_ack(int32_t fd) noexcept;
 [[nodiscard]] int64_t sys_milo_dev_stat(int32_t fd, uintptr_t user_info) noexcept;
 [[nodiscard]] int64_t sys_milo_dev_revoke(uint64_t grant_id) noexcept;
+
+// Core microkernel userspace server lifecycle syscalls (ServiceSyscalls.cpp)
+[[nodiscard]] int64_t sys_milo_svc_register(uintptr_t user_desc) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_unregister(uintptr_t user_name) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_lookup(uintptr_t user_name, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_stat(uintptr_t user_name, uintptr_t user_info) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_spawn(uintptr_t user_path, uintptr_t user_name, uint32_t kind,
+                                         uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_milo_svc_route(uintptr_t user_route_desc) noexcept;
 
 } // namespace Kernel::Syscalls

@@ -17,6 +17,11 @@ SyscallDomainHandler g_socket_syscall_handler = nullptr;
 
 void register_socket_syscall_handler(SyscallDomainHandler handler) noexcept {
     g_socket_syscall_handler = handler;
+    if (handler != nullptr) {
+        (void)SyscallRouter::register_domain_handler("socket", handler);
+    } else {
+        SyscallRouter::unregister_domain_handler("socket");
+    }
 }
 
 SyscallDomainHandler socket_syscall_handler() noexcept {

@@ -50,6 +50,8 @@ void run_lazy_memory_acceptance_suite() noexcept;
 void cmd_test_ipc() noexcept;
 void cmd_test_shm() noexcept;
 void cmd_test_dev() noexcept;
+void cmd_test_svc_mgr() noexcept;
+void cmd_test_sys_route() noexcept;
 void cmd_test_af_unix() noexcept;
 void cmd_test_unix_socket() noexcept;
 void cmd_test_wayland() noexcept;

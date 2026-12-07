@@ -229,6 +229,8 @@ void run_all_tests() noexcept {
     cmd_test_ipc();
     cmd_test_shm();
     cmd_test_dev();
+    cmd_test_svc_mgr();
+    cmd_test_sys_route();
     cmd_test_af_unix();
     cmd_test_unix_socket();
     cmd_test_wayland();
@@ -624,6 +626,8 @@ void print_help() noexcept {
         "  test ipc           - Test core IPC Endpoint blocking call/reply, timeouts & teardown\r\n"
         "  test shm           - Test cross-AS shared memory regions & lock-free SPSC ring\r\n"
         "  test dev           - Test controlled IRQ, MMIO & device endpoint delegation\r\n"
+        "  test svc_mgr       - Test userspace server startup & optional-module fallbacks\r\n"
+        "  test sys_route     - Test Ring-0 vs. userspace server syscall & proxy FD routing\r\n"
         "  test af_unix       - Test AF_UNIX sockets, VFS S_IFSOCK mknod, stream/dgram & poll\r\n"
         "  test unix_sock     - Test EL0 AF_UNIX socket syscalls & echo server/client\r\n"
         "  test wayland       - Test Wayland compositor + wl_shm client on /dev/fb0 & evdev\r\n"
@@ -691,6 +695,8 @@ bool dispatch_test_suite(const char* buf, bool verbose) noexcept {
         {"test ipc", cmd_test_ipc},
         {"test shm", cmd_test_shm},
         {"test dev", cmd_test_dev},
+        {"test svc_mgr", cmd_test_svc_mgr},
+        {"test sys_route", cmd_test_sys_route},
         {"test af_unix", cmd_test_af_unix},
         {"test unix_sock", cmd_test_unix_socket},
         {"test wayland", cmd_test_wayland},

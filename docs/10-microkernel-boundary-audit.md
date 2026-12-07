@@ -212,3 +212,17 @@ In [`kernel/kernel.mk`](../kernel/kernel.mk) and [`Makefile`](../Makefile), comp
    - `make servers` / `make userspace`: builds `USERSPACE_SERVER_BINS` (`wl_compositor`, `unix_echo_server`) and `USERSPACE_APP_BINS` independently of `kernel.elf`.
 4. **`KERNEL_SHELL_SRCS` / `KERNEL_SHELL_TEST_SRCS`** *(gated by `ENABLE_KERNEL_SHELL`, default `1`)*:
    - `kernel/shell/shell.cpp`, `kernel/shell/tests/*.cpp`, `arch/$(ARCH)/arch_test.cpp`, and `arch/$(ARCH)/user_test.s`, omitted when `ENABLE_KERNEL_SHELL=0`.
+
+---
+
+## 7. QEMU Verification Matrix & Remaining Extraction Gaps (#319)
+
+Automated QEMU verification (`make verify-qemu` / [`scripts/verify_qemu_microkernel.py`](../scripts/verify_qemu_microkernel.py)) validates the refactored kernel across three build footprints:
+
+| Profile | Build Target / Toggles | Image Size | Verified Workloads |
+| :--- | :--- | ---: | :--- |
+| **Ring-0 Minimal** | `make kernel-minimal` (all 8 `ENABLE_*=0`) | ~663 KiB | Clean AArch64 boot to `[milo] Minimal Ring-0 kernel ready` |
+| **Slimmed Desktop** | `make kernel-slim-desktop` (`ENABLE_EXT2=0`, `ENABLE_VIRTIO_NET=0`, `ENABLE_VIRTIO_BLK=0`) | ~861 KiB | Debian arm64 glibc `/bin/bash`, `/bin/hello_dyn`, `test dyn_exec` (4/4), `test wayland` (11/11), `test svc_mgr` (6/6), `test sys_route` (6/6) with zero block/net hardware |
+| **Full Parity** | `make all` (default) | ~932 KiB | Debian arm64 glibc `/bin/bash`, `/bin/hello_dyn`, `test dyn_exec` (4/4), `test wayland` (11/11), `test distro_abi` (19/19), and `test all` (301/301, `failed=0`) |
+
+Remaining post-Epic-#307 extraction items (decoupling `FdTable`/`AddressSpace` from `FS::File`/`FS::Inode` to drop `KERNEL_MOD_FS_SRCS` from `kernel-minimal`, booting an EL0 root server directly from `kernel-minimal`, and migrating concrete drivers/filesystems into standalone EL0 server binaries) are tracked in follow-up issue [#329](https://github.com/kernelite/milo/issues/329).
