@@ -43,6 +43,15 @@ inline constexpr uint64_t SYS_MILO_SVC_UNREGISTER = 532U;
 inline constexpr uint64_t SYS_MILO_SVC_LOOKUP = 533U;
 inline constexpr uint64_t SYS_MILO_SVC_STAT = 534U;
 inline constexpr uint64_t SYS_MILO_SVC_SPAWN = 535U;
+inline constexpr uint64_t SYS_MILO_SVC_ROUTE = 536U;
+
+inline constexpr size_t SERVICE_ROUTE_PREFIX_MAX = 64U;
+inline constexpr uint32_t SERVICE_ROUTE_FLAG_UNREGISTER = 1U << 0U;
+
+enum class ServiceRouteType : uint8_t {
+    SyscallNumber = 0U,
+    PathPrefix = 1U,
+};
 
 struct service_desc {
     char name[SERVICE_NAME_MAX]{};
@@ -65,5 +74,15 @@ struct service_info {
 };
 
 static_assert(sizeof(service_info) == 56U, "service_info ABI size mismatch");
+
+struct service_route_desc {
+    uint64_t syscall_num{0ULL};
+    uint32_t route_type{0U};
+    uint32_t flags{0U};
+    char service_name[SERVICE_NAME_MAX]{};
+    char path_prefix[SERVICE_ROUTE_PREFIX_MAX]{};
+};
+
+static_assert(sizeof(service_route_desc) == 112U, "service_route_desc ABI size mismatch");
 
 } // namespace Kernel::UAPI

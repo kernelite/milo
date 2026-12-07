@@ -155,4 +155,64 @@ int64_t sys_milo_svc_spawn(uintptr_t user_path, uintptr_t user_name, uint32_t ki
         path, name, static_cast<Kernel::UAPI::ServiceKind>(kind), flags, proc->tgid(), child_pid);
 }
 
+int64_t sys_milo_svc_route(uintptr_t user_route_desc) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (user_route_desc == 0U) {
+        return ERR_EFAULT;
+    }
+
+    Kernel::UAPI::service_route_desc desc{};
+    if (Kernel::MM::copy_from_user(proc->address_space().root_paddr(), &desc, user_route_desc,
+                                   sizeof(desc)) < 0) {
+        return ERR_EFAULT;
+    }
+    desc.service_name[Kernel::UAPI::SERVICE_NAME_MAX - 1U] = '\0';
+    desc.path_prefix[Kernel::UAPI::SERVICE_ROUTE_PREFIX_MAX - 1U] = '\0';
+
+    constexpr uint32_t kAllowedFlags = Kernel::UAPI::SERVICE_ROUTE_FLAG_UNREGISTER;
+    if ((desc.flags & ~kAllowedFlags) != 0U) {
+        return ERR_EINVAL;
+    }
+
+    const bool unregister = (desc.flags & Kernel::UAPI::SERVICE_ROUTE_FLAG_UNREGISTER) != 0U;
+    if (desc.route_type == static_cast<uint32_t>(Kernel::UAPI::ServiceRouteType::SyscallNumber)) {
+        if (unregister) {
+            return SyscallRouter::unregister_syscall_route(desc.syscall_num, proc->tgid());
+        }
+        Kernel::UAPI::service_info info{};
+        const int64_t st_rc = Kernel::IPC::ServiceRegistry::stat_service(desc.service_name, info);
+        if (st_rc < 0) {
+            return st_rc;
+        }
+        if (info.owner_pid != proc->tgid()) {
+            return ERR_EPERM;
+        }
+        return SyscallRouter::register_syscall_route(
+            desc.syscall_num, desc.service_name, static_cast<Kernel::UAPI::ServiceKind>(info.kind),
+            proc->tgid());
+    }
+
+    if (desc.route_type == static_cast<uint32_t>(Kernel::UAPI::ServiceRouteType::PathPrefix)) {
+        if (unregister) {
+            return SyscallRouter::unregister_path_route(desc.path_prefix, proc->tgid());
+        }
+        Kernel::UAPI::service_info info{};
+        const int64_t st_rc = Kernel::IPC::ServiceRegistry::stat_service(desc.service_name, info);
+        if (st_rc < 0) {
+            return st_rc;
+        }
+        if (info.owner_pid != proc->tgid()) {
+            return ERR_EPERM;
+        }
+        return SyscallRouter::register_path_route(desc.path_prefix, desc.service_name,
+                                                  static_cast<Kernel::UAPI::ServiceKind>(info.kind),
+                                                  proc->tgid());
+    }
+
+    return ERR_EINVAL;
+}
+
 } // namespace Kernel::Syscalls

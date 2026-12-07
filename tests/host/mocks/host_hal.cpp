@@ -56,6 +56,7 @@ size_t g_map_calls_remaining = static_cast<size_t>(-1);
 HostTest::MockStats g_stats{};
 HAL::PlatformInfo g_platform_info{};
 Kernel::Drivers::Video::Framebuffer* g_primary_fb = nullptr;
+HostTest::SwitchCallbackFn g_switch_callback = nullptr;
 
 void init_default_platform_info() noexcept {
     const uintptr_t sim_host_base = reinterpret_cast<uintptr_t>(g_sim_ram);
@@ -116,6 +117,9 @@ class HostCpuControl final : public HAL::CpuControl {
                                const HAL::KernelContext* next) noexcept override {
         (void)prev;
         (void)next;
+        if (g_switch_callback != nullptr) {
+            g_switch_callback();
+        }
     }
 
     void init_user_kstack(HAL::KernelContext& kctx, uintptr_t kstack_top,
@@ -778,6 +782,7 @@ namespace HostTest {
 void reset_host_hal() noexcept {
     init_default_platform_info();
     g_primary_fb = nullptr;
+    g_switch_callback = nullptr;
     for (size_t idx = 0U; idx < SIM_RAM_SIZE; ++idx) {
         g_sim_ram[idx] = 0U;
     }
@@ -817,6 +822,10 @@ void enable_mock_irq_controller(bool enabled) noexcept {
     for (auto& irq_slot : g_mock_irqs) {
         irq_slot = MockIrqSlot{};
     }
+}
+
+void set_switch_callback(SwitchCallbackFn cb) noexcept {
+    g_switch_callback = cb;
 }
 
 MockStats get_mock_stats() noexcept {

@@ -28,8 +28,11 @@ void reset_host_hal() noexcept;
 // Configures simulated failure injection for AddressSpaceBackend mocks.
 void set_fail_create_root(bool should_fail) noexcept;
 void set_fail_map_after(size_t successful_maps_before_failure) noexcept;
+using SwitchCallbackFn = void (*)() noexcept;
+
 void advance_timer_ticks(uint64_t ticks) noexcept;
 void enable_mock_irq_controller(bool enabled) noexcept;
+void set_switch_callback(SwitchCallbackFn cb) noexcept;
 
 // Queries mock telemetry and simulated physical memory.
 MockStats get_mock_stats() noexcept;
