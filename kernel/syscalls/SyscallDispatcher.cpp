@@ -48,6 +48,7 @@ constexpr uint64_t SYS_WRITE = 64U;
 constexpr uint64_t SYS_WRITEV = 66U;
 constexpr uint64_t SYS_PSELECT6 = 72U;
 constexpr uint64_t SYS_PPOLL = 73U;
+constexpr uint64_t SYS_SIGNALFD4 = 74U;
 constexpr uint64_t SYS_READLINKAT = 78U;
 constexpr uint64_t SYS_NEWFSTATAT = 79U;
 constexpr uint64_t SYS_FSTAT = 80U;
@@ -108,6 +109,7 @@ constexpr uint64_t SYS_MEMFD_CREATE = 279U;
 constexpr uint64_t SYS_RSEQ = 293U;
 constexpr uint64_t SYS_CLONE3 = 435U;
 constexpr uint64_t SYS_FACCESSAT2 = 439U;
+constexpr uint64_t SYS_EPOLL_PWAIT2 = 441U;
 
 } // namespace
 
@@ -195,6 +197,22 @@ class SyscallDispatcher : public HAL::TrapHandler {
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))),
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U))),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)), cpu.get_syscall_arg(ctx, 5U));
+            break;
+
+        case SYS_EPOLL_PWAIT2:
+            ret_val = sys_epoll_pwait2(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)), cpu.get_syscall_arg(ctx, 5U));
+            break;
+
+        case SYS_SIGNALFD4:
+            ret_val = sys_signalfd4(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U)));
             break;
 
         case SYS_DUP:
