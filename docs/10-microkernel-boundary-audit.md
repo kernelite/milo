@@ -186,11 +186,11 @@ The following table enumerates **every current `#include` edge** from non-test R
 
 ---
 
-## 6. Recommended Build-Target Separation (Hand-Off to #310)
+## 6. Build-Target Separation (Implemented in #310)
 
-In [`kernel/kernel.mk`](../kernel/kernel.mk), `KERNEL_CORE_SRCS` currently mixes true Ring-0 primitives with all in-tree filesystems, VirtIO drivers, and `AF_UNIX`. Issue [#310](https://github.com/kernelite/milo/issues/310) should split compilation lists cleanly into four distinct groups while preserving `HOST_TEST` coverage:
+In [`kernel/kernel.mk`](../kernel/kernel.mk) and [`Makefile`](../Makefile), compilation sources and targets are separated into distinct groups while preserving full `HOST_TEST` coverage:
 
-1. **`KERNEL_RING0_CORE_SRCS`** *(always linked into `kernel.elf` and `kernel_host_tests`)*:
+1. **`KERNEL_RING0_CORE_SRCS` / `KERNEL_RING0_TARGET_SRCS`** *(always linked into `kernel.elf` and `kernel_host_tests`)*:
    - `kernel/boot/fdt.cpp`, `kernel/core/log.cpp`, `kernel/ddk/KernelPlatformServices.cpp`
    - `kernel/drivers/irq/gicv2.cpp`, `kernel/drivers/uart/pl011.cpp`
    - `kernel/mm/{AddressSpace,heap,pfa}.cpp`
@@ -198,11 +198,14 @@ In [`kernel/kernel.mk`](../kernel/kernel.mk), `KERNEL_CORE_SRCS` currently mixes
    - `kernel/sync/Futex.cpp`, `kernel/ipc/{EventLoop,Pipe}.cpp`, `kernel/loader/{elf64,elf_loader}.cpp`
    - `kernel/syscalls/{EventSyscalls,MemorySyscalls,SyscallHelpers}.cpp`
    - Plus target-only Ring-0 files: `arch/$(ARCH)/cpu.cpp`, `kernel/hal/targets/qemu_virt/{platform_board,timer}.cpp`, `kernel/main.cpp`, `kernel/runtime/cxx_abi.cpp`, `kernel/syscalls/{ProcessSyscalls,SignalSyscalls,SyscallDispatcher,TimeSyscalls}.cpp`.
-2. **`KERNEL_IN_TREE_MOD_SRCS`** *(transitional modular group — progressively extracted to `EL0` servers in Epic #307)*:
+2. **`KERNEL_MOD_*_SRCS`** *(transitional in-tree subsystems gated by `ENABLE_EXT2`, `ENABLE_VIRTIO_NET`, `ENABLE_VIRTIO_BLK`, `ENABLE_VIRTIO_GPU`, `ENABLE_VIRTIO_INPUT`, and derived `ENABLE_VIRTIO_BUS`)*:
    - `kernel/fs/**`, `kernel/net/af_unix.cpp`, `kernel/input/InputQueue.cpp`
    - `kernel/drivers/{firmware,video,virtio}/**`, `kernel/hal/targets/qemu_virt/platform_{block,gpu,input,net}.cpp`
    - `kernel/syscalls/{FileSyscalls,SocketSyscalls}.cpp` *(shrinking into thin IPC proxies as servers move to `EL0`)*.
-3. **`USERSPACE_SERVER_BINS`** *(new `Makefile` build target group for `EL0` servers/modules staged into initrds alongside `user/`)*:
-   - Future `servers/` or `user/servers/` ELF binaries (VFS/ext2/tmpfs/devfs, VirtIO driver servers, optional TCP/IP server) plus out-of-tree DDK modules built via `drivers/ddk.mk`.
-4. **`KERNEL_SHELL_SRCS` / `KERNEL_SHELL_TEST_SRCS`** *(optional debug/verification group)*:
-   - `kernel/shell/shell.cpp` and `kernel/shell/tests/*.cpp`, toggleable so a minimal Ring-0 kernel image can be built and audited without the 5.8 KLOC interactive shell/test harness.
+3. **Standalone Build Targets (`Makefile`)**:
+   - `make kernel`: builds only `build/kernel.bin` (default full configuration).
+   - `make kernel-minimal`: builds a slimmed Ring-0 image into `build/minimal/kernel.bin` with `ENABLE_KERNEL_SHELL=0 ENABLE_EXT2=0 ENABLE_VIRTIO_NET=0 ENABLE_VIRTIO_BLK=0 ENABLE_VIRTIO_GPU=0 ENABLE_VIRTIO_INPUT=0` (and omits `DummyDriver` from `kernel.elf`).
+   - `make modules`: exports the standalone DDK SDK (`build/ddk/`) and builds out-of-tree DDK module archives (`build/modules/dummy/libdummy_driver.a`) strictly against `-Ibuild/ddk/include`.
+   - `make servers` / `make userspace`: builds `USERSPACE_SERVER_BINS` (`wl_compositor`, `unix_echo_server`) and `USERSPACE_APP_BINS` independently of `kernel.elf`.
+4. **`KERNEL_SHELL_SRCS` / `KERNEL_SHELL_TEST_SRCS`** *(gated by `ENABLE_KERNEL_SHELL`, default `1`)*:
+   - `kernel/shell/shell.cpp` and `kernel/shell/tests/*.cpp`, omitted when `ENABLE_KERNEL_SHELL=0`.

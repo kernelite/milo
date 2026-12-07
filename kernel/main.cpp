@@ -1,19 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#ifndef MILO_ENABLE_KERNEL_SHELL
+#define MILO_ENABLE_KERNEL_SHELL 1
+#endif
+#ifndef MILO_ENABLE_EXT2
+#define MILO_ENABLE_EXT2 1
+#endif
+#ifndef MILO_ENABLE_VIRTIO_BUS
+#define MILO_ENABLE_VIRTIO_BUS 1
+#endif
+#ifndef MILO_ENABLE_VIRTIO_NET
+#define MILO_ENABLE_VIRTIO_NET 1
+#endif
+#ifndef MILO_ENABLE_VIRTIO_BLK
+#define MILO_ENABLE_VIRTIO_BLK 1
+#endif
+#ifndef MILO_ENABLE_VIRTIO_GPU
+#define MILO_ENABLE_VIRTIO_GPU 1
+#endif
+#ifndef MILO_ENABLE_VIRTIO_INPUT
+#define MILO_ENABLE_VIRTIO_INPUT 1
+#endif
+
 #include "boot/fdt.hpp"
 #include "core/log.hpp"
+#if MILO_ENABLE_VIRTIO_BLK
 #include "drivers/block/block_device.hpp"
+#endif
+#if MILO_ENABLE_VIRTIO_GPU
 #include "drivers/firmware/fw_cfg.hpp"
 #include "drivers/video/ramfb.hpp"
+#endif
+#if MILO_ENABLE_VIRTIO_BUS
 #include "drivers/virtio/VirtioMmioBus.hpp"
 #include "drivers/virtio/VirtioMmioTransport.hpp"
+#endif
+#if MILO_ENABLE_VIRTIO_BLK
 #include "drivers/virtio/virtio_blk.hpp"
+#endif
+#if MILO_ENABLE_VIRTIO_GPU
 #include "drivers/virtio/virtio_gpu.hpp"
+#endif
+#if MILO_ENABLE_VIRTIO_INPUT
 #include "drivers/virtio/virtio_input.hpp"
+#endif
+#if MILO_ENABLE_VIRTIO_NET
 #include "drivers/virtio/virtio_net.hpp"
+#endif
 #include "fs/devfs/devfs.hpp"
+#if MILO_ENABLE_EXT2
 #include "fs/ext2/ext2.hpp"
+#endif
 #include "fs/rootfs/rootfs.hpp"
 #include "fs/tmpfs/tmpfs.hpp"
 #include "hal/console.hpp"
@@ -24,7 +62,9 @@
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
+#if MILO_ENABLE_KERNEL_SHELL
 #include "shell/shell.hpp"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -53,9 +93,11 @@ void run_init_array() noexcept {
     }
 }
 
+Kernel::Drivers::Video::Framebuffer* g_primary_fb = nullptr;
+
+#if MILO_ENABLE_VIRTIO_GPU
 Kernel::Drivers::Firmware::FwCfgDevice g_fw_cfg{};
 Kernel::Drivers::Video::RamfbDevice g_ramfb{};
-Kernel::Drivers::Video::Framebuffer* g_primary_fb = nullptr;
 
 void init_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
     const Kernel::Boot::FwCfgDevice fdt_cfg = Kernel::Boot::find_fw_cfg_device(dtb_paddr);
@@ -95,7 +137,9 @@ void init_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
                       Kernel::Log::hex(g_fw_cfg.id_features()), g_fw_cfg.has_dma(), ramfb_found,
                       Kernel::Log::hex(ramfb_paddr));
 }
+#endif
 
+#if MILO_ENABLE_VIRTIO_BUS
 void init_virtio_mmio_bus(uintptr_t dtb_paddr) noexcept {
     auto& bus = Kernel::Drivers::Virtio::VirtioMmioBus::instance();
     const size_t active_count = bus.discover(dtb_paddr);
@@ -115,7 +159,9 @@ void init_virtio_mmio_bus(uintptr_t dtb_paddr) noexcept {
         Kernel::Log::info("virtio", "No active Virtio-MMIO v1.0+ devices attached.");
     }
 }
+#endif
 
+#if MILO_ENABLE_VIRTIO_NET
 void init_network_subsystem(uintptr_t dtb_paddr) noexcept {
     HAL::Platform::init_network_devices(dtb_paddr);
     const size_t nic_count = HAL::Platform::network_device_count();
@@ -138,7 +184,9 @@ void init_network_subsystem(uintptr_t dtb_paddr) noexcept {
             nic->link_up() ? "UP" : "DOWN");
     }
 }
+#endif
 
+#if MILO_ENABLE_VIRTIO_INPUT
 void init_input_subsystem(uintptr_t dtb_paddr) noexcept {
     const size_t dev_count = HAL::Platform::init_input_devices(dtb_paddr);
     for (size_t idx = 0U; idx < dev_count; ++idx) {
@@ -149,7 +197,9 @@ void init_input_subsystem(uintptr_t dtb_paddr) noexcept {
         Kernel::Log::info("input", "/dev/input/event{} name='{}'", idx, dev->device_name());
     }
 }
+#endif
 
+#if MILO_ENABLE_VIRTIO_BLK
 void verify_primary_block_device() noexcept {
     Kernel::Drivers::Block::BlockDevice* const blk = HAL::Platform::primary_block_device();
     if (blk == nullptr) {
@@ -188,6 +238,7 @@ void verify_primary_block_device() noexcept {
         Kernel::Log::warn("block", "Raw sector read/write data mismatch");
     }
 }
+#endif
 } // namespace
 
 namespace HAL::Platform {
@@ -275,10 +326,17 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     HAL::Platform::enable_timer_irq();
     Kernel::Scheduler::init();
     Kernel::Log::info("kernel", "GICv2 & 100Hz Preemptive Scheduler initialized.");
+#if MILO_ENABLE_VIRTIO_BUS
     init_virtio_mmio_bus(dtb_paddr);
     Kernel::Log::info("kernel", "Virtio-MMIO bus enumerated.");
+#endif
+#if MILO_ENABLE_VIRTIO_NET
     init_network_subsystem(dtb_paddr);
+#endif
+#if MILO_ENABLE_VIRTIO_INPUT
     init_input_subsystem(dtb_paddr);
+#endif
+#if MILO_ENABLE_VIRTIO_GPU
     HAL::Platform::init_gpu_devices(dtb_paddr);
     if (auto* const gpu = HAL::Platform::primary_gpu_device(); gpu != nullptr) {
         auto& fb = gpu->framebuffer();
@@ -290,7 +348,10 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     }
     init_fw_cfg_device(dtb_paddr);
     Kernel::FS::devfs_register_fb0();
+#endif
+#if MILO_ENABLE_VIRTIO_BLK
     HAL::Platform::init_block_devices(dtb_paddr);
+#if MILO_ENABLE_EXT2
     if (auto* const blk = HAL::Platform::primary_block_device(); blk != nullptr) {
         if (Kernel::FS::ext2_mount(blk, "/mnt/disk", nullptr) == Kernel::FS::kOk) {
             Kernel::Log::info("kernel", "Mounted ext2 block device at /mnt/disk.");
@@ -300,10 +361,21 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     } else {
         Kernel::Log::info("kernel", "No primary block device detected.");
     }
+#endif
     verify_primary_block_device();
     Kernel::Log::info("kernel", "Block device driver attached.");
+#endif
 
-    // Stage 8: Drop into interactive kernel shell
+    // Stage 8: Drop into interactive kernel shell (or halt cleanly in minimal Ring-0 builds)
     HAL::get_cpu().disable_interrupts();
+#if MILO_ENABLE_KERNEL_SHELL
     Kernel::Shell::run();
+#else
+    static constexpr const char kMinimalReady[] =
+        "\r\n[milo] Minimal Ring-0 kernel ready (in-kernel shell omitted).\r\n";
+    HAL::get_console().write(kMinimalReady, sizeof(kMinimalReady) - 1U);
+    while (true) {
+        HAL::get_cpu().halt();
+    }
+#endif
 }
