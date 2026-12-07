@@ -62,6 +62,7 @@ constexpr uint64_t SYS_EXIT_GROUP = 94U;
 constexpr uint64_t SYS_SET_TID_ADDRESS = 96U;
 constexpr uint64_t SYS_FUTEX = 98U;
 constexpr uint64_t SYS_SET_ROBUST_LIST = 99U;
+constexpr uint64_t SYS_GET_ROBUST_LIST = 100U;
 constexpr uint64_t SYS_NANOSLEEP = 101U;
 constexpr uint64_t SYS_CLOCK_GETTIME = 113U;
 constexpr uint64_t SYS_SCHED_YIELD = 124U;
@@ -99,6 +100,8 @@ constexpr uint64_t SYS_PRLIMIT64 = 261U;
 constexpr uint64_t SYS_RENAMEAT2 = 276U;
 constexpr uint64_t SYS_GETRANDOM = 278U;
 constexpr uint64_t SYS_MEMFD_CREATE = 279U;
+constexpr uint64_t SYS_RSEQ = 293U;
+constexpr uint64_t SYS_CLONE3 = 435U;
 constexpr uint64_t SYS_FACCESSAT2 = 439U;
 
 } // namespace
@@ -441,7 +444,15 @@ class SyscallDispatcher : public HAL::TrapHandler {
             break;
 
         case SYS_SET_ROBUST_LIST:
-            ret_val = (cpu.get_syscall_arg(ctx, 1U) == 24ULL) ? 0 : ERR_EINVAL;
+            ret_val = sys_set_robust_list(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                          cpu.get_syscall_arg(ctx, 1U));
+            break;
+
+        case SYS_GET_ROBUST_LIST:
+            ret_val = sys_get_robust_list(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
             break;
 
         case SYS_NANOSLEEP:
@@ -611,6 +622,11 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)));
             break;
 
+        case SYS_CLONE3:
+            ret_val = sys_clone3(ctx, static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                 cpu.get_syscall_arg(ctx, 1U));
+            break;
+
         case SYS_EXECVE:
             ret_val = sys_execve(ctx, static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                  static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
@@ -638,6 +654,14 @@ class SyscallDispatcher : public HAL::TrapHandler {
         case SYS_GETRANDOM:
             ret_val = sys_getrandom(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                     cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_RSEQ:
+            ret_val =
+                sys_rseq(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                         static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                         static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))),
+                         static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U)));
             break;
 
 #if MILO_ENABLE_VFS

@@ -151,6 +151,15 @@ class Process {
     [[nodiscard]] constexpr uintptr_t clear_child_tid() const noexcept { return m_clear_child_tid; }
     constexpr void set_clear_child_tid(uintptr_t tidptr) noexcept { m_clear_child_tid = tidptr; }
 
+    [[nodiscard]] constexpr uintptr_t robust_list_head() const noexcept {
+        return m_robust_list_head;
+    }
+    [[nodiscard]] constexpr size_t robust_list_len() const noexcept { return m_robust_list_len; }
+    constexpr void set_robust_list(uintptr_t head, size_t len) noexcept {
+        m_robust_list_head = head;
+        m_robust_list_len = len;
+    }
+
     // --- Subsystem Accessors & Execution ---
     [[nodiscard]] FdTable& fds() noexcept { return m_shared->fds; }
     [[nodiscard]] const FdTable& fds() const noexcept { return m_shared->fds; }
@@ -226,6 +235,8 @@ class Process {
     uintptr_t m_kstack_top{0U};
     uintptr_t m_entry_point{0U};
     uintptr_t m_clear_child_tid{0U};
+    uintptr_t m_robust_list_head{0U};
+    size_t m_robust_list_len{0U};
     UserStack m_user_stack{};
     WaitQueue m_child_wait_queue;
     uint32_t m_pid{0U};
@@ -282,5 +293,6 @@ inline int64_t enter_user_context(const HAL::CpuContext* ctx) noexcept {
 
 [[noreturn]] void exit_current_thread(int64_t exit_code) noexcept;
 [[noreturn]] void exit_current_process(int64_t exit_code) noexcept;
+void cleanup_robust_list(Process& proc) noexcept;
 
 } // namespace Kernel::Process
