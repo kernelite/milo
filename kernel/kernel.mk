@@ -64,6 +64,7 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/syscalls/MemorySyscalls.cpp \
     kernel/syscalls/ServiceSyscalls.cpp \
     kernel/syscalls/ShmSyscalls.cpp \
+    kernel/syscalls/SignalSyscalls.cpp \
     kernel/syscalls/SyscallHelpers.cpp \
     kernel/syscalls/SyscallRouter.cpp
 
@@ -74,7 +75,6 @@ KERNEL_RING0_TARGET_SRCS := \
     kernel/main.cpp \
     kernel/runtime/cxx_abi.cpp \
     kernel/syscalls/ProcessSyscalls.cpp \
-    kernel/syscalls/SignalSyscalls.cpp \
     kernel/syscalls/SyscallDispatcher.cpp \
     kernel/syscalls/TimeSyscalls.cpp
 
