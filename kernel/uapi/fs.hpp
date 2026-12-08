@@ -10,6 +10,7 @@
 #ifdef HOST_TEST
 #undef AT_FDCWD
 #undef AT_SYMLINK_NOFOLLOW
+#undef AT_SYMLINK_FOLLOW
 #undef AT_EACCESS
 #undef AT_REMOVEDIR
 #undef AT_EMPTY_PATH
@@ -47,11 +48,70 @@
 #undef UIO_MAXIOV
 #undef MFD_CLOEXEC
 #undef MFD_ALLOW_SEALING
+#undef RWF_HIPRI
+#undef RWF_DSYNC
+#undef RWF_SYNC
+#undef RWF_NOWAIT
+#undef RWF_APPEND
+#undef STATX_TYPE
+#undef STATX_MODE
+#undef STATX_NLINK
+#undef STATX_UID
+#undef STATX_GID
+#undef STATX_ATIME
+#undef STATX_MTIME
+#undef STATX_CTIME
+#undef STATX_INO
+#undef STATX_SIZE
+#undef STATX_BLOCKS
+#undef STATX_BASIC_STATS
+#undef STATX_BTIME
+#undef STATX_ALL
+#undef LOCK_SH
+#undef LOCK_EX
+#undef LOCK_NB
+#undef LOCK_UN
+#undef FALLOC_FL_KEEP_SIZE
+#undef FALLOC_FL_PUNCH_HOLE
+#undef FALLOC_FL_COLLAPSE_RANGE
+#undef FALLOC_FL_ZERO_RANGE
+#undef FALLOC_FL_INSERT_RANGE
+#undef SPLICE_F_MOVE
+#undef SPLICE_F_NONBLOCK
+#undef SPLICE_F_MORE
+#undef SPLICE_F_GIFT
 #endif
 
 namespace Kernel::UAPI {
 
 inline constexpr size_t UIO_MAXIOV = 1024U;
+
+// preadv2() / pwritev2() flags
+inline constexpr uint32_t RWF_HIPRI = 0x00000001U;
+inline constexpr uint32_t RWF_DSYNC = 0x00000002U;
+inline constexpr uint32_t RWF_SYNC = 0x00000004U;
+inline constexpr uint32_t RWF_NOWAIT = 0x00000008U;
+inline constexpr uint32_t RWF_APPEND = 0x00000010U;
+inline constexpr uint32_t RWF_SUPPORTED_MASK = RWF_DSYNC | RWF_SYNC | RWF_NOWAIT | RWF_APPEND;
+
+// flock() operations
+inline constexpr uint32_t LOCK_SH = 1U;
+inline constexpr uint32_t LOCK_EX = 2U;
+inline constexpr uint32_t LOCK_NB = 4U;
+inline constexpr uint32_t LOCK_UN = 8U;
+
+// fallocate() mode flags
+inline constexpr uint32_t FALLOC_FL_KEEP_SIZE = 0x01U;
+inline constexpr uint32_t FALLOC_FL_PUNCH_HOLE = 0x02U;
+inline constexpr uint32_t FALLOC_FL_COLLAPSE_RANGE = 0x08U;
+inline constexpr uint32_t FALLOC_FL_ZERO_RANGE = 0x10U;
+inline constexpr uint32_t FALLOC_FL_INSERT_RANGE = 0x20U;
+
+// splice() flags
+inline constexpr uint32_t SPLICE_F_MOVE = 0x01U;
+inline constexpr uint32_t SPLICE_F_NONBLOCK = 0x02U;
+inline constexpr uint32_t SPLICE_F_MORE = 0x04U;
+inline constexpr uint32_t SPLICE_F_GIFT = 0x08U;
 
 // memfd_create() flags
 inline constexpr uint32_t MFD_CLOEXEC = 0x0001U;
@@ -62,7 +122,29 @@ inline constexpr int32_t AT_FDCWD = -100;
 inline constexpr uint64_t AT_SYMLINK_NOFOLLOW = 0x100ULL;
 inline constexpr uint64_t AT_EACCESS = 0x200ULL;
 inline constexpr uint64_t AT_REMOVEDIR = 0x200ULL;
+inline constexpr uint64_t AT_SYMLINK_FOLLOW = 0x400ULL;
 inline constexpr uint64_t AT_EMPTY_PATH = 0x1000ULL;
+
+// statx() mask flags
+inline constexpr uint32_t STATX_TYPE = 0x00000001U;
+inline constexpr uint32_t STATX_MODE = 0x00000002U;
+inline constexpr uint32_t STATX_NLINK = 0x00000004U;
+inline constexpr uint32_t STATX_UID = 0x00000008U;
+inline constexpr uint32_t STATX_GID = 0x00000010U;
+inline constexpr uint32_t STATX_ATIME = 0x00000020U;
+inline constexpr uint32_t STATX_MTIME = 0x00000040U;
+inline constexpr uint32_t STATX_CTIME = 0x00000080U;
+inline constexpr uint32_t STATX_INO = 0x00000100U;
+inline constexpr uint32_t STATX_SIZE = 0x00000200U;
+inline constexpr uint32_t STATX_BLOCKS = 0x00000400U;
+inline constexpr uint32_t STATX_BASIC_STATS = 0x000007FFU;
+inline constexpr uint32_t STATX_BTIME = 0x00000800U;
+inline constexpr uint32_t STATX_ALL = 0x00000FFFU;
+
+// statfs() filesystem magic numbers
+inline constexpr int64_t TMPFS_MAGIC = 0x01021994LL;
+inline constexpr int64_t RAMFS_MAGIC = 0x858458F6LL;
+inline constexpr int64_t EXT2_SUPER_MAGIC = 0xEF53LL;
 
 // Linux AArch64 openat() flags (O_DIRECTORY is 040000 on AArch64)
 inline constexpr uint64_t O_ACCMODE = 0x3ULL;
@@ -171,3 +253,80 @@ static_assert(offsetof(linux_dirent64_hdr, d_ino) == 0U);
 static_assert(offsetof(linux_dirent64_hdr, d_off) == 8U);
 static_assert(offsetof(linux_dirent64_hdr, d_reclen) == 16U);
 static_assert(offsetof(linux_dirent64_hdr, d_type) == 18U);
+
+extern "C" struct linux_statx_timestamp {
+    int64_t tv_sec;
+    uint32_t tv_nsec;
+    int32_t reserved;
+};
+static_assert(std::is_standard_layout_v<linux_statx_timestamp>,
+              "linux_statx_timestamp must be standard layout");
+static_assert(std::is_trivial_v<linux_statx_timestamp>, "linux_statx_timestamp must be trivial");
+static_assert(sizeof(linux_statx_timestamp) == 16U, "linux_statx_timestamp must be 16 bytes");
+static_assert(offsetof(linux_statx_timestamp, tv_sec) == 0U);
+static_assert(offsetof(linux_statx_timestamp, tv_nsec) == 8U);
+
+// Linux AArch64 struct statx (256 bytes)
+extern "C" struct linux_statx {
+    uint32_t stx_mask;
+    uint32_t stx_blksize;
+    uint64_t stx_attributes;
+    uint32_t stx_nlink;
+    uint32_t stx_uid;
+    uint32_t stx_gid;
+    uint16_t stx_mode;
+    uint16_t spare0[1];
+    uint64_t stx_ino;
+    uint64_t stx_size;
+    uint64_t stx_blocks;
+    uint64_t stx_attributes_mask;
+    linux_statx_timestamp stx_atime;
+    linux_statx_timestamp stx_btime;
+    linux_statx_timestamp stx_ctime;
+    linux_statx_timestamp stx_mtime;
+    uint32_t stx_rdev_major;
+    uint32_t stx_rdev_minor;
+    uint32_t stx_dev_major;
+    uint32_t stx_dev_minor;
+    uint64_t stx_mnt_id;
+    uint32_t stx_dio_mem_align;
+    uint32_t stx_dio_offset_align;
+    uint64_t spare3[12];
+};
+static_assert(std::is_standard_layout_v<linux_statx>, "linux_statx must be standard layout");
+static_assert(std::is_trivial_v<linux_statx>, "linux_statx must be trivial");
+static_assert(sizeof(linux_statx) == 256U, "linux_statx must match Linux AArch64 ABI (256 bytes)");
+static_assert(offsetof(linux_statx, stx_mask) == 0U);
+static_assert(offsetof(linux_statx, stx_mode) == 28U);
+static_assert(offsetof(linux_statx, stx_ino) == 32U);
+static_assert(offsetof(linux_statx, stx_atime) == 64U);
+static_assert(offsetof(linux_statx, stx_mtime) == 112U);
+static_assert(offsetof(linux_statx, stx_rdev_major) == 128U);
+static_assert(offsetof(linux_statx, stx_dev_major) == 136U);
+static_assert(offsetof(linux_statx, stx_mnt_id) == 144U);
+
+// Linux AArch64 struct statfs (120 bytes)
+extern "C" struct linux_statfs {
+    int64_t f_type;
+    int64_t f_bsize;
+    uint64_t f_blocks;
+    uint64_t f_bfree;
+    uint64_t f_bavail;
+    uint64_t f_files;
+    uint64_t f_ffree;
+    int32_t f_fsid[2];
+    int64_t f_namelen;
+    int64_t f_frsize;
+    int64_t f_flags;
+    int64_t f_spare[4];
+};
+static_assert(std::is_standard_layout_v<linux_statfs>, "linux_statfs must be standard layout");
+static_assert(std::is_trivial_v<linux_statfs>, "linux_statfs must be trivial");
+static_assert(sizeof(linux_statfs) == 120U,
+              "linux_statfs must match Linux AArch64 ABI (120 bytes)");
+static_assert(offsetof(linux_statfs, f_type) == 0U);
+static_assert(offsetof(linux_statfs, f_bsize) == 8U);
+static_assert(offsetof(linux_statfs, f_blocks) == 16U);
+static_assert(offsetof(linux_statfs, f_fsid) == 56U);
+static_assert(offsetof(linux_statfs, f_namelen) == 64U);
+static_assert(offsetof(linux_statfs, f_flags) == 80U);

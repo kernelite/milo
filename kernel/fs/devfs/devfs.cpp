@@ -31,6 +31,7 @@
 #include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
 #include "uapi/fb.hpp"
+#include "uapi/fs.hpp"
 #include "uapi/input.hpp"
 #include "uapi/sys.hpp"
 #include "uapi/termios.hpp"
@@ -1322,6 +1323,38 @@ int32_t devfs_init_and_mount() noexcept {
     superblock->set_block_size(4096U);
     superblock->set_flags(0U);
 
+    static const SuperblockOperations kDevfsSbOps{
+        .sync_fs = nullptr,
+        .alloc_inode = nullptr,
+        .destroy_inode = nullptr,
+        .statfs = [](Superblock* sb, VfsStatfs* out) noexcept -> int32_t {
+            if (sb == nullptr || out == nullptr) {
+                return kEinval;
+            }
+            *out = VfsStatfs{};
+            out->f_type = Kernel::UAPI::TMPFS_MAGIC;
+            out->f_bsize = 4096;
+            out->f_namelen = static_cast<int64_t>(kMaxNameLen);
+            out->f_frsize = 4096;
+            out->f_flags = static_cast<int64_t>(sb->get_flags());
+            return kOk;
+        },
+    };
+    static const InodeOperations kDevfsInodeOps{
+        .lookup = nullptr,
+        .create = nullptr,
+        .mkdir = nullptr,
+        .unlink = nullptr,
+        .rmdir = nullptr,
+        .rename = nullptr,
+        .truncate = nullptr,
+        .readlink = nullptr,
+        .mknod = [](Inode*, Dentry*, uint32_t, uint64_t) noexcept -> int32_t { return kEperm; },
+        .symlink = [](Inode*, Dentry*, StringView) noexcept -> int32_t { return kEperm; },
+        .link = [](Dentry*, Inode*, Dentry*) noexcept -> int32_t { return kEperm; },
+    };
+    superblock->set_ops(&kDevfsSbOps);
+
     auto root_inode = RefPtr<Inode>::adopt(vfs_alloc_inode(superblock));
     if (!root_inode) {
         vfs_free_superblock(superblock);
@@ -1330,6 +1363,7 @@ int32_t devfs_init_and_mount() noexcept {
     root_inode->set_ino(1ULL);
     root_inode->set_mode(kModeDir | 0755U);
     root_inode->set_nlink(2U);
+    root_inode->set_i_ops(&kDevfsInodeOps);
     root_inode->set_f_ops(&kDevfsDirFileOps);
 
     auto root_dentry = RefPtr<Dentry>::adopt(vfs_alloc_dentry(superblock, nullptr, "dev"));

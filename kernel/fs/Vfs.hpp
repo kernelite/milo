@@ -101,6 +101,9 @@ void vfs_free_superblock(Superblock* sb) noexcept;
 [[nodiscard]] int32_t vfs_close(File* file) noexcept;
 [[nodiscard]] int64_t vfs_read(File* file, void* buf, size_t count) noexcept;
 [[nodiscard]] int64_t vfs_write(File* file, const void* buf, size_t count) noexcept;
+[[nodiscard]] int64_t vfs_pread(File* file, void* buf, size_t count, uint64_t offset) noexcept;
+[[nodiscard]] int64_t vfs_pwrite(File* file, const void* buf, size_t count,
+                                 uint64_t offset) noexcept;
 [[nodiscard]] int64_t vfs_lseek(File* file, int64_t offset, SeekWhence whence) noexcept;
 [[nodiscard]] int32_t vfs_ioctl(File* file, uint64_t request, uint64_t arg) noexcept;
 [[nodiscard]] int16_t vfs_poll(File* file, int16_t events) noexcept;
@@ -117,5 +120,16 @@ void vfs_free_superblock(Superblock* sb) noexcept;
 
 int32_t vfs_mknod_at(Dentry* cwd, StringView path, uint32_t mode, uint64_t rdev) noexcept;
 int32_t vfs_mknod(StringView path, uint32_t mode, uint64_t rdev) noexcept;
+[[nodiscard]] int32_t vfs_symlink_at(Dentry* cwd, StringView target, StringView linkpath) noexcept;
+[[nodiscard]] int32_t vfs_symlink(StringView target, StringView linkpath) noexcept;
+[[nodiscard]] int32_t vfs_link_at(Dentry* old_cwd, StringView old_path, Dentry* new_cwd,
+                                  StringView new_path, bool follow_symlinks = false) noexcept;
+[[nodiscard]] int32_t vfs_link(StringView old_path, StringView new_path) noexcept;
+[[nodiscard]] int32_t vfs_statfs(Superblock* sb, VfsStatfs* out) noexcept;
+[[nodiscard]] int32_t vfs_flock(File* file, uint32_t op) noexcept;
+[[nodiscard]] int32_t vfs_fallocate(File* file, uint32_t mode, uint64_t offset,
+                                    uint64_t len) noexcept;
+[[nodiscard]] int32_t vfs_sync_sb(Superblock* sb) noexcept;
+void vfs_sync_all() noexcept;
 
 } // namespace Kernel::FS

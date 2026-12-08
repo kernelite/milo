@@ -5,6 +5,7 @@
 
 #include "fs/cpio.hpp"
 #include "mm/AddressSpace.hpp"
+#include "uapi/fs.hpp"
 
 namespace Kernel::FS {
 
@@ -177,10 +178,42 @@ int32_t rootfs_truncate_ro(Inode* /*inode*/, uint64_t /*new_size*/) noexcept {
     return kErofs;
 }
 
+int32_t rootfs_mknod_ro(Inode* /*dir*/, Dentry* /*target*/, uint32_t /*mode*/,
+                        uint64_t /*rdev*/) noexcept {
+    return kErofs;
+}
+
+int32_t rootfs_symlink_ro(Inode* /*dir*/, Dentry* /*target*/, StringView /*symname*/) noexcept {
+    return kErofs;
+}
+
+int32_t rootfs_link_ro(Dentry* /*old_dentry*/, Inode* /*dir*/, Dentry* /*new_dentry*/) noexcept {
+    return kErofs;
+}
+
+int32_t rootfs_statfs(Superblock* sb, VfsStatfs* out) noexcept {
+    if (sb == nullptr || out == nullptr) {
+        return kEinval;
+    }
+    *out = VfsStatfs{};
+    out->f_type = Kernel::UAPI::RAMFS_MAGIC;
+    out->f_bsize = 4096;
+    out->f_blocks = 0U;
+    out->f_bfree = 0U;
+    out->f_bavail = 0U;
+    out->f_files = g_next_rootfs_ino - 1ULL;
+    out->f_ffree = 0U;
+    out->f_namelen = static_cast<int64_t>(kMaxNameLen);
+    out->f_frsize = 4096;
+    out->f_flags = static_cast<int64_t>(sb->get_flags());
+    return kOk;
+}
+
 const SuperblockOperations kRootfsSbOps{
     .sync_fs = nullptr,
     .alloc_inode = nullptr,
     .destroy_inode = rootfs_destroy_inode,
+    .statfs = rootfs_statfs,
 };
 
 const InodeOperations kRootfsInodeOps{
@@ -192,6 +225,9 @@ const InodeOperations kRootfsInodeOps{
     .rename = rootfs_rename_ro,
     .truncate = rootfs_truncate_ro,
     .readlink = rootfs_readlink,
+    .mknod = rootfs_mknod_ro,
+    .symlink = rootfs_symlink_ro,
+    .link = rootfs_link_ro,
 };
 
 const FileOperations kRootfsFileOps{
