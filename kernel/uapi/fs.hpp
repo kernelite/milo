@@ -47,11 +47,24 @@
 #undef UIO_MAXIOV
 #undef MFD_CLOEXEC
 #undef MFD_ALLOW_SEALING
+#undef RWF_HIPRI
+#undef RWF_DSYNC
+#undef RWF_SYNC
+#undef RWF_NOWAIT
+#undef RWF_APPEND
 #endif
 
 namespace Kernel::UAPI {
 
 inline constexpr size_t UIO_MAXIOV = 1024U;
+
+// preadv2() / pwritev2() flags
+inline constexpr uint32_t RWF_HIPRI = 0x00000001U;
+inline constexpr uint32_t RWF_DSYNC = 0x00000002U;
+inline constexpr uint32_t RWF_SYNC = 0x00000004U;
+inline constexpr uint32_t RWF_NOWAIT = 0x00000008U;
+inline constexpr uint32_t RWF_APPEND = 0x00000010U;
+inline constexpr uint32_t RWF_SUPPORTED_MASK = RWF_DSYNC | RWF_SYNC | RWF_NOWAIT | RWF_APPEND;
 
 // memfd_create() flags
 inline constexpr uint32_t MFD_CLOEXEC = 0x0001U;

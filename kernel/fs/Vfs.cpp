@@ -606,6 +606,51 @@ int64_t File::write(const void* buf, size_t count) noexcept {
     return m_f_ops->write(this, buf, count, &m_offset);
 }
 
+int64_t File::pread(void* buf, size_t count, uint64_t offset) noexcept {
+    if (!m_active || m_inode == nullptr) {
+        return kEbadf;
+    }
+    const uint32_t acc = m_flags & kOpenAccessMask;
+    if (acc == kOpenWriteOnly) {
+        return kEbadf;
+    }
+    if (m_inode->is_dir()) {
+        return kEisdir;
+    }
+    if (m_inode->is_fifo() || m_inode->is_sock()) {
+        return kEspipe;
+    }
+    if (m_f_ops == nullptr || m_f_ops->read == nullptr) {
+        return kEspipe;
+    }
+    uint64_t local_offset = offset;
+    return m_f_ops->read(this, buf, count, &local_offset);
+}
+
+int64_t File::pwrite(const void* buf, size_t count, uint64_t offset) noexcept {
+    if (!m_active || m_inode == nullptr) {
+        return kEbadf;
+    }
+    const uint32_t acc = m_flags & kOpenAccessMask;
+    if (acc == kOpenReadOnly) {
+        return kEbadf;
+    }
+    if (m_inode->is_dir()) {
+        return kEisdir;
+    }
+    if (m_inode->is_fifo() || m_inode->is_sock()) {
+        return kEspipe;
+    }
+    if (m_inode->get_sb() != nullptr && m_inode->get_sb()->is_read_only()) {
+        return kErofs;
+    }
+    if (m_f_ops == nullptr || m_f_ops->write == nullptr) {
+        return kEspipe;
+    }
+    uint64_t local_offset = offset;
+    return m_f_ops->write(this, buf, count, &local_offset);
+}
+
 int64_t File::seek(int64_t delta, SeekWhence whence) noexcept {
     if (!m_active || m_inode == nullptr) {
         return kEbadf;
@@ -1118,6 +1163,14 @@ int64_t vfs_read(File* file, void* buf, size_t count) noexcept {
 
 int64_t vfs_write(File* file, const void* buf, size_t count) noexcept {
     return (file != nullptr) ? file->write(buf, count) : kEbadf;
+}
+
+int64_t vfs_pread(File* file, void* buf, size_t count, uint64_t offset) noexcept {
+    return (file != nullptr) ? file->pread(buf, count, offset) : kEbadf;
+}
+
+int64_t vfs_pwrite(File* file, const void* buf, size_t count, uint64_t offset) noexcept {
+    return (file != nullptr) ? file->pwrite(buf, count, offset) : kEbadf;
 }
 
 int64_t vfs_lseek(File* file, int64_t offset, SeekWhence whence) noexcept {

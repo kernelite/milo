@@ -229,7 +229,20 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_ioctl(uint64_t raw_fd, uint64_t request, uintptr_t arg) noexcept;
 [[nodiscard]] int64_t sys_read(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_count) noexcept;
 [[nodiscard]] int64_t sys_write(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_count) noexcept;
+[[nodiscard]] int64_t sys_readv(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt) noexcept;
 [[nodiscard]] int64_t sys_writev(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt) noexcept;
+[[nodiscard]] int64_t sys_pread64(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_count,
+                                  int64_t offset) noexcept;
+[[nodiscard]] int64_t sys_pwrite64(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_count,
+                                   int64_t offset) noexcept;
+[[nodiscard]] int64_t sys_preadv(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt,
+                                 int64_t offset) noexcept;
+[[nodiscard]] int64_t sys_pwritev(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt,
+                                  int64_t offset) noexcept;
+[[nodiscard]] int64_t sys_preadv2(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt,
+                                  int64_t offset, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_pwritev2(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt,
+                                   int64_t offset, uint32_t flags) noexcept;
 [[nodiscard]] int64_t sys_ppoll(uintptr_t user_fds, uint64_t nfds, uintptr_t user_tmo,
                                 uintptr_t user_sigmask, uint64_t sigsetsize) noexcept;
 [[nodiscard]] int64_t sys_pselect6(int32_t nfds, uintptr_t user_rfds, uintptr_t user_wfds,

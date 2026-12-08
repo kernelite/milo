@@ -257,6 +257,236 @@ int64_t sys_ioctl(uint64_t raw_fd, uint64_t request, uintptr_t arg) noexcept {
     return (raw_fd <= 2U) ? ERR_ENOTTY : ERR_EBADF;
 }
 
+namespace {
+
+[[nodiscard]] int64_t read_handle_common(Kernel::Core::KernelHandle* handle, uintptr_t root_paddr,
+                                         uintptr_t user_buf, size_t count, bool positional,
+                                         uint64_t offset) noexcept {
+    if (!validate_user_write_range(root_paddr, user_buf, count)) {
+        return ERR_EFAULT;
+    }
+    if (count == 0U) {
+        const int64_t zero_res =
+            positional ? handle->pread(nullptr, 0U, offset) : handle->read(nullptr, 0U);
+        return (zero_res < 0) ? zero_res : 0;
+    }
+
+    char kbuf[READ_CHUNK_SIZE]{};
+    size_t total_read = 0U;
+
+    while (total_read < count) {
+        const size_t remaining = count - total_read;
+        const size_t chunk = (remaining < READ_CHUNK_SIZE) ? remaining : READ_CHUNK_SIZE;
+        const int64_t nread = positional ? handle->pread(kbuf, chunk, offset + total_read)
+                                         : handle->read(kbuf, chunk);
+        if (nread < 0) {
+            return (total_read > 0U) ? static_cast<int64_t>(total_read) : nread;
+        }
+        if (nread == 0) {
+            break;
+        }
+        if (Kernel::MM::copy_to_user(root_paddr, user_buf + total_read, kbuf,
+                                     static_cast<size_t>(nread)) < 0) {
+            return (total_read > 0U) ? static_cast<int64_t>(total_read) : ERR_EFAULT;
+        }
+        total_read += static_cast<size_t>(nread);
+        if (static_cast<size_t>(nread) < chunk) {
+            break;
+        }
+    }
+
+    return static_cast<int64_t>(total_read);
+}
+
+[[nodiscard]] int64_t write_handle_common(Kernel::Core::KernelHandle* handle, uintptr_t root_paddr,
+                                          uintptr_t user_buf, size_t count, bool positional,
+                                          uint64_t offset) noexcept {
+    if (!validate_user_read_range(root_paddr, user_buf, count)) {
+        return ERR_EFAULT;
+    }
+    if (count == 0U) {
+        if (handle != nullptr) {
+            const int64_t zero_res =
+                positional ? handle->pwrite(nullptr, 0U, offset) : handle->write(nullptr, 0U);
+            return (zero_res < 0) ? zero_res : 0;
+        }
+        return 0;
+    }
+
+    char kbuf[WRITE_CHUNK_SIZE]{};
+    size_t total_written = 0U;
+
+    while (total_written < count) {
+        const size_t remaining = count - total_written;
+        const size_t chunk = (remaining < WRITE_CHUNK_SIZE) ? remaining : WRITE_CHUNK_SIZE;
+        if (Kernel::MM::copy_from_user(root_paddr, kbuf, user_buf + total_written, chunk) < 0) {
+            return (total_written > 0U) ? static_cast<int64_t>(total_written) : ERR_EFAULT;
+        }
+        if (handle != nullptr) {
+            const int64_t nwritten = positional
+                                         ? handle->pwrite(kbuf, chunk, offset + total_written)
+                                         : handle->write(kbuf, chunk);
+            if (nwritten < 0) {
+                return (total_written > 0U) ? static_cast<int64_t>(total_written) : nwritten;
+            }
+            total_written += static_cast<size_t>(nwritten);
+            if (static_cast<size_t>(nwritten) < chunk) {
+                break;
+            }
+        } else {
+            HAL::get_console().write(kbuf, chunk);
+            total_written += chunk;
+        }
+    }
+
+    return static_cast<int64_t>(total_written);
+}
+
+[[nodiscard]] int64_t vectored_read_common(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt,
+                                           bool positional, int64_t offset, uint32_t flags,
+                                           bool allow_neg_one_offset) noexcept {
+    if ((flags & ~Kernel::UAPI::RWF_SUPPORTED_MASK) != 0U) {
+        return ERR_EOPNOTSUPP;
+    }
+    if (positional) {
+        if (allow_neg_one_offset && offset == -1) {
+            positional = false;
+        } else if (offset < 0) {
+            return ERR_EINVAL;
+        }
+    }
+
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EBADF;
+    }
+    const auto fd_idx = static_cast<size_t>(raw_fd);
+    const auto* const desc = proc->fds().at(fd_idx);
+    if (desc == nullptr || !desc->is_open() || !desc->is_readable() || desc->handle() == nullptr) {
+        return ERR_EBADF;
+    }
+    const uintptr_t root_paddr = proc->address_space().root_paddr();
+
+    if (raw_iovcnt == 0U) {
+        return 0;
+    }
+    if (raw_iovcnt > UIO_MAXIOV) {
+        return ERR_EINVAL;
+    }
+    const auto iovcnt = static_cast<size_t>(raw_iovcnt);
+    if (!validate_user_read_range(root_paddr, user_iov, iovcnt * sizeof(linux_iovec))) {
+        return ERR_EFAULT;
+    }
+
+    uint64_t total_read = 0ULL;
+    const uint64_t base_offset = positional ? static_cast<uint64_t>(offset) : 0ULL;
+    for (size_t idx = 0U; idx < iovcnt; ++idx) {
+        linux_iovec iov{};
+        const uintptr_t entry_vaddr = user_iov + (idx * sizeof(linux_iovec));
+        if (Kernel::MM::copy_from_user(root_paddr, &iov, entry_vaddr, sizeof(linux_iovec)) < 0) {
+            return (total_read > 0ULL) ? static_cast<int64_t>(total_read) : ERR_EFAULT;
+        }
+        if (iov.iov_len == 0ULL) {
+            continue;
+        }
+        if (iov.iov_len > Kernel::MM::user_addr_space_limit()) {
+            return (total_read > 0ULL) ? static_cast<int64_t>(total_read) : ERR_EFAULT;
+        }
+        const int64_t rres = read_handle_common(
+            desc->handle(), root_paddr, static_cast<uintptr_t>(iov.iov_base),
+            static_cast<size_t>(iov.iov_len), positional, base_offset + total_read);
+        if (rres < 0) {
+            return (total_read > 0ULL) ? static_cast<int64_t>(total_read) : rres;
+        }
+        total_read += static_cast<uint64_t>(rres);
+        if (static_cast<uint64_t>(rres) < iov.iov_len) {
+            break;
+        }
+    }
+
+    return static_cast<int64_t>(total_read);
+}
+
+[[nodiscard]] int64_t vectored_write_common(uint64_t raw_fd, uintptr_t user_iov,
+                                            uint64_t raw_iovcnt, bool positional, int64_t offset,
+                                            uint32_t flags, bool allow_neg_one_offset) noexcept {
+    if ((flags & ~Kernel::UAPI::RWF_SUPPORTED_MASK) != 0U) {
+        return ERR_EOPNOTSUPP;
+    }
+    if (positional) {
+        if (allow_neg_one_offset && offset == -1) {
+            positional = false;
+        } else if (offset < 0) {
+            return ERR_EINVAL;
+        }
+    }
+
+    const auto fd_idx = static_cast<size_t>(raw_fd);
+    auto* const proc = Kernel::Process::Process::current();
+    Kernel::Core::KernelHandle* handle = nullptr;
+    uintptr_t root_paddr = 0U;
+
+    if (proc != nullptr) {
+        const auto* const desc = proc->fds().at(fd_idx);
+        if (desc == nullptr || !desc->is_open() || !desc->is_writable()) {
+            return ERR_EBADF;
+        }
+        handle = desc->handle();
+        root_paddr = proc->address_space().root_paddr();
+    } else {
+        if (positional || (fd_idx != 1U && fd_idx != 2U)) {
+            return ERR_EBADF;
+        }
+        root_paddr = Kernel::MM::AddressSpace::current_root_paddr();
+    }
+
+    if (raw_iovcnt == 0U) {
+        return 0;
+    }
+    if (raw_iovcnt > UIO_MAXIOV) {
+        return ERR_EINVAL;
+    }
+    const auto iovcnt = static_cast<size_t>(raw_iovcnt);
+    if (!validate_user_read_range(root_paddr, user_iov, iovcnt * sizeof(linux_iovec))) {
+        return ERR_EFAULT;
+    }
+
+    uint64_t total_written = 0ULL;
+    const uint64_t base_offset = positional ? static_cast<uint64_t>(offset) : 0ULL;
+    for (size_t idx = 0U; idx < iovcnt; ++idx) {
+        linux_iovec iov{};
+        const uintptr_t entry_vaddr = user_iov + (idx * sizeof(linux_iovec));
+        if (Kernel::MM::copy_from_user(root_paddr, &iov, entry_vaddr, sizeof(linux_iovec)) < 0) {
+            return (total_written > 0ULL) ? static_cast<int64_t>(total_written) : ERR_EFAULT;
+        }
+        if (iov.iov_len == 0ULL) {
+            continue;
+        }
+        if (iov.iov_len > Kernel::MM::user_addr_space_limit()) {
+            return (total_written > 0ULL) ? static_cast<int64_t>(total_written) : ERR_EFAULT;
+        }
+        const int64_t wres = write_handle_common(
+            handle, root_paddr, static_cast<uintptr_t>(iov.iov_base),
+            static_cast<size_t>(iov.iov_len), positional, base_offset + total_written);
+        if (wres < 0) {
+            return (total_written > 0ULL) ? static_cast<int64_t>(total_written) : wres;
+        }
+        total_written += static_cast<uint64_t>(wres);
+        if (static_cast<uint64_t>(wres) < iov.iov_len) {
+            break;
+        }
+    }
+
+    if (total_written > 0ULL && handle != nullptr &&
+        (flags & (Kernel::UAPI::RWF_DSYNC | Kernel::UAPI::RWF_SYNC)) != 0U) {
+        (void)handle->fsync(((flags & Kernel::UAPI::RWF_SYNC) != 0U) ? 0 : 1);
+    }
+
+    return static_cast<int64_t>(total_written);
+}
+
+} // namespace
+
 int64_t sys_read(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_count) noexcept {
     if (raw_count > Kernel::MM::user_addr_space_limit()) {
         return ERR_EFAULT;
@@ -286,39 +516,8 @@ int64_t sys_read(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_count) noexce
     if (handle == nullptr) {
         return ERR_EBADF;
     }
-    const uintptr_t root_paddr = proc->address_space().root_paddr();
-    if (!validate_user_write_range(root_paddr, user_buf, count)) {
-        return ERR_EFAULT;
-    }
-    if (count == 0U) {
-        const int64_t zero_res = handle->read(nullptr, 0U);
-        return (zero_res < 0) ? zero_res : 0;
-    }
-
-    char kbuf[READ_CHUNK_SIZE]{};
-    size_t total_read = 0U;
-
-    while (total_read < count) {
-        const size_t remaining = count - total_read;
-        const size_t chunk = (remaining < READ_CHUNK_SIZE) ? remaining : READ_CHUNK_SIZE;
-        const int64_t nread = handle->read(kbuf, chunk);
-        if (nread < 0) {
-            return (total_read > 0U) ? static_cast<int64_t>(total_read) : nread;
-        }
-        if (nread == 0) {
-            break;
-        }
-        if (Kernel::MM::copy_to_user(root_paddr, user_buf + total_read, kbuf,
-                                     static_cast<size_t>(nread)) < 0) {
-            return (total_read > 0U) ? static_cast<int64_t>(total_read) : ERR_EFAULT;
-        }
-        total_read += static_cast<size_t>(nread);
-        if (static_cast<size_t>(nread) < chunk) {
-            break;
-        }
-    }
-
-    return static_cast<int64_t>(total_read);
+    return read_handle_common(handle, proc->address_space().root_paddr(), user_buf, count, false,
+                              0ULL);
 }
 
 int64_t sys_write(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_count) noexcept {
@@ -344,92 +543,75 @@ int64_t sys_write(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_count) noexc
         root_paddr = Kernel::MM::AddressSpace::current_root_paddr();
     }
 
-    if (!validate_user_read_range(root_paddr, user_buf, count)) {
-        return ERR_EFAULT;
-    }
-    if (count == 0U) {
-        if (handle != nullptr) {
-            const int64_t zero_res = handle->write(nullptr, 0U);
-            return (zero_res < 0) ? zero_res : 0;
-        }
-        return 0;
-    }
+    return write_handle_common(handle, root_paddr, user_buf, count, false, 0ULL);
+}
 
-    char kbuf[WRITE_CHUNK_SIZE]{};
-    size_t total_written = 0U;
-
-    while (total_written < count) {
-        const size_t remaining = count - total_written;
-        const size_t chunk = (remaining < WRITE_CHUNK_SIZE) ? remaining : WRITE_CHUNK_SIZE;
-        if (Kernel::MM::copy_from_user(root_paddr, kbuf, user_buf + total_written, chunk) < 0) {
-            return (total_written > 0U) ? static_cast<int64_t>(total_written) : ERR_EFAULT;
-        }
-        if (handle != nullptr) {
-            const int64_t nwritten = handle->write(kbuf, chunk);
-            if (nwritten < 0) {
-                return (total_written > 0U) ? static_cast<int64_t>(total_written) : nwritten;
-            }
-            total_written += static_cast<size_t>(nwritten);
-            if (static_cast<size_t>(nwritten) < chunk) {
-                break;
-            }
-        } else {
-            HAL::get_console().write(kbuf, chunk);
-            total_written += chunk;
-        }
-    }
-
-    return static_cast<int64_t>(total_written);
+int64_t sys_readv(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt) noexcept {
+    return vectored_read_common(raw_fd, user_iov, raw_iovcnt, false, 0, 0U, false);
 }
 
 int64_t sys_writev(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt) noexcept {
-    const auto fd_idx = static_cast<size_t>(raw_fd);
-    auto* const proc = Kernel::Process::Process::current();
-    uintptr_t root_paddr = 0U;
+    return vectored_write_common(raw_fd, user_iov, raw_iovcnt, false, 0, 0U, false);
+}
 
-    if (proc != nullptr) {
-        const auto* const desc = proc->fds().at(fd_idx);
-        if (desc == nullptr || !desc->is_open() || !desc->is_writable()) {
-            return ERR_EBADF;
-        }
-        root_paddr = proc->address_space().root_paddr();
-    } else {
-        if (fd_idx != 1U && fd_idx != 2U) {
-            return ERR_EBADF;
-        }
-        root_paddr = Kernel::MM::AddressSpace::current_root_paddr();
-    }
-
-    if (raw_iovcnt == 0U) {
-        return 0;
-    }
-    if (raw_iovcnt > UIO_MAXIOV) {
+int64_t sys_pread64(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_count,
+                    int64_t offset) noexcept {
+    if (offset < 0) {
         return ERR_EINVAL;
     }
-    const auto iovcnt = static_cast<size_t>(raw_iovcnt);
-
-    if (!validate_user_read_range(root_paddr, user_iov, iovcnt * sizeof(linux_iovec))) {
+    if (raw_count > Kernel::MM::user_addr_space_limit()) {
         return ERR_EFAULT;
     }
-
-    uint64_t total_written = 0ULL;
-    for (size_t idx = 0U; idx < iovcnt; ++idx) {
-        linux_iovec iov{};
-        const uintptr_t entry_vaddr = user_iov + (idx * sizeof(linux_iovec));
-        if (Kernel::MM::copy_from_user(root_paddr, &iov, entry_vaddr, sizeof(linux_iovec)) < 0) {
-            return (total_written > 0ULL) ? static_cast<int64_t>(total_written) : ERR_EFAULT;
-        }
-        if (iov.iov_len == 0ULL) {
-            continue;
-        }
-        const int64_t wres = sys_write(raw_fd, static_cast<uintptr_t>(iov.iov_base), iov.iov_len);
-        if (wres < 0) {
-            return (total_written > 0ULL) ? static_cast<int64_t>(total_written) : wres;
-        }
-        total_written += static_cast<uint64_t>(wres);
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EBADF;
     }
+    Kernel::Core::KernelHandle* const handle = get_proc_handle(proc, raw_fd);
+    if (handle == nullptr) {
+        return ERR_EBADF;
+    }
+    return read_handle_common(handle, proc->address_space().root_paddr(), user_buf,
+                              static_cast<size_t>(raw_count), true, static_cast<uint64_t>(offset));
+}
 
-    return static_cast<int64_t>(total_written);
+int64_t sys_pwrite64(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_count,
+                     int64_t offset) noexcept {
+    if (offset < 0) {
+        return ERR_EINVAL;
+    }
+    if (raw_count > Kernel::MM::user_addr_space_limit()) {
+        return ERR_EFAULT;
+    }
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EBADF;
+    }
+    Kernel::Core::KernelHandle* const handle = get_proc_handle(proc, raw_fd);
+    if (handle == nullptr) {
+        return ERR_EBADF;
+    }
+    return write_handle_common(handle, proc->address_space().root_paddr(), user_buf,
+                               static_cast<size_t>(raw_count), true, static_cast<uint64_t>(offset));
+}
+
+int64_t sys_preadv(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt,
+                   int64_t offset) noexcept {
+    return vectored_read_common(raw_fd, user_iov, raw_iovcnt, true, offset, 0U, false);
+}
+
+int64_t sys_pwritev(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt,
+                    int64_t offset) noexcept {
+    return vectored_write_common(raw_fd, user_iov, raw_iovcnt, true, offset, 0U, false);
+}
+
+int64_t sys_preadv2(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt, int64_t offset,
+                    uint32_t flags) noexcept {
+    return vectored_read_common(raw_fd, user_iov, raw_iovcnt, true, offset, flags, true);
+}
+
+int64_t sys_pwritev2(uint64_t raw_fd, uintptr_t user_iov, uint64_t raw_iovcnt, int64_t offset,
+                     uint32_t flags) noexcept {
+    return vectored_write_common(raw_fd, user_iov, raw_iovcnt, true, offset, flags, true);
 }
 
 int64_t sys_ppoll(uintptr_t user_fds, uint64_t nfds, uintptr_t user_tmo, uintptr_t user_sigmask,
