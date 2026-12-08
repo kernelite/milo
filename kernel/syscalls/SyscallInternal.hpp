@@ -225,6 +225,38 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_fstatfs(uint64_t raw_fd, uintptr_t user_buf) noexcept;
 [[nodiscard]] int64_t sys_statx(int32_t dirfd, uintptr_t user_pathname, uint64_t flags,
                                 uint32_t mask, uintptr_t user_statxbuf) noexcept;
+[[nodiscard]] int64_t sys_flock(uint64_t raw_fd, uint32_t operation) noexcept;
+[[nodiscard]] int64_t sys_fallocate(uint64_t raw_fd, uint32_t mode, int64_t offset,
+                                    int64_t len) noexcept;
+[[nodiscard]] int64_t sys_sendfile(uint64_t out_fd, uint64_t in_fd, uintptr_t user_offset,
+                                   uint64_t count) noexcept;
+[[nodiscard]] int64_t sys_splice(uint64_t fd_in, uintptr_t user_off_in, uint64_t fd_out,
+                                 uintptr_t user_off_out, uint64_t len, uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_sync() noexcept;
+[[nodiscard]] int64_t sys_syncfs(uint64_t raw_fd) noexcept;
+[[nodiscard]] int64_t sys_copy_file_range(uint64_t fd_in, uintptr_t user_off_in, uint64_t fd_out,
+                                          uintptr_t user_off_out, uint64_t len,
+                                          uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_setxattr(uintptr_t user_path, uintptr_t user_name, uintptr_t user_value,
+                                   uint64_t size, int32_t flags) noexcept;
+[[nodiscard]] int64_t sys_lsetxattr(uintptr_t user_path, uintptr_t user_name, uintptr_t user_value,
+                                    uint64_t size, int32_t flags) noexcept;
+[[nodiscard]] int64_t sys_fsetxattr(uint64_t raw_fd, uintptr_t user_name, uintptr_t user_value,
+                                    uint64_t size, int32_t flags) noexcept;
+[[nodiscard]] int64_t sys_getxattr(uintptr_t user_path, uintptr_t user_name, uintptr_t user_value,
+                                   uint64_t size) noexcept;
+[[nodiscard]] int64_t sys_lgetxattr(uintptr_t user_path, uintptr_t user_name, uintptr_t user_value,
+                                    uint64_t size) noexcept;
+[[nodiscard]] int64_t sys_fgetxattr(uint64_t raw_fd, uintptr_t user_name, uintptr_t user_value,
+                                    uint64_t size) noexcept;
+[[nodiscard]] int64_t sys_listxattr(uintptr_t user_path, uintptr_t user_list,
+                                    uint64_t size) noexcept;
+[[nodiscard]] int64_t sys_llistxattr(uintptr_t user_path, uintptr_t user_list,
+                                     uint64_t size) noexcept;
+[[nodiscard]] int64_t sys_flistxattr(uint64_t raw_fd, uintptr_t user_list, uint64_t size) noexcept;
+[[nodiscard]] int64_t sys_removexattr(uintptr_t user_path, uintptr_t user_name) noexcept;
+[[nodiscard]] int64_t sys_lremovexattr(uintptr_t user_path, uintptr_t user_name) noexcept;
+[[nodiscard]] int64_t sys_fremovexattr(uint64_t raw_fd, uintptr_t user_name) noexcept;
 [[nodiscard]] int64_t sys_faccessat2(int32_t dirfd, uintptr_t user_pathname, uint64_t mode,
                                      uint64_t flags) noexcept;
 [[nodiscard]] int64_t sys_faccessat(int32_t dirfd, uintptr_t user_pathname, uint64_t mode,

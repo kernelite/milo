@@ -527,6 +527,41 @@ int32_t tmpfs_truncate(Inode* inode, uint64_t new_size) noexcept {
     return kOk;
 }
 
+int32_t tmpfs_fallocate(Inode* inode, uint32_t mode, uint64_t offset, uint64_t len) noexcept {
+    if (inode == nullptr) {
+        return kEinval;
+    }
+    if ((mode & ~Kernel::UAPI::FALLOC_FL_KEEP_SIZE) != 0U) {
+        return kEopnotsupp;
+    }
+    auto* const node = static_cast<TmpfsNode*>(inode->get_fs_private());
+    if (node == nullptr) {
+        return kEio;
+    }
+
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const uint64_t max_bytes = static_cast<uint64_t>(kTmpfsMaxPagesPerFile) * page_size;
+    if (len == 0U || offset > max_bytes || len > (max_bytes - offset)) {
+        return kEnospc;
+    }
+    const uint64_t end_size = offset + len;
+    const size_t first_page = static_cast<size_t>(offset / page_size);
+    const size_t last_page = static_cast<size_t>((end_size - 1U) / page_size);
+    for (size_t page_idx = first_page; page_idx <= last_page; ++page_idx) {
+        if (node->ensure_page(page_idx, page_size) == 0U) {
+            return kEnomem;
+        }
+    }
+
+    if ((mode & Kernel::UAPI::FALLOC_FL_KEEP_SIZE) == 0U && end_size > inode->get_size()) {
+        inode->set_size(end_size);
+    }
+    const uint64_t now_ns = current_time_ns();
+    inode->set_mtime_ns(now_ns);
+    inode->set_ctime_ns(now_ns);
+    return kOk;
+}
+
 int32_t tmpfs_create(Inode* dir, Dentry* target, uint32_t mode) noexcept {
     if (dir == nullptr || target == nullptr || dir->get_sb() == nullptr) {
         return kEinval;
@@ -701,6 +736,7 @@ const InodeOperations kTmpfsInodeOps{
     .mknod = tmpfs_mknod,
     .symlink = tmpfs_symlink,
     .link = tmpfs_link,
+    .fallocate = tmpfs_fallocate,
     .get_page = tmpfs_get_page,
 };
 
