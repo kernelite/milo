@@ -42,6 +42,23 @@
 #undef MAP_PRIVATE
 #undef MAP_FIXED
 #undef MAP_ANONYMOUS
+#undef MREMAP_MAYMOVE
+#undef MREMAP_FIXED
+#undef MREMAP_DONTUNMAP
+#undef MADV_NORMAL
+#undef MADV_RANDOM
+#undef MADV_SEQUENTIAL
+#undef MADV_WILLNEED
+#undef MADV_DONTNEED
+#undef MADV_FREE
+#undef MADV_HUGEPAGE
+#undef MADV_NOHUGEPAGE
+#undef MS_ASYNC
+#undef MS_INVALIDATE
+#undef MS_SYNC
+#undef MCL_CURRENT
+#undef MCL_FUTURE
+#undef MCL_ONFAULT
 #undef GRND_NONBLOCK
 #undef GRND_RANDOM
 #undef GRND_INSECURE
@@ -102,6 +119,31 @@ inline constexpr uint64_t MAP_SHARED = 0x01ULL;
 inline constexpr uint64_t MAP_PRIVATE = 0x02ULL;
 inline constexpr uint64_t MAP_FIXED = 0x10ULL;
 inline constexpr uint64_t MAP_ANONYMOUS = 0x20ULL;
+
+// mremap() flags
+inline constexpr uint64_t MREMAP_MAYMOVE = 1ULL;
+inline constexpr uint64_t MREMAP_FIXED = 2ULL;
+inline constexpr uint64_t MREMAP_DONTUNMAP = 4ULL;
+
+// madvise() advice values
+inline constexpr uint64_t MADV_NORMAL = 0ULL;
+inline constexpr uint64_t MADV_RANDOM = 1ULL;
+inline constexpr uint64_t MADV_SEQUENTIAL = 2ULL;
+inline constexpr uint64_t MADV_WILLNEED = 3ULL;
+inline constexpr uint64_t MADV_DONTNEED = 4ULL;
+inline constexpr uint64_t MADV_FREE = 8ULL;
+inline constexpr uint64_t MADV_HUGEPAGE = 14ULL;
+inline constexpr uint64_t MADV_NOHUGEPAGE = 15ULL;
+
+// msync() flags
+inline constexpr uint64_t MS_ASYNC = 1ULL;
+inline constexpr uint64_t MS_INVALIDATE = 2ULL;
+inline constexpr uint64_t MS_SYNC = 4ULL;
+
+// mlockall() flags
+inline constexpr uint64_t MCL_CURRENT = 1ULL;
+inline constexpr uint64_t MCL_FUTURE = 2ULL;
+inline constexpr uint64_t MCL_ONFAULT = 4ULL;
 
 // getrandom() flags
 inline constexpr uint64_t GRND_NONBLOCK = 0x0001ULL;

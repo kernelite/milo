@@ -124,10 +124,18 @@ constexpr uint64_t SYS_GETTID = 178U;
 constexpr uint64_t SYS_SYSINFO = 179U;
 constexpr uint64_t SYS_BRK = 214U;
 constexpr uint64_t SYS_MUNMAP = 215U;
+constexpr uint64_t SYS_MREMAP = 216U;
 constexpr uint64_t SYS_CLONE = 220U;
 constexpr uint64_t SYS_EXECVE = 221U;
 constexpr uint64_t SYS_MMAP = 222U;
 constexpr uint64_t SYS_MPROTECT = 226U;
+constexpr uint64_t SYS_MSYNC = 227U;
+constexpr uint64_t SYS_MLOCK = 228U;
+constexpr uint64_t SYS_MUNLOCK = 229U;
+constexpr uint64_t SYS_MLOCKALL = 230U;
+constexpr uint64_t SYS_MUNLOCKALL = 231U;
+constexpr uint64_t SYS_MINCORE = 232U;
+constexpr uint64_t SYS_MADVISE = 233U;
 constexpr uint64_t SYS_WAIT4 = 260U;
 constexpr uint64_t SYS_PRLIMIT64 = 261U;
 constexpr uint64_t SYS_SYNCFS = 267U;
@@ -881,6 +889,47 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                    Kernel::Log::hex(cpu.get_syscall_arg(ctx, 1U)),
                                    Kernel::Log::hex(cpu.get_syscall_arg(ctx, 2U)), ret_val);
             }
+            break;
+
+        case SYS_MREMAP:
+            ret_val = sys_mremap(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                 cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U),
+                                 cpu.get_syscall_arg(ctx, 3U),
+                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)));
+            break;
+
+        case SYS_MSYNC:
+            ret_val = sys_msync(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_MLOCK:
+            ret_val = sys_mlock(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                cpu.get_syscall_arg(ctx, 1U));
+            break;
+
+        case SYS_MUNLOCK:
+            ret_val = sys_munlock(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                  cpu.get_syscall_arg(ctx, 1U));
+            break;
+
+        case SYS_MLOCKALL:
+            ret_val = sys_mlockall(cpu.get_syscall_arg(ctx, 0U));
+            break;
+
+        case SYS_MUNLOCKALL:
+            ret_val = sys_munlockall();
+            break;
+
+        case SYS_MINCORE:
+            ret_val = sys_mincore(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                  cpu.get_syscall_arg(ctx, 1U),
+                                  static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_MADVISE:
+            ret_val = sys_madvise(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                  cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U));
             break;
 
         case SYS_CLONE:

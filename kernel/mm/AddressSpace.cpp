@@ -694,4 +694,126 @@ bool AddressSpace::map_demand_zero(uintptr_t root_paddr, uintptr_t vaddr,
     return HAL::AddressSpaceBackend::map_demand_zero(root_paddr, vaddr, expected_flags);
 }
 
+bool AddressSpace::is_range_mapped(uintptr_t start_vaddr, uintptr_t end_vaddr,
+                                   size_t page_size) const noexcept {
+    if (m_root_paddr == 0U || start_vaddr >= end_vaddr || page_size == 0U) {
+        return false;
+    }
+    for (uintptr_t vaddr = start_vaddr; vaddr < end_vaddr; vaddr += page_size) {
+        if (find_vma(vaddr) != nullptr) {
+            continue;
+        }
+        uintptr_t paddr = 0U;
+        HAL::PageFlags flags = HAL::PageFlags::None;
+        if (query_user_page(vaddr, paddr, flags)) {
+            continue;
+        }
+        if (query_demand_zero_page(vaddr, flags)) {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool AddressSpace::is_range_free(uintptr_t start_vaddr, uintptr_t end_vaddr,
+                                 size_t page_size) const noexcept {
+    if (m_root_paddr == 0U || start_vaddr >= end_vaddr || page_size == 0U) {
+        return false;
+    }
+    if (m_vmas != nullptr) {
+        for (size_t idx = 0U; idx < m_vma_count; ++idx) {
+            if (end_vaddr > m_vmas[idx].start_vaddr && start_vaddr < m_vmas[idx].end_vaddr) {
+                return false;
+            }
+        }
+    }
+    for (uintptr_t vaddr = start_vaddr; vaddr < end_vaddr; vaddr += page_size) {
+        uintptr_t paddr = 0U;
+        HAL::PageFlags flags = HAL::PageFlags::None;
+        uint64_t raw_pte = 0ULL;
+        if (query_user_page(vaddr, paddr, flags) || query_pte_flags(vaddr, raw_pte)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool AddressSpace::is_page_resident(uintptr_t vaddr) const noexcept {
+    uintptr_t paddr = 0U;
+    HAL::PageFlags flags = HAL::PageFlags::None;
+    return query_user_page(vaddr, paddr, flags) && paddr != 0U;
+}
+
+void AddressSpace::discard_anon_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
+                                      size_t page_size) noexcept {
+    if (m_root_paddr == 0U || start_vaddr >= end_vaddr || page_size == 0U) {
+        return;
+    }
+    const uintptr_t page_mask = page_size - 1U;
+    for (uintptr_t vaddr = start_vaddr; vaddr < end_vaddr; vaddr += page_size) {
+        const Vma* const vma = find_vma(vaddr);
+        if (vma != nullptr &&
+            (!vma->is_anonymous() || (vma->map_flags & Kernel::UAPI::MAP_SHARED) != 0ULL)) {
+            continue;
+        }
+        uintptr_t out_paddr = 0U;
+        HAL::PageFlags out_flags = HAL::PageFlags::None;
+        if (query_user_page(vaddr, out_paddr, out_flags) && out_paddr != 0U) {
+            (void)unmap_user_page(vaddr);
+            if (!HAL::has_flag(out_flags, HAL::PageFlags::Device)) {
+                Kernel::MM::free_frame(out_paddr & ~page_mask);
+            }
+            const HAL::PageFlags dz_flags =
+                (vma != nullptr && vma->page_flags != HAL::PageFlags::None)
+                    ? vma->page_flags
+                    : (HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write);
+            (void)map_demand_zero(vaddr, dz_flags);
+        }
+    }
+}
+
+bool AddressSpace::extend_vma(uintptr_t start_vaddr, uintptr_t old_end,
+                              uintptr_t new_end) noexcept {
+    if (m_vmas == nullptr || new_end <= old_end) {
+        return false;
+    }
+    for (size_t idx = 0U; idx < m_vma_count; ++idx) {
+        if (m_vmas[idx].start_vaddr == start_vaddr && m_vmas[idx].end_vaddr == old_end) {
+            if (idx + 1U < m_vma_count && new_end > m_vmas[idx + 1U].start_vaddr) {
+                return false;
+            }
+            m_vmas[idx].end_vaddr = new_end;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool AddressSpace::move_pages(uintptr_t src_start, uintptr_t dst_start, size_t byte_len,
+                              size_t page_size) const noexcept {
+    if (m_root_paddr == 0U || page_size == 0U) {
+        return false;
+    }
+    for (size_t off = 0U; off < byte_len; off += page_size) {
+        const uintptr_t src_page = src_start + off;
+        const uintptr_t dst_page = dst_start + off;
+        uintptr_t paddr = 0U;
+        HAL::PageFlags flags = HAL::PageFlags::None;
+        HAL::PageFlags dz_flags = HAL::PageFlags::None;
+        if (query_user_page(src_page, paddr, flags) && paddr != 0U) {
+            if (!map_user_page(dst_page, paddr, flags)) {
+                return false;
+            }
+            (void)unmap_user_page(src_page);
+        } else if (query_demand_zero_page(src_page, dz_flags)) {
+            if (!map_demand_zero(dst_page, dz_flags)) {
+                return false;
+            }
+            (void)unmap_user_page(src_page);
+        }
+    }
+    return true;
+}
+
 } // namespace Kernel::MM

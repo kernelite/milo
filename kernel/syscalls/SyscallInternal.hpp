@@ -124,6 +124,15 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
                                uint64_t raw_fd, uint64_t offset) noexcept;
 [[nodiscard]] int64_t sys_munmap(uintptr_t addr, uint64_t length) noexcept;
 [[nodiscard]] int64_t sys_mprotect(uintptr_t addr, uint64_t length, uint64_t prot) noexcept;
+[[nodiscard]] int64_t sys_mremap(uintptr_t old_addr, uint64_t old_size, uint64_t new_size,
+                                 uint64_t flags, uintptr_t new_addr) noexcept;
+[[nodiscard]] int64_t sys_msync(uintptr_t addr, uint64_t length, uint64_t flags) noexcept;
+[[nodiscard]] int64_t sys_mlock(uintptr_t addr, uint64_t length) noexcept;
+[[nodiscard]] int64_t sys_munlock(uintptr_t addr, uint64_t length) noexcept;
+[[nodiscard]] int64_t sys_mlockall(uint64_t flags) noexcept;
+[[nodiscard]] int64_t sys_munlockall() noexcept;
+[[nodiscard]] int64_t sys_mincore(uintptr_t addr, uint64_t length, uintptr_t user_vec) noexcept;
+[[nodiscard]] int64_t sys_madvise(uintptr_t addr, uint64_t length, uint64_t advice) noexcept;
 
 // Time & system information syscalls (TimeSyscalls.cpp)
 [[nodiscard]] int64_t sys_clock_gettime(uint64_t clk_id, uintptr_t user_tp) noexcept;

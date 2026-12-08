@@ -93,6 +93,16 @@ class AddressSpace {
     [[nodiscard]] bool unmap_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr) noexcept;
     [[nodiscard]] bool protect_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
                                          HAL::PageFlags new_flags, uint64_t new_prot) noexcept;
+    [[nodiscard]] bool is_range_mapped(uintptr_t start_vaddr, uintptr_t end_vaddr,
+                                       size_t page_size) const noexcept;
+    [[nodiscard]] bool is_range_free(uintptr_t start_vaddr, uintptr_t end_vaddr,
+                                     size_t page_size) const noexcept;
+    [[nodiscard]] bool is_page_resident(uintptr_t vaddr) const noexcept;
+    void discard_anon_range(uintptr_t start_vaddr, uintptr_t end_vaddr, size_t page_size) noexcept;
+    [[nodiscard]] bool extend_vma(uintptr_t start_vaddr, uintptr_t old_end,
+                                  uintptr_t new_end) noexcept;
+    [[nodiscard]] bool move_pages(uintptr_t src_start, uintptr_t dst_start, size_t byte_len,
+                                  size_t page_size) const noexcept;
     void clear_vmas() noexcept;
 
     [[nodiscard]] size_t vma_count() const noexcept { return m_vma_count; }
