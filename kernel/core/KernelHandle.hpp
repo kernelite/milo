@@ -59,6 +59,14 @@ class KernelHandle {
     [[nodiscard]] virtual int64_t write(const void* /*buf*/, size_t /*count*/) noexcept {
         return -22;
     }
+    [[nodiscard]] virtual int64_t pread(void* /*buf*/, size_t /*count*/,
+                                        uint64_t /*offset*/) noexcept {
+        return -29;
+    }
+    [[nodiscard]] virtual int64_t pwrite(const void* /*buf*/, size_t /*count*/,
+                                         uint64_t /*offset*/) noexcept {
+        return -29;
+    }
     [[nodiscard]] virtual int64_t seek_raw(int64_t /*offset*/, int32_t /*whence*/) noexcept {
         return -29;
     }

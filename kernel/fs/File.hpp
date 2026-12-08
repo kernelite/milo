@@ -103,6 +103,8 @@ class File final : public Kernel::Core::KernelHandle {
 
     [[nodiscard]] int64_t read(void* buf, size_t count) noexcept override;
     [[nodiscard]] int64_t write(const void* buf, size_t count) noexcept override;
+    [[nodiscard]] int64_t pread(void* buf, size_t count, uint64_t offset) noexcept override;
+    [[nodiscard]] int64_t pwrite(const void* buf, size_t count, uint64_t offset) noexcept override;
     [[nodiscard]] int64_t seek(int64_t delta, SeekWhence whence) noexcept;
     [[nodiscard]] int64_t seek_raw(int64_t offset, int32_t whence) noexcept override;
     [[nodiscard]] int32_t ioctl(uint64_t request, uint64_t arg) noexcept override;

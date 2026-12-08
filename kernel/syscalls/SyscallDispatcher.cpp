@@ -45,7 +45,12 @@ constexpr uint64_t SYS_GETDENTS64 = 61U;
 constexpr uint64_t SYS_LSEEK = 62U;
 constexpr uint64_t SYS_READ = 63U;
 constexpr uint64_t SYS_WRITE = 64U;
+constexpr uint64_t SYS_READV = 65U;
 constexpr uint64_t SYS_WRITEV = 66U;
+constexpr uint64_t SYS_PREAD64 = 67U;
+constexpr uint64_t SYS_PWRITE64 = 68U;
+constexpr uint64_t SYS_PREADV = 69U;
+constexpr uint64_t SYS_PWRITEV = 70U;
 constexpr uint64_t SYS_PSELECT6 = 72U;
 constexpr uint64_t SYS_PPOLL = 73U;
 constexpr uint64_t SYS_SIGNALFD4 = 74U;
@@ -106,6 +111,8 @@ constexpr uint64_t SYS_PRLIMIT64 = 261U;
 constexpr uint64_t SYS_RENAMEAT2 = 276U;
 constexpr uint64_t SYS_GETRANDOM = 278U;
 constexpr uint64_t SYS_MEMFD_CREATE = 279U;
+constexpr uint64_t SYS_PREADV2 = 286U;
+constexpr uint64_t SYS_PWRITEV2 = 287U;
 constexpr uint64_t SYS_RSEQ = 293U;
 constexpr uint64_t SYS_CLONE3 = 435U;
 constexpr uint64_t SYS_FACCESSAT2 = 439U;
@@ -366,10 +373,40 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                 cpu.get_syscall_arg(ctx, 2U));
             break;
 
+        case SYS_READV:
+            ret_val = sys_readv(cpu.get_syscall_arg(ctx, 0U),
+                                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                cpu.get_syscall_arg(ctx, 2U));
+            break;
+
         case SYS_WRITEV:
             ret_val = sys_writev(cpu.get_syscall_arg(ctx, 0U),
                                  static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
                                  cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_PREAD64:
+            ret_val = sys_pread64(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                cpu.get_syscall_arg(ctx, 2U), static_cast<int64_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_PWRITE64:
+            ret_val = sys_pwrite64(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                cpu.get_syscall_arg(ctx, 2U), static_cast<int64_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_PREADV:
+            ret_val = sys_preadv(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                cpu.get_syscall_arg(ctx, 2U), static_cast<int64_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_PWRITEV:
+            ret_val = sys_pwritev(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                cpu.get_syscall_arg(ctx, 2U), static_cast<int64_t>(cpu.get_syscall_arg(ctx, 3U)));
             break;
 
         case SYS_PSELECT6:
@@ -705,6 +742,20 @@ class SyscallDispatcher : public HAL::TrapHandler {
         case SYS_GETRANDOM:
             ret_val = sys_getrandom(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
                                     cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_PREADV2:
+            ret_val = sys_preadv2(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                cpu.get_syscall_arg(ctx, 2U), static_cast<int64_t>(cpu.get_syscall_arg(ctx, 3U)),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 5U)));
+            break;
+
+        case SYS_PWRITEV2:
+            ret_val = sys_pwritev2(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                cpu.get_syscall_arg(ctx, 2U), static_cast<int64_t>(cpu.get_syscall_arg(ctx, 3U)),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 5U)));
             break;
 
         case SYS_RSEQ:

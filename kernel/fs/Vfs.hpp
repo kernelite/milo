@@ -101,6 +101,9 @@ void vfs_free_superblock(Superblock* sb) noexcept;
 [[nodiscard]] int32_t vfs_close(File* file) noexcept;
 [[nodiscard]] int64_t vfs_read(File* file, void* buf, size_t count) noexcept;
 [[nodiscard]] int64_t vfs_write(File* file, const void* buf, size_t count) noexcept;
+[[nodiscard]] int64_t vfs_pread(File* file, void* buf, size_t count, uint64_t offset) noexcept;
+[[nodiscard]] int64_t vfs_pwrite(File* file, const void* buf, size_t count,
+                                 uint64_t offset) noexcept;
 [[nodiscard]] int64_t vfs_lseek(File* file, int64_t offset, SeekWhence whence) noexcept;
 [[nodiscard]] int32_t vfs_ioctl(File* file, uint64_t request, uint64_t arg) noexcept;
 [[nodiscard]] int16_t vfs_poll(File* file, int16_t events) noexcept;
