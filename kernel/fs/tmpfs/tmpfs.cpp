@@ -8,6 +8,7 @@
 #include "mm/AddressSpace.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
+#include "uapi/fs.hpp"
 
 #include <cstring>
 
@@ -216,6 +217,125 @@ int32_t tmpfs_mknod(Inode* dir, Dentry* target, uint32_t mode, uint64_t rdev) no
     target->bind_inode(inode.detach());
     dir->set_mtime_ns(now_ns);
     dir->set_ctime_ns(now_ns);
+    return kOk;
+}
+
+int32_t tmpfs_symlink(Inode* dir, Dentry* target, StringView symname) noexcept {
+    if (dir == nullptr || target == nullptr || dir->get_sb() == nullptr || symname.empty()) {
+        return kEinval;
+    }
+    if (dir->get_sb()->is_read_only()) {
+        return kErofs;
+    }
+    if (symname.size() >= 4096U) {
+        return kEnametoolong;
+    }
+
+    TmpfsNode* const node = alloc_tmpfs_node();
+    if (node == nullptr) {
+        return kEnomem;
+    }
+    const uintptr_t frame = node->ensure_page(0U, 4096U);
+    if (frame == 0U) {
+        node->reset();
+        return kEnomem;
+    }
+    auto* const dst = reinterpret_cast<char*>(Kernel::MM::phys_to_virt(frame));
+    std::memcpy(dst, symname.data(), symname.size());
+    dst[symname.size()] = '\0';
+
+    auto inode = RefPtr<Inode>::adopt(vfs_alloc_inode(dir->get_sb()));
+    if (!inode) {
+        node->reset();
+        return kEnomem;
+    }
+
+    const uint64_t now_ns = current_time_ns();
+    inode->set_ino(g_next_tmpfs_ino++);
+    inode->set_mode(kModeLnk | 0777U);
+    inode->set_nlink(1U);
+    inode->set_size(symname.size());
+    inode->set_atime_ns(now_ns);
+    inode->set_mtime_ns(now_ns);
+    inode->set_ctime_ns(now_ns);
+    inode->set_i_ops(&kTmpfsInodeOps);
+    inode->set_f_ops(&kTmpfsFileOps);
+    inode->set_fs_private(node);
+
+    target->bind_inode(inode.detach());
+    dir->set_mtime_ns(now_ns);
+    dir->set_ctime_ns(now_ns);
+    return kOk;
+}
+
+int32_t tmpfs_readlink(Inode* inode, char* buf, size_t buf_size, size_t* out_len) noexcept {
+    if (inode == nullptr || !inode->is_symlink() || buf == nullptr || out_len == nullptr) {
+        return kEinval;
+    }
+    const auto* const node = static_cast<const TmpfsNode*>(inode->get_fs_private());
+    if (node == nullptr) {
+        return kEio;
+    }
+    const uintptr_t frame = node->page_at(0U);
+    if (frame == 0U) {
+        *out_len = 0U;
+        return kOk;
+    }
+    const size_t target_len = inode->get_size();
+    const size_t copy_len = (target_len < buf_size) ? target_len : buf_size;
+    std::memcpy(buf, reinterpret_cast<const void*>(Kernel::MM::phys_to_virt(frame)), copy_len);
+    *out_len = copy_len;
+    return kOk;
+}
+
+int32_t tmpfs_link(Dentry* old_dentry, Inode* dir, Dentry* new_dentry) noexcept {
+    if (old_dentry == nullptr || dir == nullptr || new_dentry == nullptr ||
+        old_dentry->get_inode() == nullptr) {
+        return kEinval;
+    }
+    if (dir->get_sb() != nullptr && dir->get_sb()->is_read_only()) {
+        return kErofs;
+    }
+    Inode* const old_inode = old_dentry->get_inode();
+    if (old_inode->is_dir()) {
+        return kEperm;
+    }
+
+    const uint64_t now_ns = current_time_ns();
+    old_inode->set_nlink(old_inode->get_nlink() + 1U);
+    old_inode->set_ctime_ns(now_ns);
+    old_inode->retain();
+    new_dentry->bind_inode(old_inode);
+
+    dir->set_mtime_ns(now_ns);
+    dir->set_ctime_ns(now_ns);
+    return kOk;
+}
+
+int32_t tmpfs_statfs(Superblock* sb, VfsStatfs* out) noexcept {
+    if (sb == nullptr || out == nullptr) {
+        return kEinval;
+    }
+    const uint64_t free_pages = Kernel::MM::pfa_free_pages_count();
+    size_t used_nodes = 0U;
+    for (const auto& slot : g_tmpfs_nodes) {
+        if (slot.is_active()) {
+            ++used_nodes;
+        }
+    }
+    const size_t free_nodes = (used_nodes < kTmpfsMaxInodes) ? (kTmpfsMaxInodes - used_nodes) : 0U;
+
+    *out = VfsStatfs{};
+    out->f_type = Kernel::UAPI::TMPFS_MAGIC;
+    out->f_bsize = 4096;
+    out->f_blocks = free_pages;
+    out->f_bfree = free_pages;
+    out->f_bavail = free_pages;
+    out->f_files = kTmpfsMaxInodes;
+    out->f_ffree = free_nodes;
+    out->f_namelen = static_cast<int64_t>(kMaxNameLen);
+    out->f_frsize = 4096;
+    out->f_flags = static_cast<int64_t>(sb->get_flags());
     return kOk;
 }
 
@@ -566,6 +686,7 @@ const SuperblockOperations kTmpfsSbOps{
     .sync_fs = nullptr,
     .alloc_inode = nullptr,
     .destroy_inode = tmpfs_destroy_inode,
+    .statfs = tmpfs_statfs,
 };
 
 const InodeOperations kTmpfsInodeOps{
@@ -576,8 +697,10 @@ const InodeOperations kTmpfsInodeOps{
     .rmdir = tmpfs_rmdir,
     .rename = tmpfs_rename,
     .truncate = tmpfs_truncate,
-    .readlink = nullptr,
+    .readlink = tmpfs_readlink,
     .mknod = tmpfs_mknod,
+    .symlink = tmpfs_symlink,
+    .link = tmpfs_link,
     .get_page = tmpfs_get_page,
 };
 
