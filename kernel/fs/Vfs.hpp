@@ -126,5 +126,10 @@ int32_t vfs_mknod(StringView path, uint32_t mode, uint64_t rdev) noexcept;
                                   StringView new_path, bool follow_symlinks = false) noexcept;
 [[nodiscard]] int32_t vfs_link(StringView old_path, StringView new_path) noexcept;
 [[nodiscard]] int32_t vfs_statfs(Superblock* sb, VfsStatfs* out) noexcept;
+[[nodiscard]] int32_t vfs_flock(File* file, uint32_t op) noexcept;
+[[nodiscard]] int32_t vfs_fallocate(File* file, uint32_t mode, uint64_t offset,
+                                    uint64_t len) noexcept;
+[[nodiscard]] int32_t vfs_sync_sb(Superblock* sb) noexcept;
+void vfs_sync_all() noexcept;
 
 } // namespace Kernel::FS

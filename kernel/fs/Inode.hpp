@@ -22,6 +22,7 @@ struct InodeOperations {
     int32_t (*mknod)(Inode* dir, Dentry* target, uint32_t mode, uint64_t rdev){nullptr};
     int32_t (*symlink)(Inode* dir, Dentry* target, StringView symname){nullptr};
     int32_t (*link)(Dentry* old_dentry, Inode* dir, Dentry* new_dentry){nullptr};
+    int32_t (*fallocate)(Inode* inode, uint32_t mode, uint64_t offset, uint64_t len){nullptr};
     int32_t (*get_page)(Inode* inode, uint64_t page_offset, size_t page_size,
                         uintptr_t& out_paddr){nullptr};
 };
@@ -53,6 +54,10 @@ class Inode final : public Kernel::MM::MemoryObject {
         m_i_ops = nullptr;
         m_f_ops = nullptr;
         m_fs_private = nullptr;
+        m_flock_ex_owner = nullptr;
+        for (auto& owner : m_flock_sh_owners) {
+            owner = nullptr;
+        }
         m_active = false;
     }
 
@@ -227,6 +232,81 @@ class Inode final : public Kernel::MM::MemoryObject {
         return m_i_ops->link(old_dentry, this, new_dentry);
     }
 
+    [[nodiscard]] int32_t fallocate(uint32_t mode, uint64_t offset, uint64_t len) noexcept {
+        if (m_i_ops != nullptr && m_i_ops->fallocate != nullptr) {
+            return m_i_ops->fallocate(this, mode, offset, len);
+        }
+        return kEopnotsupp;
+    }
+
+    [[nodiscard]] int32_t flock(File* owner, uint32_t op) noexcept {
+        if (owner == nullptr) {
+            return kEbadf;
+        }
+        constexpr uint32_t kLockSh = 1U;
+        constexpr uint32_t kLockEx = 2U;
+        constexpr uint32_t kLockNb = 4U;
+        constexpr uint32_t kLockUn = 8U;
+
+        const uint32_t base_op = op & ~kLockNb;
+        if (base_op == kLockUn) {
+            flock_release(owner);
+            return kOk;
+        }
+        if (base_op == kLockSh) {
+            if (m_flock_ex_owner != nullptr && m_flock_ex_owner != owner) {
+                return kEagain;
+            }
+            if (m_flock_ex_owner == owner) {
+                m_flock_ex_owner = nullptr;
+            }
+            for (const File* existing : m_flock_sh_owners) {
+                if (existing == owner) {
+                    return kOk;
+                }
+            }
+            for (auto& slot : m_flock_sh_owners) {
+                if (slot == nullptr) {
+                    slot = owner;
+                    return kOk;
+                }
+            }
+            return kEnomem;
+        }
+        if (base_op == kLockEx) {
+            if (m_flock_ex_owner != nullptr && m_flock_ex_owner != owner) {
+                return kEagain;
+            }
+            for (const File* existing : m_flock_sh_owners) {
+                if (existing != nullptr && existing != owner) {
+                    return kEagain;
+                }
+            }
+            for (auto& slot : m_flock_sh_owners) {
+                if (slot == owner) {
+                    slot = nullptr;
+                }
+            }
+            m_flock_ex_owner = owner;
+            return kOk;
+        }
+        return kEinval;
+    }
+
+    void flock_release(const File* owner) noexcept {
+        if (owner == nullptr) {
+            return;
+        }
+        if (m_flock_ex_owner == owner) {
+            m_flock_ex_owner = nullptr;
+        }
+        for (auto& slot : m_flock_sh_owners) {
+            if (slot == owner) {
+                slot = nullptr;
+            }
+        }
+    }
+
   private:
     uint64_t m_ino{0U};
     uint32_t m_mode{0U};
@@ -243,6 +323,9 @@ class Inode final : public Kernel::MM::MemoryObject {
     const InodeOperations* m_i_ops{nullptr};
     const FileOperations* m_f_ops{nullptr};
     void* m_fs_private{nullptr};
+    static constexpr size_t kMaxFlockShared = 16U;
+    File* m_flock_ex_owner{nullptr};
+    File* m_flock_sh_owners[kMaxFlockShared]{};
     bool m_active{false};
 };
 

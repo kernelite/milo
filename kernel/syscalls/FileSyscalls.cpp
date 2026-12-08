@@ -1280,4 +1280,441 @@ int64_t sys_statx(int32_t dirfd, uintptr_t user_pathname, uint64_t flags, uint32
     return Kernel::MM::copy_to_user(proc->address_space(), user_statxbuf, &stx, sizeof(stx));
 }
 
+namespace {
+
+constexpr size_t kTransferChunkSize = 4096U;
+constexpr int16_t kTransferPollIn = 0x0041;
+constexpr int16_t kTransferPollOut = 0x0104;
+
+[[nodiscard]] int64_t transfer_handle_range(Kernel::Core::KernelHandle* in_h,
+                                            Kernel::Core::KernelHandle* out_h, int64_t* opt_off_in,
+                                            int64_t* opt_off_out, size_t count,
+                                            bool nonblock) noexcept {
+    if (in_h == nullptr || out_h == nullptr) {
+        return ERR_EBADF;
+    }
+    if ((opt_off_in != nullptr && *opt_off_in < 0) ||
+        (opt_off_out != nullptr && *opt_off_out < 0)) {
+        return ERR_EINVAL;
+    }
+    if (count == 0U) {
+        return 0;
+    }
+
+    char kbuf[kTransferChunkSize]{};
+    size_t total = 0U;
+
+    while (total < count) {
+        if (nonblock && in_h->handle_kind() == Kernel::Core::HandleKind::PipeEnd &&
+            (static_cast<uint16_t>(in_h->poll(kTransferPollIn)) &
+             static_cast<uint16_t>(kTransferPollIn)) == 0U) {
+            return (total > 0U) ? static_cast<int64_t>(total) : ERR_EAGAIN;
+        }
+        if (nonblock && out_h->handle_kind() == Kernel::Core::HandleKind::PipeEnd &&
+            (static_cast<uint16_t>(out_h->poll(kTransferPollOut)) &
+             static_cast<uint16_t>(kTransferPollOut)) == 0U) {
+            return (total > 0U) ? static_cast<int64_t>(total) : ERR_EAGAIN;
+        }
+
+        const size_t remaining = count - total;
+        const size_t chunk = (remaining < kTransferChunkSize) ? remaining : kTransferChunkSize;
+
+        const int64_t nread = (opt_off_in != nullptr)
+                                  ? in_h->pread(kbuf, chunk, static_cast<uint64_t>(*opt_off_in))
+                                  : in_h->read(kbuf, chunk);
+        if (nread < 0) {
+            return (total > 0U) ? static_cast<int64_t>(total) : nread;
+        }
+        if (nread == 0) {
+            break;
+        }
+
+        size_t written_chunk = 0U;
+        const auto to_write = static_cast<size_t>(nread);
+        while (written_chunk < to_write) {
+            const int64_t nwritten =
+                (opt_off_out != nullptr)
+                    ? out_h->pwrite(kbuf + written_chunk, to_write - written_chunk,
+                                    static_cast<uint64_t>(*opt_off_out))
+                    : out_h->write(kbuf + written_chunk, to_write - written_chunk);
+            if (nwritten < 0) {
+                return (total > 0U) ? static_cast<int64_t>(total) : nwritten;
+            }
+            if (nwritten == 0) {
+                break;
+            }
+            const auto nw = static_cast<size_t>(nwritten);
+            written_chunk += nw;
+            if (opt_off_out != nullptr) {
+                *opt_off_out += static_cast<int64_t>(nw);
+            }
+        }
+        if (opt_off_in != nullptr) {
+            *opt_off_in += static_cast<int64_t>(written_chunk);
+        }
+        total += written_chunk;
+        if (written_chunk < chunk) {
+            break;
+        }
+    }
+
+    return static_cast<int64_t>(total);
+}
+
+[[nodiscard]] int64_t xattr_path_boundary(uintptr_t user_path, uintptr_t user_name,
+                                          bool follow_symlinks) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    char raw_path[Kernel::Process::MAX_PATH_LEN]{};
+    size_t path_len = 0U;
+    const int64_t path_rc = copy_user_cstring(proc->address_space().root_paddr(), user_path,
+                                              raw_path, sizeof(raw_path), path_len);
+    if (path_rc < 0) {
+        return path_rc;
+    }
+
+    if (user_name != 0U) {
+        char name_buf[256]{};
+        size_t name_len = 0U;
+        const int64_t name_rc = copy_user_cstring(proc->address_space().root_paddr(), user_name,
+                                                  name_buf, sizeof(name_buf), name_len);
+        if (name_rc < 0) {
+            return name_rc;
+        }
+    } else if (user_name == 0U && follow_symlinks) {
+        // Explicit nullptr name on set/get/remove is invalid only when name is required.
+    }
+
+    Kernel::FS::Dentry* base_dentry = nullptr;
+    if (raw_path[0] != '/') {
+        const int64_t dir_res = resolve_dirfd_dentry(*proc, AT_FDCWD, base_dentry);
+        if (dir_res < 0) {
+            return dir_res;
+        }
+    }
+
+    Kernel::FS::Dentry* target = nullptr;
+    const int32_t vfs_res = Kernel::FS::vfs_namei(Kernel::FS::StringView(raw_path, path_len),
+                                                  base_dentry, &target, follow_symlinks);
+    if (base_dentry != nullptr) {
+        base_dentry->release();
+    }
+    if (vfs_res != Kernel::FS::kOk || target == nullptr || target->get_inode() == nullptr) {
+        if (target != nullptr) {
+            target->release();
+        }
+        return (vfs_res != Kernel::FS::kOk) ? vfs_res : ERR_ENOENT;
+    }
+    target->release();
+    return ERR_EOPNOTSUPP;
+}
+
+[[nodiscard]] int64_t xattr_fd_boundary(uint64_t raw_fd, uintptr_t user_name,
+                                        bool require_name) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (get_proc_handle(proc, raw_fd) == nullptr) {
+        return ERR_EBADF;
+    }
+    if (require_name) {
+        char name_buf[256]{};
+        size_t name_len = 0U;
+        const int64_t name_rc = copy_user_cstring(proc->address_space().root_paddr(), user_name,
+                                                  name_buf, sizeof(name_buf), name_len);
+        if (name_rc < 0) {
+            return name_rc;
+        }
+    }
+    return ERR_EOPNOTSUPP;
+}
+
+} // namespace
+
+int64_t sys_flock(uint64_t raw_fd, uint32_t operation) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    constexpr uint32_t kAllFlockMask = Kernel::UAPI::LOCK_SH | Kernel::UAPI::LOCK_EX |
+                                       Kernel::UAPI::LOCK_NB | Kernel::UAPI::LOCK_UN;
+    if ((operation & ~kAllFlockMask) != 0U) {
+        return ERR_EINVAL;
+    }
+    const uint32_t base_op = operation & ~Kernel::UAPI::LOCK_NB;
+    if (base_op != Kernel::UAPI::LOCK_SH && base_op != Kernel::UAPI::LOCK_EX &&
+        base_op != Kernel::UAPI::LOCK_UN) {
+        return ERR_EINVAL;
+    }
+
+    Kernel::FS::File* file = Kernel::FS::File::from_handle(get_proc_handle(proc, raw_fd));
+    if (file == nullptr) {
+        return ERR_EBADF;
+    }
+    return Kernel::FS::vfs_flock(file, operation);
+}
+
+int64_t sys_fallocate(uint64_t raw_fd, uint32_t mode, int64_t offset, int64_t len) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (offset < 0 || len <= 0) {
+        return ERR_EINVAL;
+    }
+    Kernel::FS::File* file = Kernel::FS::File::from_handle(get_proc_handle(proc, raw_fd));
+    if (file == nullptr) {
+        return ERR_EBADF;
+    }
+    return Kernel::FS::vfs_fallocate(file, mode, static_cast<uint64_t>(offset),
+                                     static_cast<uint64_t>(len));
+}
+
+int64_t sys_sendfile(uint64_t out_fd, uint64_t in_fd, uintptr_t user_offset,
+                     uint64_t count) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    const auto* const desc_out = proc->fds().at(static_cast<size_t>(out_fd));
+    const auto* const desc_in = proc->fds().at(static_cast<size_t>(in_fd));
+    if (desc_out == nullptr || !desc_out->is_open() || !desc_out->is_writable() ||
+        desc_out->handle() == nullptr || desc_in == nullptr || !desc_in->is_open() ||
+        !desc_in->is_readable() || desc_in->handle() == nullptr) {
+        return ERR_EBADF;
+    }
+
+    if (desc_in->handle()->handle_kind() != Kernel::Core::HandleKind::VfsFile) {
+        return ERR_EINVAL;
+    }
+
+    int64_t off_in = 0;
+    if (user_offset != 0U) {
+        if (Kernel::MM::copy_from_user(proc->address_space(), &off_in, user_offset,
+                                       sizeof(off_in)) < 0) {
+            return ERR_EFAULT;
+        }
+        if (off_in < 0) {
+            return ERR_EINVAL;
+        }
+    }
+
+    const int64_t transferred =
+        transfer_handle_range(desc_in->handle(), desc_out->handle(),
+                              (user_offset != 0U) ? &off_in : nullptr, nullptr, count, false);
+    if (transferred >= 0 && user_offset != 0U) {
+        if (Kernel::MM::copy_to_user(proc->address_space(), user_offset, &off_in, sizeof(off_in)) <
+            0) {
+            return ERR_EFAULT;
+        }
+    }
+    return transferred;
+}
+
+int64_t sys_splice(uint64_t fd_in, uintptr_t user_off_in, uint64_t fd_out, uintptr_t user_off_out,
+                   uint64_t len, uint32_t flags) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    constexpr uint32_t kSpliceMask = Kernel::UAPI::SPLICE_F_MOVE | Kernel::UAPI::SPLICE_F_NONBLOCK |
+                                     Kernel::UAPI::SPLICE_F_MORE | Kernel::UAPI::SPLICE_F_GIFT;
+    if ((flags & ~kSpliceMask) != 0U) {
+        return ERR_EINVAL;
+    }
+
+    const auto* const desc_in = proc->fds().at(static_cast<size_t>(fd_in));
+    const auto* const desc_out = proc->fds().at(static_cast<size_t>(fd_out));
+    if (desc_in == nullptr || !desc_in->is_open() || !desc_in->is_readable() ||
+        desc_in->handle() == nullptr || desc_out == nullptr || !desc_out->is_open() ||
+        !desc_out->is_writable() || desc_out->handle() == nullptr) {
+        return ERR_EBADF;
+    }
+
+    const bool in_is_pipe = desc_in->handle()->handle_kind() == Kernel::Core::HandleKind::PipeEnd;
+    const bool out_is_pipe = desc_out->handle()->handle_kind() == Kernel::Core::HandleKind::PipeEnd;
+    if (!in_is_pipe && !out_is_pipe) {
+        return ERR_EINVAL;
+    }
+    if ((in_is_pipe && user_off_in != 0U) || (out_is_pipe && user_off_out != 0U)) {
+        return ERR_ESPIPE;
+    }
+
+    int64_t off_in = 0;
+    int64_t off_out = 0;
+    if (user_off_in != 0U && Kernel::MM::copy_from_user(proc->address_space(), &off_in, user_off_in,
+                                                        sizeof(off_in)) < 0) {
+        return ERR_EFAULT;
+    }
+    if (user_off_out != 0U && Kernel::MM::copy_from_user(proc->address_space(), &off_out,
+                                                         user_off_out, sizeof(off_out)) < 0) {
+        return ERR_EFAULT;
+    }
+
+    const bool nonblock = (flags & Kernel::UAPI::SPLICE_F_NONBLOCK) != 0U;
+    const int64_t transferred = transfer_handle_range(
+        desc_in->handle(), desc_out->handle(), (user_off_in != 0U) ? &off_in : nullptr,
+        (user_off_out != 0U) ? &off_out : nullptr, len, nonblock);
+    if (transferred >= 0) {
+        if (user_off_in != 0U && Kernel::MM::copy_to_user(proc->address_space(), user_off_in,
+                                                          &off_in, sizeof(off_in)) < 0) {
+            return ERR_EFAULT;
+        }
+        if (user_off_out != 0U && Kernel::MM::copy_to_user(proc->address_space(), user_off_out,
+                                                           &off_out, sizeof(off_out)) < 0) {
+            return ERR_EFAULT;
+        }
+    }
+    return transferred;
+}
+
+int64_t sys_sync() noexcept {
+    Kernel::FS::vfs_sync_all();
+    return 0;
+}
+
+int64_t sys_syncfs(uint64_t raw_fd) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    Kernel::FS::File* file = Kernel::FS::File::from_handle(get_proc_handle(proc, raw_fd));
+    if (file == nullptr || file->get_inode() == nullptr || file->get_inode()->get_sb() == nullptr) {
+        return ERR_EBADF;
+    }
+    return Kernel::FS::vfs_sync_sb(file->get_inode()->get_sb());
+}
+
+int64_t sys_copy_file_range(uint64_t fd_in, uintptr_t user_off_in, uint64_t fd_out,
+                            uintptr_t user_off_out, uint64_t len, uint32_t flags) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (flags != 0U) {
+        return ERR_EINVAL;
+    }
+
+    const auto* const desc_in = proc->fds().at(static_cast<size_t>(fd_in));
+    const auto* const desc_out = proc->fds().at(static_cast<size_t>(fd_out));
+    if (desc_in == nullptr || !desc_in->is_open() || !desc_in->is_readable() ||
+        desc_in->handle() == nullptr || desc_out == nullptr || !desc_out->is_open() ||
+        !desc_out->is_writable() || desc_out->handle() == nullptr) {
+        return ERR_EBADF;
+    }
+
+    Kernel::FS::File* const in_file = Kernel::FS::File::from_handle(desc_in->handle());
+    Kernel::FS::File* const out_file = Kernel::FS::File::from_handle(desc_out->handle());
+    if (in_file == nullptr || out_file == nullptr || in_file->get_inode() == nullptr ||
+        out_file->get_inode() == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (in_file->get_inode()->is_dir() || out_file->get_inode()->is_dir()) {
+        return ERR_EISDIR;
+    }
+
+    int64_t off_in = 0;
+    int64_t off_out = 0;
+    if (user_off_in != 0U && Kernel::MM::copy_from_user(proc->address_space(), &off_in, user_off_in,
+                                                        sizeof(off_in)) < 0) {
+        return ERR_EFAULT;
+    }
+    if (user_off_out != 0U && Kernel::MM::copy_from_user(proc->address_space(), &off_out,
+                                                         user_off_out, sizeof(off_out)) < 0) {
+        return ERR_EFAULT;
+    }
+
+    const int64_t transferred = transfer_handle_range(
+        desc_in->handle(), desc_out->handle(), (user_off_in != 0U) ? &off_in : nullptr,
+        (user_off_out != 0U) ? &off_out : nullptr, len, false);
+    if (transferred >= 0) {
+        if (user_off_in != 0U && Kernel::MM::copy_to_user(proc->address_space(), user_off_in,
+                                                          &off_in, sizeof(off_in)) < 0) {
+            return ERR_EFAULT;
+        }
+        if (user_off_out != 0U && Kernel::MM::copy_to_user(proc->address_space(), user_off_out,
+                                                           &off_out, sizeof(off_out)) < 0) {
+            return ERR_EFAULT;
+        }
+    }
+    return transferred;
+}
+
+int64_t sys_setxattr(uintptr_t user_path, uintptr_t user_name, uintptr_t /*user_value*/,
+                     uint64_t /*size*/, int32_t /*flags*/) noexcept {
+    if (user_name == 0U) {
+        return ERR_EFAULT;
+    }
+    return xattr_path_boundary(user_path, user_name, true);
+}
+
+int64_t sys_lsetxattr(uintptr_t user_path, uintptr_t user_name, uintptr_t /*user_value*/,
+                      uint64_t /*size*/, int32_t /*flags*/) noexcept {
+    if (user_name == 0U) {
+        return ERR_EFAULT;
+    }
+    return xattr_path_boundary(user_path, user_name, false);
+}
+
+int64_t sys_fsetxattr(uint64_t raw_fd, uintptr_t user_name, uintptr_t /*user_value*/,
+                      uint64_t /*size*/, int32_t /*flags*/) noexcept {
+    return xattr_fd_boundary(raw_fd, user_name, true);
+}
+
+int64_t sys_getxattr(uintptr_t user_path, uintptr_t user_name, uintptr_t /*user_value*/,
+                     uint64_t /*size*/) noexcept {
+    if (user_name == 0U) {
+        return ERR_EFAULT;
+    }
+    return xattr_path_boundary(user_path, user_name, true);
+}
+
+int64_t sys_lgetxattr(uintptr_t user_path, uintptr_t user_name, uintptr_t /*user_value*/,
+                      uint64_t /*size*/) noexcept {
+    if (user_name == 0U) {
+        return ERR_EFAULT;
+    }
+    return xattr_path_boundary(user_path, user_name, false);
+}
+
+int64_t sys_fgetxattr(uint64_t raw_fd, uintptr_t user_name, uintptr_t /*user_value*/,
+                      uint64_t /*size*/) noexcept {
+    return xattr_fd_boundary(raw_fd, user_name, true);
+}
+
+int64_t sys_listxattr(uintptr_t user_path, uintptr_t /*user_list*/, uint64_t /*size*/) noexcept {
+    return xattr_path_boundary(user_path, 0U, true);
+}
+
+int64_t sys_llistxattr(uintptr_t user_path, uintptr_t /*user_list*/, uint64_t /*size*/) noexcept {
+    return xattr_path_boundary(user_path, 0U, false);
+}
+
+int64_t sys_flistxattr(uint64_t raw_fd, uintptr_t /*user_list*/, uint64_t /*size*/) noexcept {
+    return xattr_fd_boundary(raw_fd, 0U, false);
+}
+
+int64_t sys_removexattr(uintptr_t user_path, uintptr_t user_name) noexcept {
+    if (user_name == 0U) {
+        return ERR_EFAULT;
+    }
+    return xattr_path_boundary(user_path, user_name, true);
+}
+
+int64_t sys_lremovexattr(uintptr_t user_path, uintptr_t user_name) noexcept {
+    if (user_name == 0U) {
+        return ERR_EFAULT;
+    }
+    return xattr_path_boundary(user_path, user_name, false);
+}
+
+int64_t sys_fremovexattr(uint64_t raw_fd, uintptr_t user_name) noexcept {
+    return xattr_fd_boundary(raw_fd, user_name, true);
+}
+
 } // namespace Kernel::Syscalls

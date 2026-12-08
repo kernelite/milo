@@ -18,6 +18,18 @@ namespace Kernel::Syscalls {
 namespace {
 
 // Linux AArch64 Syscall Numbers
+constexpr uint64_t SYS_SETXATTR = 5U;
+constexpr uint64_t SYS_LSETXATTR = 6U;
+constexpr uint64_t SYS_FSETXATTR = 7U;
+constexpr uint64_t SYS_GETXATTR = 8U;
+constexpr uint64_t SYS_LGETXATTR = 9U;
+constexpr uint64_t SYS_FGETXATTR = 10U;
+constexpr uint64_t SYS_LISTXATTR = 11U;
+constexpr uint64_t SYS_LLISTXATTR = 12U;
+constexpr uint64_t SYS_FLISTXATTR = 13U;
+constexpr uint64_t SYS_REMOVEXATTR = 14U;
+constexpr uint64_t SYS_LREMOVEXATTR = 15U;
+constexpr uint64_t SYS_FREMOVEXATTR = 16U;
 constexpr uint64_t SYS_GETCWD = 17U;
 constexpr uint64_t SYS_EVENTFD2 = 19U;
 constexpr uint64_t SYS_EPOLL_CREATE1 = 20U;
@@ -27,6 +39,7 @@ constexpr uint64_t SYS_DUP = 23U;
 constexpr uint64_t SYS_DUP3 = 24U;
 constexpr uint64_t SYS_FCNTL = 25U;
 constexpr uint64_t SYS_IOCTL = 29U;
+constexpr uint64_t SYS_FLOCK = 32U;
 constexpr uint64_t SYS_MKNODAT = 33U;
 constexpr uint64_t SYS_MKDIRAT = 34U;
 constexpr uint64_t SYS_UNLINKAT = 35U;
@@ -37,6 +50,7 @@ constexpr uint64_t SYS_STATFS = 43U;
 constexpr uint64_t SYS_FSTATFS = 44U;
 constexpr uint64_t SYS_TRUNCATE = 45U;
 constexpr uint64_t SYS_FTRUNCATE = 46U;
+constexpr uint64_t SYS_FALLOCATE = 47U;
 constexpr uint64_t SYS_FACCESSAT = 48U;
 constexpr uint64_t SYS_CHDIR = 49U;
 constexpr uint64_t SYS_FCHMOD = 52U;
@@ -56,12 +70,15 @@ constexpr uint64_t SYS_PREAD64 = 67U;
 constexpr uint64_t SYS_PWRITE64 = 68U;
 constexpr uint64_t SYS_PREADV = 69U;
 constexpr uint64_t SYS_PWRITEV = 70U;
+constexpr uint64_t SYS_SENDFILE = 71U;
 constexpr uint64_t SYS_PSELECT6 = 72U;
 constexpr uint64_t SYS_PPOLL = 73U;
 constexpr uint64_t SYS_SIGNALFD4 = 74U;
+constexpr uint64_t SYS_SPLICE = 76U;
 constexpr uint64_t SYS_READLINKAT = 78U;
 constexpr uint64_t SYS_NEWFSTATAT = 79U;
 constexpr uint64_t SYS_FSTAT = 80U;
+constexpr uint64_t SYS_SYNC = 81U;
 constexpr uint64_t SYS_FSYNC = 82U;
 constexpr uint64_t SYS_FDATASYNC = 83U;
 constexpr uint64_t SYS_TIMERFD_CREATE = 85U;
@@ -113,9 +130,11 @@ constexpr uint64_t SYS_MMAP = 222U;
 constexpr uint64_t SYS_MPROTECT = 226U;
 constexpr uint64_t SYS_WAIT4 = 260U;
 constexpr uint64_t SYS_PRLIMIT64 = 261U;
+constexpr uint64_t SYS_SYNCFS = 267U;
 constexpr uint64_t SYS_RENAMEAT2 = 276U;
 constexpr uint64_t SYS_GETRANDOM = 278U;
 constexpr uint64_t SYS_MEMFD_CREATE = 279U;
+constexpr uint64_t SYS_COPY_FILE_RANGE = 285U;
 constexpr uint64_t SYS_PREADV2 = 286U;
 constexpr uint64_t SYS_PWRITEV2 = 287U;
 constexpr uint64_t SYS_STATX = 291U;
@@ -490,6 +509,122 @@ class SyscallDispatcher : public HAL::TrapHandler {
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
                 static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U)),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)));
+            break;
+
+        case SYS_FLOCK:
+            ret_val = sys_flock(cpu.get_syscall_arg(ctx, 0U),
+                                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_FALLOCATE:
+            ret_val = sys_fallocate(cpu.get_syscall_arg(ctx, 0U),
+                                    static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                    static_cast<int64_t>(cpu.get_syscall_arg(ctx, 2U)),
+                                    static_cast<int64_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_SENDFILE:
+            ret_val = sys_sendfile(cpu.get_syscall_arg(ctx, 0U), cpu.get_syscall_arg(ctx, 1U),
+                                   static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                                   cpu.get_syscall_arg(ctx, 3U));
+            break;
+
+        case SYS_SPLICE:
+            ret_val = sys_splice(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                cpu.get_syscall_arg(ctx, 2U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)),
+                cpu.get_syscall_arg(ctx, 4U), static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 5U)));
+            break;
+
+        case SYS_SYNC:
+            ret_val = sys_sync();
+            break;
+
+        case SYS_SYNCFS:
+            ret_val = sys_syncfs(cpu.get_syscall_arg(ctx, 0U));
+            break;
+
+        case SYS_COPY_FILE_RANGE:
+            ret_val = sys_copy_file_range(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                cpu.get_syscall_arg(ctx, 2U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)),
+                cpu.get_syscall_arg(ctx, 4U), static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 5U)));
+            break;
+
+        case SYS_SETXATTR:
+            ret_val = sys_setxattr(
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)), cpu.get_syscall_arg(ctx, 3U),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 4U))));
+            break;
+
+        case SYS_LSETXATTR:
+            ret_val = sys_lsetxattr(
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)), cpu.get_syscall_arg(ctx, 3U),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 4U))));
+            break;
+
+        case SYS_FSETXATTR:
+            ret_val = sys_fsetxattr(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)), cpu.get_syscall_arg(ctx, 3U),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 4U))));
+            break;
+
+        case SYS_GETXATTR:
+            ret_val = sys_getxattr(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                   static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                   static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                                   cpu.get_syscall_arg(ctx, 3U));
+            break;
+
+        case SYS_LGETXATTR:
+            ret_val = sys_lgetxattr(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                    static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                    static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                                    cpu.get_syscall_arg(ctx, 3U));
+            break;
+
+        case SYS_FGETXATTR:
+            ret_val = sys_fgetxattr(
+                cpu.get_syscall_arg(ctx, 0U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)), cpu.get_syscall_arg(ctx, 3U));
+            break;
+
+        case SYS_LISTXATTR:
+            ret_val = sys_listxattr(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                    static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                    cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_LLISTXATTR:
+            ret_val = sys_llistxattr(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                     static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                     cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_FLISTXATTR:
+            ret_val = sys_flistxattr(cpu.get_syscall_arg(ctx, 0U),
+                                     static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                     cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_REMOVEXATTR:
+            ret_val = sys_removexattr(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                      static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_LREMOVEXATTR:
+            ret_val = sys_lremovexattr(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                       static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_FREMOVEXATTR:
+            ret_val = sys_fremovexattr(cpu.get_syscall_arg(ctx, 0U),
+                                       static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
             break;
 #endif
 

@@ -1028,6 +1028,7 @@ int32_t ext2_rmdir(Inode* dir, Dentry* target) noexcept;
 int32_t ext2_rename(Inode* old_dir, Dentry* old_dentry, Inode* new_dir,
                     Dentry* new_dentry) noexcept;
 int32_t ext2_truncate(Inode* inode, uint64_t new_size) noexcept;
+int32_t ext2_fallocate(Inode* inode, uint32_t mode, uint64_t offset, uint64_t len) noexcept;
 int32_t ext2_readlink(Inode* inode, char* buf, size_t buf_size, size_t* out_len) noexcept;
 int32_t ext2_mknod(Inode* dir, Dentry* target, uint32_t mode, uint64_t rdev) noexcept;
 int32_t ext2_symlink(Inode* dir, Dentry* target, StringView symname) noexcept;
@@ -1056,6 +1057,7 @@ const InodeOperations kExt2InodeOps{
     .mknod = ext2_mknod,
     .symlink = ext2_symlink,
     .link = ext2_link,
+    .fallocate = ext2_fallocate,
 };
 
 const FileOperations kExt2FileOps{
@@ -1782,6 +1784,64 @@ int32_t ext2_truncate(Inode* inode, uint64_t new_size) noexcept {
     }
 
     inode->set_size(new_size);
+    return kOk;
+}
+
+int32_t ext2_fallocate(Inode* inode, uint32_t mode, uint64_t offset, uint64_t len) noexcept {
+    if (inode == nullptr) {
+        return kEinval;
+    }
+    if ((mode & ~Kernel::UAPI::FALLOC_FL_KEEP_SIZE) != 0U) {
+        return kEopnotsupp;
+    }
+    auto* const fs = get_ext2_fs(inode->get_sb());
+    if (fs == nullptr) {
+        return kEinval;
+    }
+    if (len == 0U || offset > UINT32_MAX || len > (UINT32_MAX - offset)) {
+        return kEnospc;
+    }
+
+    const auto ino = static_cast<uint32_t>(inode->get_ino());
+    Ext2DiskInode disk{};
+    int32_t rc = fs->read_disk_inode(ino, disk);
+    if (rc != kOk) {
+        return rc;
+    }
+
+    const uint64_t end_size = offset + len;
+    const uint32_t blk_sz = fs->block_size();
+    const uint32_t first_blk = static_cast<uint32_t>(offset / blk_sz);
+    const uint32_t last_blk = static_cast<uint32_t>((end_size - 1U) / blk_sz);
+    bool disk_modified = false;
+    uint8_t zero_blk[kExt2MaxBlockSize]{};
+
+    for (uint32_t blk_idx = first_blk; blk_idx <= last_blk; ++blk_idx) {
+        uint32_t pblk = 0U;
+        bool unused_mod = false;
+        rc = fs->get_or_alloc_block(ino, disk, blk_idx, false, pblk, unused_mod);
+        if (rc != kOk) {
+            return rc;
+        }
+        if (pblk == 0U) {
+            rc = fs->get_or_alloc_block(ino, disk, blk_idx, true, pblk, disk_modified);
+            if (rc != kOk) {
+                return rc;
+            }
+            if (pblk != 0U) {
+                (void)fs->write_block(pblk, zero_blk);
+            }
+        }
+    }
+
+    if ((mode & Kernel::UAPI::FALLOC_FL_KEEP_SIZE) == 0U && end_size > disk.i_size) {
+        disk.i_size = static_cast<uint32_t>(end_size);
+        inode->set_size(end_size);
+        disk_modified = true;
+    }
+    if (disk_modified) {
+        return fs->write_disk_inode(ino, disk);
+    }
     return kOk;
 }
 

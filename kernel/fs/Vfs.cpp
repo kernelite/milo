@@ -559,6 +559,7 @@ void File::release() noexcept {
             m_dentry = nullptr;
         }
         if (m_inode != nullptr) {
+            m_inode->flock_release(this);
             m_inode->release();
             m_inode = nullptr;
         }
@@ -1575,6 +1576,62 @@ int32_t vfs_statfs(Superblock* sb, VfsStatfs* out) noexcept {
         return kEinval;
     }
     return sb->statfs(out);
+}
+
+int32_t vfs_flock(File* file, uint32_t op) noexcept {
+    if (file == nullptr || !file->is_active() || file->get_inode() == nullptr) {
+        return kEbadf;
+    }
+    return file->get_inode()->flock(file, op);
+}
+
+int32_t vfs_fallocate(File* file, uint32_t mode, uint64_t offset, uint64_t len) noexcept {
+    if (file == nullptr || !file->is_active() || file->get_inode() == nullptr) {
+        return kEbadf;
+    }
+    if ((file->get_flags() & kOpenAccessMask) == kOpenReadOnly) {
+        return kEbadf;
+    }
+    Inode* const inode = file->get_inode();
+    if (inode->is_fifo() || inode->is_sock()) {
+        return kEspipe;
+    }
+    if (!inode->is_reg()) {
+        return kEnodev;
+    }
+    if (inode->get_sb() != nullptr && inode->get_sb()->is_read_only()) {
+        return kErofs;
+    }
+    if (len == 0U || offset > (UINT64_MAX - len)) {
+        return kEinval;
+    }
+    const int32_t frc = inode->fallocate(mode, offset, len);
+    if (frc != kEopnotsupp) {
+        return frc;
+    }
+    const uint64_t end_size = offset + len;
+    if ((mode & ~1U) != 0U) {
+        return kEopnotsupp;
+    }
+    if (mode == 0U && end_size > inode->get_size()) {
+        return inode->truncate(end_size);
+    }
+    return kOk;
+}
+
+int32_t vfs_sync_sb(Superblock* sb) noexcept {
+    if (sb == nullptr || !sb->is_active()) {
+        return kEinval;
+    }
+    return sb->sync();
+}
+
+void vfs_sync_all() noexcept {
+    for (auto& sb : g_vfs.superblocks) {
+        if (sb.is_active()) {
+            (void)sb.sync();
+        }
+    }
 }
 
 } // namespace Kernel::FS

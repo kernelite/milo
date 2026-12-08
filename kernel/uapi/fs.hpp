@@ -67,6 +67,19 @@
 #undef STATX_BASIC_STATS
 #undef STATX_BTIME
 #undef STATX_ALL
+#undef LOCK_SH
+#undef LOCK_EX
+#undef LOCK_NB
+#undef LOCK_UN
+#undef FALLOC_FL_KEEP_SIZE
+#undef FALLOC_FL_PUNCH_HOLE
+#undef FALLOC_FL_COLLAPSE_RANGE
+#undef FALLOC_FL_ZERO_RANGE
+#undef FALLOC_FL_INSERT_RANGE
+#undef SPLICE_F_MOVE
+#undef SPLICE_F_NONBLOCK
+#undef SPLICE_F_MORE
+#undef SPLICE_F_GIFT
 #endif
 
 namespace Kernel::UAPI {
@@ -80,6 +93,25 @@ inline constexpr uint32_t RWF_SYNC = 0x00000004U;
 inline constexpr uint32_t RWF_NOWAIT = 0x00000008U;
 inline constexpr uint32_t RWF_APPEND = 0x00000010U;
 inline constexpr uint32_t RWF_SUPPORTED_MASK = RWF_DSYNC | RWF_SYNC | RWF_NOWAIT | RWF_APPEND;
+
+// flock() operations
+inline constexpr uint32_t LOCK_SH = 1U;
+inline constexpr uint32_t LOCK_EX = 2U;
+inline constexpr uint32_t LOCK_NB = 4U;
+inline constexpr uint32_t LOCK_UN = 8U;
+
+// fallocate() mode flags
+inline constexpr uint32_t FALLOC_FL_KEEP_SIZE = 0x01U;
+inline constexpr uint32_t FALLOC_FL_PUNCH_HOLE = 0x02U;
+inline constexpr uint32_t FALLOC_FL_COLLAPSE_RANGE = 0x08U;
+inline constexpr uint32_t FALLOC_FL_ZERO_RANGE = 0x10U;
+inline constexpr uint32_t FALLOC_FL_INSERT_RANGE = 0x20U;
+
+// splice() flags
+inline constexpr uint32_t SPLICE_F_MOVE = 0x01U;
+inline constexpr uint32_t SPLICE_F_NONBLOCK = 0x02U;
+inline constexpr uint32_t SPLICE_F_MORE = 0x04U;
+inline constexpr uint32_t SPLICE_F_GIFT = 0x08U;
 
 // memfd_create() flags
 inline constexpr uint32_t MFD_CLOEXEC = 0x0001U;
