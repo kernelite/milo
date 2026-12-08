@@ -215,6 +215,16 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_fstat(uint64_t raw_fd, uintptr_t user_statbuf) noexcept;
 [[nodiscard]] int64_t sys_newfstatat(int32_t dirfd, uintptr_t user_pathname, uintptr_t user_statbuf,
                                      uint64_t flags) noexcept;
+[[nodiscard]] int64_t sys_mknodat(int32_t dirfd, uintptr_t user_pathname, uint64_t mode,
+                                  uint64_t dev) noexcept;
+[[nodiscard]] int64_t sys_symlinkat(uintptr_t user_target, int32_t newdirfd,
+                                    uintptr_t user_linkpath) noexcept;
+[[nodiscard]] int64_t sys_linkat(int32_t olddirfd, uintptr_t user_oldpath, int32_t newdirfd,
+                                 uintptr_t user_newpath, uint64_t flags) noexcept;
+[[nodiscard]] int64_t sys_statfs(uintptr_t user_pathname, uintptr_t user_buf) noexcept;
+[[nodiscard]] int64_t sys_fstatfs(uint64_t raw_fd, uintptr_t user_buf) noexcept;
+[[nodiscard]] int64_t sys_statx(int32_t dirfd, uintptr_t user_pathname, uint64_t flags,
+                                uint32_t mask, uintptr_t user_statxbuf) noexcept;
 [[nodiscard]] int64_t sys_faccessat2(int32_t dirfd, uintptr_t user_pathname, uint64_t mode,
                                      uint64_t flags) noexcept;
 [[nodiscard]] int64_t sys_faccessat(int32_t dirfd, uintptr_t user_pathname, uint64_t mode,

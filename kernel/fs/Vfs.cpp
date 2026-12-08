@@ -1462,4 +1462,119 @@ int32_t vfs_mknod(StringView path, uint32_t mode, uint64_t rdev) noexcept {
     return vfs_mknod_at(nullptr, path, mode, rdev);
 }
 
+int32_t vfs_symlink_at(Dentry* cwd, StringView target, StringView linkpath) noexcept {
+    if (target.empty()) {
+        return kEnoent;
+    }
+
+    RefPtr<Dentry> parent;
+    StringView leaf{};
+    bool trailing_slash = false;
+    const int32_t rc = namei_parent_ref(linkpath, cwd, parent, leaf, &trailing_slash);
+    if (rc != kOk) {
+        return rc;
+    }
+    if (trailing_slash || leaf == "." || leaf == "..") {
+        return kEinval;
+    }
+
+    Inode* const parent_inode = parent->get_inode();
+    if (parent_inode->get_sb() != nullptr && parent_inode->get_sb()->is_read_only()) {
+        return kErofs;
+    }
+
+    RefPtr<Dentry> existing;
+    if (lookup_component(parent.get(), leaf, existing) == kOk) {
+        return kEexist;
+    }
+
+    auto child =
+        RefPtr<Dentry>::adopt(vfs_alloc_dentry(parent_inode->get_sb(), parent.get(), leaf));
+    if (!child) {
+        return kEnomem;
+    }
+
+    const int32_t src = parent_inode->symlink(child.get(), target);
+    if (src != kOk || child->get_inode() == nullptr) {
+        return (src != kOk) ? src : kEio;
+    }
+
+    parent->attach_child(child.detach());
+    return kOk;
+}
+
+int32_t vfs_symlink(StringView target, StringView linkpath) noexcept {
+    return vfs_symlink_at(nullptr, target, linkpath);
+}
+
+int32_t vfs_link_at(Dentry* old_cwd, StringView old_path, Dentry* new_cwd, StringView new_path,
+                    bool follow_symlinks) noexcept {
+    Dentry* old_raw = nullptr;
+    const int32_t orc = vfs_namei(old_path, old_cwd, &old_raw, follow_symlinks);
+    if (orc != kOk || old_raw == nullptr) {
+        if (old_raw != nullptr) {
+            old_raw->release();
+        }
+        return (orc != kOk) ? orc : kEnoent;
+    }
+    auto old_dentry = RefPtr<Dentry>::adopt(old_raw);
+
+    Inode* const old_inode = old_dentry->get_inode();
+    if (old_inode == nullptr) {
+        return kEnoent;
+    }
+    if (old_inode->is_dir()) {
+        return kEperm;
+    }
+
+    RefPtr<Dentry> new_parent;
+    StringView new_leaf{};
+    bool trailing_slash = false;
+    const int32_t nrc = namei_parent_ref(new_path, new_cwd, new_parent, new_leaf, &trailing_slash);
+    if (nrc != kOk) {
+        return nrc;
+    }
+    if (trailing_slash || new_leaf == "." || new_leaf == "..") {
+        return kEinval;
+    }
+
+    Inode* const new_parent_inode = new_parent->get_inode();
+    if (old_inode->get_sb() != new_parent_inode->get_sb()) {
+        return kExdev;
+    }
+    if (new_parent_inode->get_sb() != nullptr && new_parent_inode->get_sb()->is_read_only()) {
+        return kErofs;
+    }
+
+    RefPtr<Dentry> existing;
+    if (lookup_component(new_parent.get(), new_leaf, existing) == kOk) {
+        return kEexist;
+    }
+
+    auto new_dentry = RefPtr<Dentry>::adopt(
+        vfs_alloc_dentry(new_parent_inode->get_sb(), new_parent.get(), new_leaf));
+    if (!new_dentry) {
+        return kEnomem;
+    }
+
+    const int32_t lrc = new_parent_inode->link(old_dentry.get(), new_dentry.get());
+    if (lrc != kOk || new_dentry->get_inode() == nullptr) {
+        return (lrc != kOk) ? lrc : kEio;
+    }
+
+    new_parent->attach_child(new_dentry.detach());
+    return kOk;
+}
+
+int32_t vfs_link(StringView old_path, StringView new_path) noexcept {
+    return vfs_link_at(nullptr, old_path, nullptr, new_path, false);
+}
+
+int32_t vfs_statfs(Superblock* sb, VfsStatfs* out) noexcept {
+    if (sb == nullptr || out == nullptr) {
+        return kEinval;
+    }
+    return sb->statfs(out);
+}
+
 } // namespace Kernel::FS

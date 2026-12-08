@@ -3,6 +3,8 @@
 
 #include "fs/ext2/ext2.hpp"
 
+#include "uapi/fs.hpp"
+
 #include <cstring>
 
 namespace Kernel::FS {
@@ -170,6 +172,8 @@ class Ext2Filesystem final {
         }
         return kOk;
     }
+
+    [[nodiscard]] const Ext2Superblock& superblock() const noexcept { return m_sb; }
 
     [[nodiscard]] uint32_t preferred_group_for_ino(uint32_t ino) const noexcept {
         return (ino > 0U) ? ((ino - 1U) / m_sb.s_inodes_per_group) : 0U;
@@ -498,6 +502,10 @@ class Ext2Filesystem final {
     }
 
     void free_all_inode_blocks(Ext2DiskInode& disk_inode) noexcept {
+        if ((disk_inode.i_mode & kModeTypeMask) == kModeLnk && disk_inode.i_blocks == 0U) {
+            std::memset(disk_inode.i_block, 0, sizeof(disk_inode.i_block));
+            return;
+        }
         for (uint32_t i = 0U; i < kDirectBlocks; ++i) {
             if (disk_inode.i_block[i] != 0U) {
                 (void)free_block(disk_inode.i_block[i]);
@@ -1010,6 +1018,7 @@ void free_ext2_fs(Ext2Filesystem* fs) noexcept {
 }
 
 int32_t ext2_sync_fs(Superblock* sb) noexcept;
+int32_t ext2_statfs(Superblock* sb, VfsStatfs* out) noexcept;
 void ext2_destroy_inode(Inode* inode) noexcept;
 int32_t ext2_lookup(Inode* dir, Dentry* target) noexcept;
 int32_t ext2_create(Inode* dir, Dentry* target, uint32_t mode) noexcept;
@@ -1019,6 +1028,10 @@ int32_t ext2_rmdir(Inode* dir, Dentry* target) noexcept;
 int32_t ext2_rename(Inode* old_dir, Dentry* old_dentry, Inode* new_dir,
                     Dentry* new_dentry) noexcept;
 int32_t ext2_truncate(Inode* inode, uint64_t new_size) noexcept;
+int32_t ext2_readlink(Inode* inode, char* buf, size_t buf_size, size_t* out_len) noexcept;
+int32_t ext2_mknod(Inode* dir, Dentry* target, uint32_t mode, uint64_t rdev) noexcept;
+int32_t ext2_symlink(Inode* dir, Dentry* target, StringView symname) noexcept;
+int32_t ext2_link(Dentry* old_dentry, Inode* dir, Dentry* new_dentry) noexcept;
 int64_t ext2_read(File* file, void* buf, size_t count, uint64_t* offset) noexcept;
 int64_t ext2_write(File* file, const void* buf, size_t count, uint64_t* offset) noexcept;
 int32_t ext2_fsync(File* file, int32_t datasync) noexcept;
@@ -1028,6 +1041,7 @@ const SuperblockOperations kExt2SbOps{
     .sync_fs = ext2_sync_fs,
     .alloc_inode = nullptr,
     .destroy_inode = ext2_destroy_inode,
+    .statfs = ext2_statfs,
 };
 
 const InodeOperations kExt2InodeOps{
@@ -1038,7 +1052,10 @@ const InodeOperations kExt2InodeOps{
     .rmdir = ext2_rmdir,
     .rename = ext2_rename,
     .truncate = ext2_truncate,
-    .readlink = nullptr,
+    .readlink = ext2_readlink,
+    .mknod = ext2_mknod,
+    .symlink = ext2_symlink,
+    .link = ext2_link,
 };
 
 const FileOperations kExt2FileOps{
@@ -1084,6 +1101,29 @@ int32_t ext2_sync_fs(Superblock* sb) noexcept {
         return kEinval;
     }
     return fs->sync_metadata();
+}
+
+int32_t ext2_statfs(Superblock* sb, VfsStatfs* out) noexcept {
+    auto* const fs = get_ext2_fs(sb);
+    if (fs == nullptr || out == nullptr) {
+        return kEinval;
+    }
+    const Ext2Superblock& esb = fs->superblock();
+    const uint64_t bfree = esb.s_free_blocks_count;
+    const uint64_t bavail = (bfree > esb.s_r_blocks_count) ? (bfree - esb.s_r_blocks_count) : 0U;
+
+    *out = VfsStatfs{};
+    out->f_type = Kernel::UAPI::EXT2_SUPER_MAGIC;
+    out->f_bsize = static_cast<int64_t>(fs->block_size());
+    out->f_blocks = esb.s_blocks_count;
+    out->f_bfree = bfree;
+    out->f_bavail = bavail;
+    out->f_files = esb.s_inodes_count;
+    out->f_ffree = esb.s_free_inodes_count;
+    out->f_namelen = static_cast<int64_t>(kMaxNameLen);
+    out->f_frsize = static_cast<int64_t>(fs->block_size());
+    out->f_flags = static_cast<int64_t>(sb->get_flags());
+    return kOk;
 }
 
 void ext2_destroy_inode(Inode* inode) noexcept {
@@ -1180,6 +1220,214 @@ int32_t ext2_create(Inode* dir, Dentry* target, uint32_t mode) noexcept {
         return kEnomem;
     }
     target->bind_inode(vfs_ino.detach());
+    return kOk;
+}
+
+int32_t ext2_mknod(Inode* dir, Dentry* target, uint32_t mode, uint64_t /*rdev*/) noexcept {
+    if (dir == nullptr || target == nullptr) {
+        return kEinval;
+    }
+    auto* const fs = get_ext2_fs(dir->get_sb());
+    if (fs == nullptr) {
+        return kEinval;
+    }
+    const auto dir_ino = static_cast<uint32_t>(dir->get_ino());
+    const uint32_t pref_grp = fs->preferred_group_for_ino(dir_ino);
+
+    uint32_t new_ino = 0U;
+    int32_t rc = fs->alloc_inode(pref_grp, false, new_ino);
+    if (rc != kOk) {
+        return rc;
+    }
+
+    const uint32_t node_type = ((mode & kModeTypeMask) != 0U) ? (mode & kModeTypeMask) : kModeReg;
+    const uint32_t full_mode = node_type | (mode & 07777U);
+
+    Ext2DiskInode new_disk{};
+    new_disk.i_mode = static_cast<uint16_t>(full_mode);
+    new_disk.i_links_count = 1U;
+    rc = fs->write_disk_inode(new_ino, new_disk);
+    if (rc != kOk) {
+        (void)fs->free_inode(new_ino, false);
+        return rc;
+    }
+
+    Ext2DiskInode dir_disk{};
+    rc = fs->read_disk_inode(dir_ino, dir_disk);
+    if (rc != kOk) {
+        (void)fs->free_inode(new_ino, false);
+        return rc;
+    }
+
+    rc = fs->dir_add_entry(dir_ino, dir_disk, target->name_view(), new_ino,
+                           mode_to_ext2_ft(full_mode));
+    if (rc != kOk) {
+        (void)fs->free_inode(new_ino, false);
+        return rc;
+    }
+
+    dir->set_size(dir_disk.i_size);
+    auto vfs_ino = load_vfs_inode(dir->get_sb(), new_ino);
+    if (!vfs_ino) {
+        return kEnomem;
+    }
+    target->bind_inode(vfs_ino.detach());
+    return kOk;
+}
+
+int32_t ext2_symlink(Inode* dir, Dentry* target, StringView symname) noexcept {
+    if (dir == nullptr || target == nullptr || symname.empty()) {
+        return kEinval;
+    }
+    auto* const fs = get_ext2_fs(dir->get_sb());
+    if (fs == nullptr) {
+        return kEinval;
+    }
+    if (symname.size() > fs->block_size()) {
+        return kEnametoolong;
+    }
+
+    const auto dir_ino = static_cast<uint32_t>(dir->get_ino());
+    const uint32_t pref_grp = fs->preferred_group_for_ino(dir_ino);
+    uint32_t new_ino = 0U;
+    int32_t rc = fs->alloc_inode(pref_grp, false, new_ino);
+    if (rc != kOk) {
+        return rc;
+    }
+
+    Ext2DiskInode new_disk{};
+    new_disk.i_mode = static_cast<uint16_t>(kModeLnk | 0777U);
+    new_disk.i_links_count = 1U;
+    new_disk.i_size = static_cast<uint32_t>(symname.size());
+
+    if (symname.size() <= sizeof(new_disk.i_block)) {
+        std::memcpy(new_disk.i_block, symname.data(), symname.size());
+    } else {
+        uint32_t phys_blk = 0U;
+        bool mod = false;
+        rc = fs->get_or_alloc_block(new_ino, new_disk, 0U, true, phys_blk, mod);
+        if (rc != kOk) {
+            (void)fs->free_inode(new_ino, false);
+            return rc;
+        }
+        uint8_t blk_buf[kExt2MaxBlockSize]{};
+        std::memcpy(blk_buf, symname.data(), symname.size());
+        rc = fs->write_block(phys_blk, blk_buf);
+        if (rc != kOk) {
+            fs->free_all_inode_blocks(new_disk);
+            (void)fs->free_inode(new_ino, false);
+            return rc;
+        }
+    }
+
+    rc = fs->write_disk_inode(new_ino, new_disk);
+    if (rc != kOk) {
+        fs->free_all_inode_blocks(new_disk);
+        (void)fs->free_inode(new_ino, false);
+        return rc;
+    }
+
+    Ext2DiskInode dir_disk{};
+    rc = fs->read_disk_inode(dir_ino, dir_disk);
+    if (rc != kOk) {
+        fs->free_all_inode_blocks(new_disk);
+        (void)fs->free_inode(new_ino, false);
+        return rc;
+    }
+
+    rc = fs->dir_add_entry(dir_ino, dir_disk, target->name_view(), new_ino, kExt2FtSymlink);
+    if (rc != kOk) {
+        fs->free_all_inode_blocks(new_disk);
+        (void)fs->free_inode(new_ino, false);
+        return rc;
+    }
+
+    dir->set_size(dir_disk.i_size);
+    auto vfs_ino = load_vfs_inode(dir->get_sb(), new_ino);
+    if (!vfs_ino) {
+        return kEnomem;
+    }
+    target->bind_inode(vfs_ino.detach());
+    return kOk;
+}
+
+int32_t ext2_readlink(Inode* inode, char* buf, size_t buf_size, size_t* out_len) noexcept {
+    if (inode == nullptr || !inode->is_symlink() || buf == nullptr || out_len == nullptr) {
+        return kEinval;
+    }
+    auto* const fs = get_ext2_fs(inode->get_sb());
+    if (fs == nullptr) {
+        return kEinval;
+    }
+    Ext2DiskInode disk{};
+    const int32_t rc = fs->read_disk_inode(static_cast<uint32_t>(inode->get_ino()), disk);
+    if (rc != kOk) {
+        return rc;
+    }
+
+    const size_t target_len = disk.i_size;
+    const size_t copy_len = (target_len < buf_size) ? target_len : buf_size;
+    if (disk.i_blocks == 0U && target_len <= sizeof(disk.i_block)) {
+        std::memcpy(buf, disk.i_block, copy_len);
+    } else if (disk.i_block[0] != 0U) {
+        uint8_t blk_buf[kExt2MaxBlockSize]{};
+        const int32_t rrc = fs->read_block(disk.i_block[0], blk_buf);
+        if (rrc != kOk) {
+            return rrc;
+        }
+        std::memcpy(buf, blk_buf, copy_len);
+    }
+    *out_len = copy_len;
+    return kOk;
+}
+
+int32_t ext2_link(Dentry* old_dentry, Inode* dir, Dentry* new_dentry) noexcept {
+    if (old_dentry == nullptr || dir == nullptr || new_dentry == nullptr ||
+        old_dentry->get_inode() == nullptr) {
+        return kEinval;
+    }
+    Inode* const old_inode = old_dentry->get_inode();
+    if (old_inode->is_dir()) {
+        return kEperm;
+    }
+    auto* const fs = get_ext2_fs(dir->get_sb());
+    if (fs == nullptr) {
+        return kEinval;
+    }
+
+    const auto old_ino = static_cast<uint32_t>(old_inode->get_ino());
+    Ext2DiskInode old_disk{};
+    int32_t rc = fs->read_disk_inode(old_ino, old_disk);
+    if (rc != kOk) {
+        return rc;
+    }
+    ++old_disk.i_links_count;
+    rc = fs->write_disk_inode(old_ino, old_disk);
+    if (rc != kOk) {
+        return rc;
+    }
+
+    const auto dir_ino = static_cast<uint32_t>(dir->get_ino());
+    Ext2DiskInode dir_disk{};
+    rc = fs->read_disk_inode(dir_ino, dir_disk);
+    if (rc != kOk) {
+        --old_disk.i_links_count;
+        (void)fs->write_disk_inode(old_ino, old_disk);
+        return rc;
+    }
+
+    rc = fs->dir_add_entry(dir_ino, dir_disk, new_dentry->name_view(), old_ino,
+                           mode_to_ext2_ft(old_inode->get_mode()));
+    if (rc != kOk) {
+        --old_disk.i_links_count;
+        (void)fs->write_disk_inode(old_ino, old_disk);
+        return rc;
+    }
+
+    old_inode->set_nlink(old_disk.i_links_count);
+    old_inode->retain();
+    new_dentry->bind_inode(old_inode);
+    dir->set_size(dir_disk.i_size);
     return kOk;
 }
 

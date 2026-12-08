@@ -27,9 +27,14 @@ constexpr uint64_t SYS_DUP = 23U;
 constexpr uint64_t SYS_DUP3 = 24U;
 constexpr uint64_t SYS_FCNTL = 25U;
 constexpr uint64_t SYS_IOCTL = 29U;
+constexpr uint64_t SYS_MKNODAT = 33U;
 constexpr uint64_t SYS_MKDIRAT = 34U;
 constexpr uint64_t SYS_UNLINKAT = 35U;
+constexpr uint64_t SYS_SYMLINKAT = 36U;
+constexpr uint64_t SYS_LINKAT = 37U;
 constexpr uint64_t SYS_RENAMEAT = 38U;
+constexpr uint64_t SYS_STATFS = 43U;
+constexpr uint64_t SYS_FSTATFS = 44U;
 constexpr uint64_t SYS_TRUNCATE = 45U;
 constexpr uint64_t SYS_FTRUNCATE = 46U;
 constexpr uint64_t SYS_FACCESSAT = 48U;
@@ -113,6 +118,7 @@ constexpr uint64_t SYS_GETRANDOM = 278U;
 constexpr uint64_t SYS_MEMFD_CREATE = 279U;
 constexpr uint64_t SYS_PREADV2 = 286U;
 constexpr uint64_t SYS_PWRITEV2 = 287U;
+constexpr uint64_t SYS_STATX = 291U;
 constexpr uint64_t SYS_RSEQ = 293U;
 constexpr uint64_t SYS_CLONE3 = 435U;
 constexpr uint64_t SYS_FACCESSAT2 = 439U;
@@ -260,6 +266,13 @@ class SyscallDispatcher : public HAL::TrapHandler {
             ret_val = sys_chdir(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)));
             break;
 
+        case SYS_MKNODAT:
+            ret_val = sys_mknodat(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
+                cpu.get_syscall_arg(ctx, 3U));
+            break;
+
         case SYS_MKDIRAT:
             ret_val = sys_mkdirat(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
@@ -270,6 +283,31 @@ class SyscallDispatcher : public HAL::TrapHandler {
             ret_val = sys_unlinkat(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_SYMLINKAT:
+            ret_val = sys_symlinkat(
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_LINKAT:
+            ret_val = sys_linkat(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)), cpu.get_syscall_arg(ctx, 4U));
+            break;
+
+        case SYS_STATFS:
+            ret_val = sys_statfs(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_FSTATFS:
+            ret_val = sys_fstatfs(cpu.get_syscall_arg(ctx, 0U),
+                                  static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
             break;
 
         case SYS_RENAMEAT:
@@ -444,6 +482,14 @@ class SyscallDispatcher : public HAL::TrapHandler {
         case SYS_FSTAT:
             ret_val = sys_fstat(cpu.get_syscall_arg(ctx, 0U),
                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_STATX:
+            ret_val = sys_statx(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)));
             break;
 #endif
 

@@ -120,5 +120,11 @@ void vfs_free_superblock(Superblock* sb) noexcept;
 
 int32_t vfs_mknod_at(Dentry* cwd, StringView path, uint32_t mode, uint64_t rdev) noexcept;
 int32_t vfs_mknod(StringView path, uint32_t mode, uint64_t rdev) noexcept;
+[[nodiscard]] int32_t vfs_symlink_at(Dentry* cwd, StringView target, StringView linkpath) noexcept;
+[[nodiscard]] int32_t vfs_symlink(StringView target, StringView linkpath) noexcept;
+[[nodiscard]] int32_t vfs_link_at(Dentry* old_cwd, StringView old_path, Dentry* new_cwd,
+                                  StringView new_path, bool follow_symlinks = false) noexcept;
+[[nodiscard]] int32_t vfs_link(StringView old_path, StringView new_path) noexcept;
+[[nodiscard]] int32_t vfs_statfs(Superblock* sb, VfsStatfs* out) noexcept;
 
 } // namespace Kernel::FS

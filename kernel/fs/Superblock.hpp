@@ -7,10 +7,24 @@
 
 namespace Kernel::FS {
 
+struct VfsStatfs {
+    int64_t f_type{0};
+    int64_t f_bsize{4096};
+    uint64_t f_blocks{0U};
+    uint64_t f_bfree{0U};
+    uint64_t f_bavail{0U};
+    uint64_t f_files{0U};
+    uint64_t f_ffree{0U};
+    int64_t f_namelen{static_cast<int64_t>(kMaxNameLen)};
+    int64_t f_frsize{4096};
+    int64_t f_flags{0};
+};
+
 struct SuperblockOperations {
     int32_t (*sync_fs)(Superblock* sb){nullptr};
     Inode* (*alloc_inode)(Superblock* sb){nullptr};
     void (*destroy_inode)(Inode* inode){nullptr};
+    int32_t (*statfs)(Superblock* sb, VfsStatfs* out){nullptr};
 };
 
 class Superblock final {
@@ -85,6 +99,16 @@ class Superblock final {
             return true;
         }
         return false;
+    }
+
+    [[nodiscard]] int32_t statfs(VfsStatfs* out) noexcept {
+        if (out == nullptr) {
+            return kEinval;
+        }
+        if (m_ops != nullptr && m_ops->statfs != nullptr) {
+            return m_ops->statfs(this, out);
+        }
+        return kEopnotsupp;
     }
 
   private:

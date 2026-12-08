@@ -20,6 +20,8 @@ struct InodeOperations {
     int32_t (*truncate)(Inode* inode, uint64_t new_size){nullptr};
     int32_t (*readlink)(Inode* inode, char* buf, size_t buf_size, size_t* out_len){nullptr};
     int32_t (*mknod)(Inode* dir, Dentry* target, uint32_t mode, uint64_t rdev){nullptr};
+    int32_t (*symlink)(Inode* dir, Dentry* target, StringView symname){nullptr};
+    int32_t (*link)(Dentry* old_dentry, Inode* dir, Dentry* new_dentry){nullptr};
     int32_t (*get_page)(Inode* inode, uint64_t page_offset, size_t page_size,
                         uintptr_t& out_paddr){nullptr};
 };
@@ -209,6 +211,20 @@ class Inode final : public Kernel::MM::MemoryObject {
             return kEopnotsupp;
         }
         return m_i_ops->mknod(this, target, new_mode, rdev);
+    }
+
+    [[nodiscard]] int32_t symlink(Dentry* target, StringView symname) noexcept {
+        if (m_i_ops == nullptr || m_i_ops->symlink == nullptr) {
+            return kEperm;
+        }
+        return m_i_ops->symlink(this, target, symname);
+    }
+
+    [[nodiscard]] int32_t link(Dentry* old_dentry, Dentry* new_dentry) noexcept {
+        if (m_i_ops == nullptr || m_i_ops->link == nullptr) {
+            return kEperm;
+        }
+        return m_i_ops->link(old_dentry, this, new_dentry);
     }
 
   private:
