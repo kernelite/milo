@@ -25,6 +25,7 @@
 | [09 — Engineering Patterns & Best Practices](09-design-patterns-and-best-practices.md) | Freestanding C++20 patterns, RAII/Rule of Five, HAL & DDK isolation, dual-target testing, forensic logging, and quality gates. |
 | [10 — Microkernel Boundary Audit](10-microkernel-boundary-audit.md) | Ring-0 vs. userspace subsystem classification across `kernel/`, direct coupling inventory, and build-target separation plan (Epic #307). |
 | [11 — Linux AArch64 Syscall ABI Matrix](11-syscall-abi-matrix.md) | Verified Linux AArch64 (`asm-generic/unistd.h`) compatibility matrix (`169` Linux + `25` Milo + `15` routed socket syscalls) and intentional `-ENOSYS` microkernel boundaries. |
+| [12 — Staged Stress-Testing Harness](12-stress-testing-harness.md) | Staged EL0 VM/IPC/signal/VFS/proc stressors (`stress_milo`), optional Debian `stress-ng` staging, parallel `make -j` build stress, and `bash` soak/triage runner. |
 
 ## Reference & Architecture Decision Records
 
