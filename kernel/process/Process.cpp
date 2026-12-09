@@ -334,6 +334,7 @@ Process* Process::create_thread(Process& parent) noexcept {
     thread->m_state = ProcessState::Ready;
     thread->set_cwd(parent.cwd());
     thread->set_exe_path(parent.exe_path());
+    thread->copy_attributes_from(parent);
 
     thread->m_global_prev = g_process_list_tail;
     thread->m_global_next = nullptr;
@@ -680,6 +681,9 @@ void cleanup_robust_list(Process& proc) noexcept {
         if (child != proc && !child->is_thread() && child->state() != ProcessState::Unused &&
             child->ppid() == group_tgid) {
             child->set_ppid(adopt_pid);
+            if (child->pdeathsig() != 0U && child->state() != ProcessState::Zombie) {
+                send_signal(*child, child->pdeathsig());
+            }
             if (child->state() == ProcessState::Zombie) {
                 adopted_zombie = true;
             }

@@ -59,6 +59,29 @@
 #undef MCL_CURRENT
 #undef MCL_FUTURE
 #undef MCL_ONFAULT
+#undef P_ALL
+#undef P_PID
+#undef P_PGID
+#undef WEXITED
+#undef WSTOPPED
+#undef WCONTINUED
+#undef WNOWAIT
+#undef PR_SET_PDEATHSIG
+#undef PR_GET_PDEATHSIG
+#undef PR_GET_DUMPABLE
+#undef PR_SET_DUMPABLE
+#undef PR_SET_NAME
+#undef PR_GET_NAME
+#undef PR_SET_NO_NEW_PRIVS
+#undef PR_GET_NO_NEW_PRIVS
+#undef SCHED_OTHER
+#undef SCHED_FIFO
+#undef SCHED_RR
+#undef SCHED_BATCH
+#undef SCHED_IDLE
+#undef PRIO_PROCESS
+#undef PRIO_PGRP
+#undef PRIO_USER
 #undef GRND_NONBLOCK
 #undef GRND_RANDOM
 #undef GRND_INSECURE
@@ -108,6 +131,40 @@ inline constexpr uint32_t FUTEX_TID_MASK = 0x3FFFFFFFU;
 inline constexpr uint64_t WAIT_WNOHANG = 0x00000001ULL;
 inline constexpr uint64_t WAIT_WUNTRACED = 0x00000002ULL;
 inline constexpr uint64_t WAIT_WCONTINUED = 0x00000008ULL;
+
+// waitid() idtype & options
+inline constexpr uint32_t P_ALL = 0U;
+inline constexpr uint32_t P_PID = 1U;
+inline constexpr uint32_t P_PGID = 2U;
+inline constexpr uint64_t WSTOPPED = 0x00000002ULL;
+inline constexpr uint64_t WEXITED = 0x00000004ULL;
+inline constexpr uint64_t WCONTINUED = 0x00000008ULL;
+inline constexpr uint64_t WNOWAIT = 0x01000000ULL;
+
+// prctl() options
+inline constexpr uint64_t PR_SET_PDEATHSIG = 1ULL;
+inline constexpr uint64_t PR_GET_PDEATHSIG = 2ULL;
+inline constexpr uint64_t PR_GET_DUMPABLE = 3ULL;
+inline constexpr uint64_t PR_SET_DUMPABLE = 4ULL;
+inline constexpr uint64_t PR_SET_NAME = 15ULL;
+inline constexpr uint64_t PR_GET_NAME = 16ULL;
+inline constexpr uint64_t PR_SET_NO_NEW_PRIVS = 38ULL;
+inline constexpr uint64_t PR_GET_NO_NEW_PRIVS = 39ULL;
+
+// sched_* policies & getpriority/setpriority selectors
+inline constexpr uint32_t SCHED_OTHER = 0U;
+inline constexpr uint32_t SCHED_FIFO = 1U;
+inline constexpr uint32_t SCHED_RR = 2U;
+inline constexpr uint32_t SCHED_BATCH = 3U;
+inline constexpr uint32_t SCHED_IDLE = 5U;
+
+inline constexpr uint32_t PRIO_PROCESS = 0U;
+inline constexpr uint32_t PRIO_PGRP = 1U;
+inline constexpr uint32_t PRIO_USER = 2U;
+
+inline constexpr uint32_t LINUX_CAPABILITY_VERSION_1 = 0x19980330U;
+inline constexpr uint32_t LINUX_CAPABILITY_VERSION_2 = 0x20071026U;
+inline constexpr uint32_t LINUX_CAPABILITY_VERSION_3 = 0x20080522U;
 
 // mmap() / mprotect() protection & mapping flags
 inline constexpr uint64_t PROT_NONE = 0x0ULL;
@@ -170,6 +227,33 @@ extern "C" struct linux_utsname {
     char machine[65];
     char domainname[65];
 };
+
+extern "C" struct linux_sched_param {
+    int32_t sched_priority;
+};
+static_assert(std::is_standard_layout_v<linux_sched_param>,
+              "linux_sched_param must be standard layout");
+static_assert(std::is_trivial_v<linux_sched_param>, "linux_sched_param must be trivial");
+static_assert(sizeof(linux_sched_param) == 4U, "linux_sched_param must be 4 bytes");
+
+extern "C" struct linux_cap_user_header {
+    uint32_t version;
+    int32_t pid;
+};
+static_assert(std::is_standard_layout_v<linux_cap_user_header>,
+              "linux_cap_user_header must be standard layout");
+static_assert(std::is_trivial_v<linux_cap_user_header>, "linux_cap_user_header must be trivial");
+static_assert(sizeof(linux_cap_user_header) == 8U, "linux_cap_user_header must be 8 bytes");
+
+extern "C" struct linux_cap_user_data {
+    uint32_t effective;
+    uint32_t permitted;
+    uint32_t inheritable;
+};
+static_assert(std::is_standard_layout_v<linux_cap_user_data>,
+              "linux_cap_user_data must be standard layout");
+static_assert(std::is_trivial_v<linux_cap_user_data>, "linux_cap_user_data must be trivial");
+static_assert(sizeof(linux_cap_user_data) == 12U, "linux_cap_user_data must be 12 bytes");
 static_assert(std::is_standard_layout_v<linux_utsname>, "linux_utsname must be standard layout");
 static_assert(std::is_trivial_v<linux_utsname>, "linux_utsname must be trivial");
 static_assert(sizeof(linux_utsname) == 390U, "linux_utsname must be 390 bytes");
