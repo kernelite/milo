@@ -62,6 +62,7 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/syscalls/FdSyscalls.cpp \
     kernel/syscalls/IpcSyscalls.cpp \
     kernel/syscalls/MemorySyscalls.cpp \
+    kernel/syscalls/PosixTimerSyscalls.cpp \
     kernel/syscalls/ProcessControlSyscalls.cpp \
     kernel/syscalls/ServiceSyscalls.cpp \
     kernel/syscalls/ShmSyscalls.cpp \

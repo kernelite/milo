@@ -22,6 +22,17 @@ class Runqueue;
 
 namespace Kernel::Process {
 
+struct PosixTimerSlot {
+    bool active{false};
+    uint32_t clock_id{0U};
+    uint32_t sigev_signo{14U};
+    int32_t sigev_notify{0};
+    uint64_t sigev_value{0ULL};
+    uint64_t deadline_ns{0ULL};
+    uint64_t interval_ns{0ULL};
+    int32_t overrun{0};
+};
+
 constexpr size_t KERNEL_STACK_PAGES = 8U; // 32 KiB per-process kernel stack
 constexpr size_t MAX_PATH_LEN = 256U;
 
@@ -77,6 +88,7 @@ class Process {
 
     static constexpr size_t MAX_COMM_LEN = 16U;
     static constexpr size_t MAX_SUPP_GROUPS = 32U;
+    static constexpr size_t MAX_POSIX_TIMERS = 16U;
 
     // --- Extended Process Metadata, Credentials & Scheduling ---
     [[nodiscard]] constexpr const char* comm() const noexcept { return m_comm; }
@@ -144,6 +156,77 @@ class Process {
         m_cap_permitted = perm;
         m_cap_inheritable = inh;
     }
+
+    // --- Interval & Per-Process POSIX Timers ---
+    [[nodiscard]] constexpr uint64_t itimer_real_deadline_ns() const noexcept {
+        return m_itimer_real_deadline_ns;
+    }
+    [[nodiscard]] constexpr uint64_t itimer_real_interval_ns() const noexcept {
+        return m_itimer_real_interval_ns;
+    }
+    constexpr void set_itimer_real(uint64_t deadline_ns, uint64_t interval_ns) noexcept {
+        m_itimer_real_deadline_ns = deadline_ns;
+        m_itimer_real_interval_ns = interval_ns;
+    }
+
+    [[nodiscard]] PosixTimerSlot* posix_timer_at(int32_t id) noexcept {
+        if (id < 0 || static_cast<size_t>(id) >= MAX_POSIX_TIMERS) {
+            return nullptr;
+        }
+        auto& slot = m_posix_timers[static_cast<size_t>(id)];
+        return slot.active ? &slot : nullptr;
+    }
+
+    [[nodiscard]] const PosixTimerSlot* posix_timer_at(int32_t id) const noexcept {
+        if (id < 0 || static_cast<size_t>(id) >= MAX_POSIX_TIMERS) {
+            return nullptr;
+        }
+        const auto& slot = m_posix_timers[static_cast<size_t>(id)];
+        return slot.active ? &slot : nullptr;
+    }
+
+    [[nodiscard]] int32_t alloc_posix_timer(uint32_t clock_id, int32_t notify, uint32_t signo,
+                                            uint64_t value) noexcept {
+        for (size_t i = 0U; i < MAX_POSIX_TIMERS; ++i) {
+            if (!m_posix_timers[i].active) {
+                m_posix_timers[i] = PosixTimerSlot{
+                    .active = true,
+                    .clock_id = clock_id,
+                    .sigev_signo = signo,
+                    .sigev_notify = notify,
+                    .sigev_value = value,
+                    .deadline_ns = 0ULL,
+                    .interval_ns = 0ULL,
+                    .overrun = 0,
+                };
+                return static_cast<int32_t>(i);
+            }
+        }
+        return -1;
+    }
+
+    [[nodiscard]] bool free_posix_timer(int32_t id) noexcept {
+        if (id < 0 || static_cast<size_t>(id) >= MAX_POSIX_TIMERS) {
+            return false;
+        }
+        auto& slot = m_posix_timers[static_cast<size_t>(id)];
+        if (!slot.active) {
+            return false;
+        }
+        slot = PosixTimerSlot{};
+        return true;
+    }
+
+    void reset_timers() noexcept {
+        m_itimer_real_deadline_ns = 0ULL;
+        m_itimer_real_interval_ns = 0ULL;
+        for (auto& slot : m_posix_timers) {
+            slot = PosixTimerSlot{};
+        }
+    }
+
+    void tick_timers(uint64_t now_ns) noexcept;
+    static void process_timers_on_tick(uint64_t now_ns) noexcept;
 
     void copy_attributes_from(const Process& parent) noexcept {
         set_comm(parent.m_comm, MAX_COMM_LEN);
@@ -359,6 +442,9 @@ class Process {
     uint32_t m_cap_effective{0xFFFFFFFFU};
     uint32_t m_cap_permitted{0xFFFFFFFFU};
     uint32_t m_cap_inheritable{0U};
+    uint64_t m_itimer_real_deadline_ns{0ULL};
+    uint64_t m_itimer_real_interval_ns{0ULL};
+    PosixTimerSlot m_posix_timers[MAX_POSIX_TIMERS]{};
     char m_comm[MAX_COMM_LEN]{"milo"};
     char m_cwd[MAX_PATH_LEN]{};
     char m_exe_path[MAX_PATH_LEN]{};
