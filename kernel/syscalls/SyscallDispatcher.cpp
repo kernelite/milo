@@ -35,6 +35,9 @@ constexpr uint64_t SYS_EVENTFD2 = 19U;
 constexpr uint64_t SYS_EPOLL_CREATE1 = 20U;
 constexpr uint64_t SYS_EPOLL_CTL = 21U;
 constexpr uint64_t SYS_EPOLL_PWAIT = 22U;
+constexpr uint64_t SYS_INOTIFY_INIT1 = 26U;
+constexpr uint64_t SYS_INOTIFY_ADD_WATCH = 27U;
+constexpr uint64_t SYS_INOTIFY_RM_WATCH = 28U;
 constexpr uint64_t SYS_DUP = 23U;
 constexpr uint64_t SYS_DUP3 = 24U;
 constexpr uint64_t SYS_FCNTL = 25U;
@@ -109,6 +112,7 @@ constexpr uint64_t SYS_TIMER_DELETE = 111U;
 constexpr uint64_t SYS_CLOCK_GETTIME = 113U;
 constexpr uint64_t SYS_CLOCK_GETRES = 114U;
 constexpr uint64_t SYS_CLOCK_NANOSLEEP = 115U;
+constexpr uint64_t SYS_PTRACE = 117U;
 constexpr uint64_t SYS_SCHED_SETPARAM = 118U;
 constexpr uint64_t SYS_SCHED_SETSCHEDULER = 119U;
 constexpr uint64_t SYS_SCHED_GETSCHEDULER = 120U;
@@ -170,6 +174,8 @@ constexpr uint64_t SYS_MADVISE = 233U;
 constexpr uint64_t SYS_WAIT4 = 260U;
 constexpr uint64_t SYS_PRLIMIT64 = 261U;
 constexpr uint64_t SYS_SYNCFS = 267U;
+constexpr uint64_t SYS_PROCESS_VM_READV = 270U;
+constexpr uint64_t SYS_PROCESS_VM_WRITEV = 271U;
 constexpr uint64_t SYS_RENAMEAT2 = 276U;
 constexpr uint64_t SYS_GETRANDOM = 278U;
 constexpr uint64_t SYS_MEMFD_CREATE = 279U;
@@ -284,6 +290,23 @@ class SyscallDispatcher : public HAL::TrapHandler {
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
                 static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_INOTIFY_INIT1:
+            ret_val = sys_inotify_init1(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)));
+            break;
+
+        case SYS_INOTIFY_ADD_WATCH:
+            ret_val = sys_inotify_add_watch(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_INOTIFY_RM_WATCH:
+            ret_val = sys_inotify_rm_watch(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))));
             break;
 
         case SYS_DUP:
@@ -604,6 +627,22 @@ class SyscallDispatcher : public HAL::TrapHandler {
 
         case SYS_SYNCFS:
             ret_val = sys_syncfs(cpu.get_syscall_arg(ctx, 0U));
+            break;
+
+        case SYS_PROCESS_VM_READV:
+            ret_val = sys_process_vm_readv(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)), cpu.get_syscall_arg(ctx, 4U),
+                cpu.get_syscall_arg(ctx, 5U));
+            break;
+
+        case SYS_PROCESS_VM_WRITEV:
+            ret_val = sys_process_vm_writev(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)), cpu.get_syscall_arg(ctx, 4U),
+                cpu.get_syscall_arg(ctx, 5U));
             break;
 
         case SYS_COPY_FILE_RANGE:
@@ -978,6 +1017,14 @@ class SyscallDispatcher : public HAL::TrapHandler {
                 static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)), cpu.get_syscall_arg(ctx, 1U),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)), cpu.get_syscall_arg(ctx, 3U),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)));
+            break;
+
+        case SYS_PTRACE:
+            ret_val = sys_ptrace(
+                cpu.get_syscall_arg(ctx, 0U),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)));
             break;
 
         case SYS_SCHED_SETPARAM:

@@ -357,6 +357,10 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
                                        uint64_t sigsetsize) noexcept;
 [[nodiscard]] int64_t sys_signalfd4(int32_t ufd, uintptr_t user_mask, uint64_t sizemask,
                                     uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_inotify_init1(uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_inotify_add_watch(int32_t fd, uintptr_t user_pathname,
+                                            uint32_t mask) noexcept;
+[[nodiscard]] int64_t sys_inotify_rm_watch(int32_t fd, int32_t wd) noexcept;
 [[nodiscard]] int64_t sys_timerfd_create(int32_t clockid, uint32_t flags) noexcept;
 [[nodiscard]] int64_t sys_timerfd_settime(int32_t fd, uint32_t flags, uintptr_t user_new_value,
                                           uintptr_t user_old_value) noexcept;
@@ -402,5 +406,15 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_milo_svc_spawn(uintptr_t user_path, uintptr_t user_name, uint32_t kind,
                                          uint32_t flags) noexcept;
 [[nodiscard]] int64_t sys_milo_svc_route(uintptr_t user_route_desc) noexcept;
+
+// Process inspection & ptrace syscalls (ProcessControlSyscalls.cpp)
+[[nodiscard]] int64_t sys_process_vm_readv(int32_t pid, uintptr_t user_lvec, uint64_t liovcnt,
+                                           uintptr_t user_rvec, uint64_t riovcnt,
+                                           uint64_t flags) noexcept;
+[[nodiscard]] int64_t sys_process_vm_writev(int32_t pid, uintptr_t user_lvec, uint64_t liovcnt,
+                                            uintptr_t user_rvec, uint64_t riovcnt,
+                                            uint64_t flags) noexcept;
+[[nodiscard]] int64_t sys_ptrace(uint64_t request, int32_t pid, uintptr_t addr,
+                                 uintptr_t data) noexcept;
 
 } // namespace Kernel::Syscalls

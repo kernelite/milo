@@ -163,19 +163,15 @@ class HostCpuControl final : public HAL::CpuControl {
     }
 
     uint64_t get_syscall_number(const HAL::CpuContext& ctx) const noexcept override {
-        (void)ctx;
-        return 0ULL;
+        return ctx.opaque[8];
     }
 
     uint64_t get_syscall_arg(const HAL::CpuContext& ctx, size_t index) const noexcept override {
-        (void)ctx;
-        (void)index;
-        return 0ULL;
+        return (index < 6U) ? ctx.opaque[index] : 0ULL;
     }
 
     void set_syscall_return(HAL::CpuContext& ctx, int64_t value) const noexcept override {
-        (void)ctx;
-        (void)value;
+        ctx.opaque[0] = static_cast<uint64_t>(value);
     }
 
     void set_user_stack_pointer(HAL::CpuContext& ctx, uintptr_t user_sp) const noexcept override {
@@ -221,6 +217,15 @@ class HostCpuControl final : public HAL::CpuControl {
     }
 
     uint64_t sanitize_user_pstate(uint64_t pstate) const noexcept override { return pstate; }
+
+    void set_single_step(HAL::CpuContext& ctx, bool enable) const noexcept override {
+        constexpr uint64_t kSpsrSsBit = 1ULL << 21U;
+        if (enable) {
+            ctx.opaque[33] |= kSpsrSsBit;
+        } else {
+            ctx.opaque[33] &= ~kSpsrSsBit;
+        }
+    }
 
     void write_sigreturn_trampoline(uint32_t* dst_words, size_t max_words) const noexcept override {
         for (size_t idx = 0U; dst_words != nullptr && idx < max_words; ++idx) {

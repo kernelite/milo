@@ -93,6 +93,19 @@
 #undef POLLRDNORM
 #undef POLLWRNORM
 #undef FD_SETSIZE
+#undef PTRACE_TRACEME
+#undef PTRACE_PEEKTEXT
+#undef PTRACE_PEEKDATA
+#undef PTRACE_POKETEXT
+#undef PTRACE_POKEDATA
+#undef PTRACE_CONT
+#undef PTRACE_KILL
+#undef PTRACE_SINGLESTEP
+#undef PTRACE_ATTACH
+#undef PTRACE_DETACH
+#undef PTRACE_GETREGSET
+#undef PTRACE_SETREGSET
+#undef NT_PRSTATUS
 #endif
 
 namespace Kernel::UAPI {
@@ -131,6 +144,21 @@ inline constexpr uint32_t FUTEX_TID_MASK = 0x3FFFFFFFU;
 inline constexpr uint64_t WAIT_WNOHANG = 0x00000001ULL;
 inline constexpr uint64_t WAIT_WUNTRACED = 0x00000002ULL;
 inline constexpr uint64_t WAIT_WCONTINUED = 0x00000008ULL;
+
+// Linux ptrace() requests & note types
+inline constexpr uint64_t PTRACE_TRACEME = 0ULL;
+inline constexpr uint64_t PTRACE_PEEKTEXT = 1ULL;
+inline constexpr uint64_t PTRACE_PEEKDATA = 2ULL;
+inline constexpr uint64_t PTRACE_POKETEXT = 4ULL;
+inline constexpr uint64_t PTRACE_POKEDATA = 5ULL;
+inline constexpr uint64_t PTRACE_CONT = 7ULL;
+inline constexpr uint64_t PTRACE_KILL = 8ULL;
+inline constexpr uint64_t PTRACE_SINGLESTEP = 9ULL;
+inline constexpr uint64_t PTRACE_ATTACH = 16ULL;
+inline constexpr uint64_t PTRACE_DETACH = 17ULL;
+inline constexpr uint64_t PTRACE_GETREGSET = 0x4204ULL;
+inline constexpr uint64_t PTRACE_SETREGSET = 0x4205ULL;
+inline constexpr uint64_t NT_PRSTATUS = 1ULL;
 
 // waitid() idtype & options
 inline constexpr uint32_t P_ALL = 0U;
@@ -362,3 +390,19 @@ static_assert(sizeof(linux_robust_list_head) == 24U, "linux_robust_list_head mus
 static_assert(offsetof(linux_robust_list_head, list) == 0U);
 static_assert(offsetof(linux_robust_list_head, futex_offset) == 8U);
 static_assert(offsetof(linux_robust_list_head, list_op_pending) == 16U);
+
+// Linux AArch64 struct user_pt_regs (272 bytes)
+extern "C" struct linux_user_pt_regs {
+    uint64_t regs[31];
+    uint64_t sp;
+    uint64_t pc;
+    uint64_t pstate;
+};
+static_assert(std::is_standard_layout_v<linux_user_pt_regs>,
+              "linux_user_pt_regs must be standard layout");
+static_assert(std::is_trivial_v<linux_user_pt_regs>, "linux_user_pt_regs must be trivial");
+static_assert(sizeof(linux_user_pt_regs) == 272U, "linux_user_pt_regs must be 272 bytes");
+static_assert(offsetof(linux_user_pt_regs, regs) == 0U);
+static_assert(offsetof(linux_user_pt_regs, sp) == 248U);
+static_assert(offsetof(linux_user_pt_regs, pc) == 256U);
+static_assert(offsetof(linux_user_pt_regs, pstate) == 264U);

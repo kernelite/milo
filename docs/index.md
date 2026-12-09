@@ -24,6 +24,7 @@
 | [08 — Testing and CI](08-testing-and-ci.md) | Host `snitch` ASan/UBSan test harness, `gcovr` coverage, quality gates, on-target `milo>` tests, and GitHub Actions CI workflows. |
 | [09 — Engineering Patterns & Best Practices](09-design-patterns-and-best-practices.md) | Freestanding C++20 patterns, RAII/Rule of Five, HAL & DDK isolation, dual-target testing, forensic logging, and quality gates. |
 | [10 — Microkernel Boundary Audit](10-microkernel-boundary-audit.md) | Ring-0 vs. userspace subsystem classification across `kernel/`, direct coupling inventory, and build-target separation plan (Epic #307). |
+| [11 — Linux AArch64 Syscall ABI Matrix](11-syscall-abi-matrix.md) | Verified Linux AArch64 (`asm-generic/unistd.h`) compatibility matrix (`169` Linux + `25` Milo + `15` routed socket syscalls) and intentional `-ENOSYS` microkernel boundaries. |
 
 ## Reference & Architecture Decision Records
 

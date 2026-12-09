@@ -704,6 +704,14 @@ void cleanup_robust_list(Process& proc) noexcept {
 
     for (auto* child = Process::list_head(); child != nullptr; child = child->next_global()) {
         if (child != proc && !child->is_thread() && child->state() != ProcessState::Unused &&
+            child->ptracer_pid() == group_tgid) {
+            child->set_ptracer_pid(0U);
+            if (child->state() == ProcessState::Stopped) {
+                child->mark_continued();
+                Scheduler::enqueue(child);
+            }
+        }
+        if (child != proc && !child->is_thread() && child->state() != ProcessState::Unused &&
             child->ppid() == group_tgid) {
             child->set_ppid(adopt_pid);
             if (child->pdeathsig() != 0U && child->state() != ProcessState::Zombie) {
