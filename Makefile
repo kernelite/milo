@@ -573,8 +573,28 @@ setup-hooks:
 	chmod +x .githooks/pre_commit
 	@echo "[HOOKS] Configured git core.hooksPath -> .githooks"
 
-commit: quality
-	MILO_MAKE_COMMIT=1 git commit
+commit:
+	@if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
+		echo "❌ [COMMIT] Not inside a git working tree." >&2; \
+		exit 1; \
+	fi
+	@git_dir="$$(git rev-parse --git-dir)"; \
+	if [ "$${ALLOW_EMPTY:-0}" != "1" ] && \
+	   [ ! -f "$${git_dir}/MERGE_HEAD" ] && \
+	   [ ! -f "$${git_dir}/CHERRY_PICK_HEAD" ] && \
+	   [ ! -f "$${git_dir}/REVERT_HEAD" ]; then \
+		if git rev-parse --verify HEAD >/dev/null 2>&1; then \
+			if git diff --cached --quiet; then \
+				echo "❌ [COMMIT] No staged changes to commit. Stage files with 'git add' first (or pass ALLOW_EMPTY=1)." >&2; \
+				exit 1; \
+			fi; \
+		elif [ -z "$$(git diff --cached --name-only)" ]; then \
+			echo "❌ [COMMIT] No staged changes to commit. Stage files with 'git add' first (or pass ALLOW_EMPTY=1)." >&2; \
+			exit 1; \
+		fi; \
+	fi
+	@$(MAKE) quality
+	MILO_MAKE_COMMIT=1 git commit $(if $(filter 1,$(ALLOW_EMPTY)),--allow-empty,)
 
 ai-dump:
 	@python3 scripts/ai_dump.py
