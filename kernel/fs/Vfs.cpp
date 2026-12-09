@@ -3,11 +3,13 @@
 
 #include "fs/Vfs.hpp"
 
+#include "ipc/Inotify.hpp"
 #include "ipc/ServiceRegistry.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
 #include "syscalls/SyscallInternal.hpp"
 #include "uapi/errno.hpp"
+#include "uapi/event.hpp"
 
 namespace Kernel::FS {
 
@@ -27,6 +29,27 @@ struct VfsState {
 };
 
 VfsState g_vfs{};
+
+void notify_inotify(const Dentry* dentry, const Inode* target_inode, uint32_t event_mask,
+                    uint32_t cookie = 0U) noexcept {
+    const Dentry* const parent = (dentry != nullptr) ? dentry->get_parent() : nullptr;
+    const Inode* const dir_inode = (parent != nullptr) ? parent->get_inode() : nullptr;
+    const uint32_t full_mask = (target_inode != nullptr && target_inode->is_dir())
+                                   ? (event_mask | Kernel::UAPI::IN_ISDIR)
+                                   : event_mask;
+    char name_buf[kMaxNameLen + 1U]{};
+    const char* name_ptr = nullptr;
+    if (dentry != nullptr && !dentry->name_view().empty()) {
+        const StringView sv = dentry->name_view();
+        const size_t n = (sv.size() < kMaxNameLen) ? sv.size() : kMaxNameLen;
+        for (size_t i = 0U; i < n; ++i) {
+            name_buf[i] = sv[i];
+        }
+        name_buf[n] = '\0';
+        name_ptr = name_buf;
+    }
+    Kernel::IPC::InotifyInstance::notify(dir_inode, target_inode, full_mask, cookie, name_ptr);
+}
 
 [[nodiscard]] Mount* find_mount_by_mountpoint(const Dentry* mp) noexcept {
     if (mp == nullptr) {
@@ -628,7 +651,11 @@ int64_t File::write(const void* buf, size_t count) noexcept {
     if ((m_flags & kOpenAppend) != 0U) {
         m_offset = m_inode->get_size();
     }
-    return m_f_ops->write(this, buf, count, &m_offset);
+    const int64_t written = m_f_ops->write(this, buf, count, &m_offset);
+    if (written > 0 && m_inode != nullptr) {
+        notify_inotify(m_dentry, m_inode, Kernel::UAPI::IN_MODIFY);
+    }
+    return written;
 }
 
 int64_t File::pread(void* buf, size_t count, uint64_t offset) noexcept {
@@ -673,7 +700,11 @@ int64_t File::pwrite(const void* buf, size_t count, uint64_t offset) noexcept {
         return kEspipe;
     }
     uint64_t local_offset = offset;
-    return m_f_ops->write(this, buf, count, &local_offset);
+    const int64_t written = m_f_ops->write(this, buf, count, &local_offset);
+    if (written > 0 && m_inode != nullptr) {
+        notify_inotify(m_dentry, m_inode, Kernel::UAPI::IN_MODIFY);
+    }
+    return written;
 }
 
 int64_t File::seek(int64_t delta, SeekWhence whence) noexcept {
@@ -1191,6 +1222,7 @@ int32_t vfs_open_at(Dentry* cwd, StringView path, uint32_t flags, uint32_t mode,
     const uint32_t acc = flags & kOpenAccessMask;
     const bool wants_write = (acc == kOpenWriteOnly || acc == kOpenReadWrite);
 
+    bool was_created = false;
     RefPtr<Dentry> target;
     int32_t rc = namei_depth(path, cwd, true, 0U, target);
 
@@ -1225,6 +1257,7 @@ int32_t vfs_open_at(Dentry* cwd, StringView path, uint32_t flags, uint32_t mode,
         Dentry* const attached = created.detach();
         parent->attach_child(attached);
         target = RefPtr<Dentry>::retain_from(attached);
+        was_created = true;
     } else if (rc == kOk && (flags & kOpenCreate) != 0U && (flags & kOpenExcl) != 0U) {
         return kEexist;
     } else if (rc != kOk) {
@@ -1276,6 +1309,11 @@ int32_t vfs_open_at(Dentry* cwd, StringView path, uint32_t flags, uint32_t mode,
         }
     }
 
+    if (was_created) {
+        notify_inotify(file->get_dentry(), inode, Kernel::UAPI::IN_CREATE);
+    }
+    notify_inotify(file->get_dentry(), inode, Kernel::UAPI::IN_OPEN);
+
     *out_file = file.detach();
     return kOk;
 }
@@ -1287,6 +1325,11 @@ int32_t vfs_open(StringView path, uint32_t flags, uint32_t mode, File** out_file
 int32_t vfs_close(File* file) noexcept {
     if (file == nullptr || !file->is_active()) {
         return kEbadf;
+    }
+    if (file->get_inode() != nullptr) {
+        const bool writable = (file->get_flags() & kOpenAccessMask) != kOpenReadOnly;
+        notify_inotify(file->get_dentry(), file->get_inode(),
+                       writable ? Kernel::UAPI::IN_CLOSE_WRITE : Kernel::UAPI::IN_CLOSE_NOWRITE);
     }
     file->release();
     return kOk;
@@ -1356,7 +1399,9 @@ int32_t vfs_mkdir_at(Dentry* cwd, StringView path, uint32_t mode) noexcept {
         return (mrc != kOk) ? mrc : kEio;
     }
 
-    parent->attach_child(child.detach());
+    Dentry* const attached = child.detach();
+    parent->attach_child(attached);
+    notify_inotify(attached, attached->get_inode(), Kernel::UAPI::IN_CREATE);
     return kOk;
 }
 
@@ -1398,6 +1443,9 @@ int32_t vfs_unlink_at(Dentry* cwd, StringView path) noexcept {
 
     const int32_t urc = parent_inode->unlink(target.get());
     if (urc == kOk) {
+        notify_inotify(target.get(), target->get_inode(), Kernel::UAPI::IN_DELETE);
+        Kernel::IPC::InotifyInstance::notify(nullptr, target->get_inode(),
+                                             Kernel::UAPI::IN_DELETE_SELF, 0U, nullptr);
         target->detach();
         target->release(); // Drop tree ownership reference
     }
@@ -1441,6 +1489,9 @@ int32_t vfs_rmdir_at(Dentry* cwd, StringView path) noexcept {
 
     const int32_t rrc = parent_inode->rmdir(target.get());
     if (rrc == kOk) {
+        notify_inotify(target.get(), target->get_inode(), Kernel::UAPI::IN_DELETE);
+        Kernel::IPC::InotifyInstance::notify(nullptr, target->get_inode(),
+                                             Kernel::UAPI::IN_DELETE_SELF, 0U, nullptr);
         target->detach();
         target->release(); // Drop tree ownership reference
     }
@@ -1539,12 +1590,19 @@ int32_t vfs_rename_at(Dentry* old_cwd, StringView old_path, Dentry* new_cwd,
         old_parent_inode->rename(old_dentry.get(), new_parent_inode, target_dentry.get());
     if (rrc == kOk) {
         if (target_exists) {
+            notify_inotify(target_dentry.get(), target_dentry->get_inode(),
+                           Kernel::UAPI::IN_DELETE);
             target_dentry->detach();
             target_dentry->release(); // Drop tree ownership reference
         }
+        const uint32_t cookie = Kernel::IPC::InotifyInstance::next_cookie();
+        notify_inotify(old_dentry.get(), old_dentry->get_inode(), Kernel::UAPI::IN_MOVED_FROM,
+                       cookie);
         old_dentry->detach();
         old_dentry->set_name(new_leaf);
         new_parent->attach_child(old_dentry.get());
+        notify_inotify(old_dentry.get(), old_dentry->get_inode(), Kernel::UAPI::IN_MOVED_TO,
+                       cookie);
     }
 
     return rrc;
@@ -1589,7 +1647,9 @@ int32_t vfs_mknod_at(Dentry* cwd, StringView path, uint32_t mode, uint64_t rdev)
         return (mrc != kOk) ? mrc : kEio;
     }
 
-    parent->attach_child(child.detach());
+    Dentry* const attached = child.detach();
+    parent->attach_child(attached);
+    notify_inotify(attached, attached->get_inode(), Kernel::UAPI::IN_CREATE);
     return kOk;
 }
 
@@ -1634,7 +1694,9 @@ int32_t vfs_symlink_at(Dentry* cwd, StringView target, StringView linkpath) noex
         return (src != kOk) ? src : kEio;
     }
 
-    parent->attach_child(child.detach());
+    Dentry* const attached = child.detach();
+    parent->attach_child(attached);
+    notify_inotify(attached, attached->get_inode(), Kernel::UAPI::IN_CREATE);
     return kOk;
 }
 

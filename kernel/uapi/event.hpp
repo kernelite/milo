@@ -30,6 +30,31 @@
 #undef TFD_TIMER_ABSTIME
 #undef SFD_NONBLOCK
 #undef SFD_CLOEXEC
+#undef IN_NONBLOCK
+#undef IN_CLOEXEC
+#undef IN_ACCESS
+#undef IN_MODIFY
+#undef IN_ATTRIB
+#undef IN_CLOSE_WRITE
+#undef IN_CLOSE_NOWRITE
+#undef IN_OPEN
+#undef IN_MOVED_FROM
+#undef IN_MOVED_TO
+#undef IN_CREATE
+#undef IN_DELETE
+#undef IN_DELETE_SELF
+#undef IN_MOVE_SELF
+#undef IN_UNMOUNT
+#undef IN_Q_OVERFLOW
+#undef IN_IGNORED
+#undef IN_CLOSE
+#undef IN_MOVE
+#undef IN_ONLYDIR
+#undef IN_DONT_FOLLOW
+#undef IN_MASK_ADD
+#undef IN_ISDIR
+#undef IN_ONESHOT
+#undef IN_ALL_EVENTS
 #endif
 
 namespace Kernel::UAPI {
@@ -62,6 +87,36 @@ inline constexpr uint32_t TFD_TIMER_ABSTIME = 0x0001U;
 // signalfd4() flags
 inline constexpr uint32_t SFD_NONBLOCK = 0x0800U;
 inline constexpr uint32_t SFD_CLOEXEC = 0x80000U;
+
+// inotify_init1() flags & watch masks (Linux AArch64 ABI)
+inline constexpr uint32_t IN_NONBLOCK = 0x0800U;
+inline constexpr uint32_t IN_CLOEXEC = 0x80000U;
+
+inline constexpr uint32_t IN_ACCESS = 0x00000001U;
+inline constexpr uint32_t IN_MODIFY = 0x00000002U;
+inline constexpr uint32_t IN_ATTRIB = 0x00000004U;
+inline constexpr uint32_t IN_CLOSE_WRITE = 0x00000008U;
+inline constexpr uint32_t IN_CLOSE_NOWRITE = 0x00000010U;
+inline constexpr uint32_t IN_OPEN = 0x00000020U;
+inline constexpr uint32_t IN_MOVED_FROM = 0x00000040U;
+inline constexpr uint32_t IN_MOVED_TO = 0x00000080U;
+inline constexpr uint32_t IN_CREATE = 0x00000100U;
+inline constexpr uint32_t IN_DELETE = 0x00000200U;
+inline constexpr uint32_t IN_DELETE_SELF = 0x00000400U;
+inline constexpr uint32_t IN_MOVE_SELF = 0x00000800U;
+inline constexpr uint32_t IN_UNMOUNT = 0x00002000U;
+inline constexpr uint32_t IN_Q_OVERFLOW = 0x00004000U;
+inline constexpr uint32_t IN_IGNORED = 0x00008000U;
+
+inline constexpr uint32_t IN_CLOSE = IN_CLOSE_WRITE | IN_CLOSE_NOWRITE;
+inline constexpr uint32_t IN_MOVE = IN_MOVED_FROM | IN_MOVED_TO;
+inline constexpr uint32_t IN_ALL_EVENTS = 0x00000FFFU;
+
+inline constexpr uint32_t IN_ONLYDIR = 0x01000000U;
+inline constexpr uint32_t IN_DONT_FOLLOW = 0x02000000U;
+inline constexpr uint32_t IN_MASK_ADD = 0x20000000U;
+inline constexpr uint32_t IN_ISDIR = 0x40000000U;
+inline constexpr uint32_t IN_ONESHOT = 0x80000000U;
 
 } // namespace Kernel::UAPI
 
@@ -126,3 +181,19 @@ static_assert(offsetof(linux_signalfd_siginfo, ssi_signo) == 0U);
 static_assert(offsetof(linux_signalfd_siginfo, ssi_code) == 8U);
 static_assert(offsetof(linux_signalfd_siginfo, ssi_pid) == 12U);
 static_assert(offsetof(linux_signalfd_siginfo, ssi_ptr) == 48U);
+
+// Linux AArch64 LP64 struct inotify_event (16-byte fixed header + variable padded name)
+extern "C" struct linux_inotify_event {
+    int32_t wd;
+    uint32_t mask;
+    uint32_t cookie;
+    uint32_t len;
+};
+static_assert(std::is_standard_layout_v<linux_inotify_event>,
+              "linux_inotify_event must be standard layout");
+static_assert(std::is_trivial_v<linux_inotify_event>, "linux_inotify_event must be trivial");
+static_assert(sizeof(linux_inotify_event) == 16U, "linux_inotify_event header must be 16 bytes");
+static_assert(offsetof(linux_inotify_event, wd) == 0U);
+static_assert(offsetof(linux_inotify_event, mask) == 4U);
+static_assert(offsetof(linux_inotify_event, cookie) == 8U);
+static_assert(offsetof(linux_inotify_event, len) == 12U);

@@ -35,6 +35,9 @@ constexpr uint64_t SYS_EVENTFD2 = 19U;
 constexpr uint64_t SYS_EPOLL_CREATE1 = 20U;
 constexpr uint64_t SYS_EPOLL_CTL = 21U;
 constexpr uint64_t SYS_EPOLL_PWAIT = 22U;
+constexpr uint64_t SYS_INOTIFY_INIT1 = 26U;
+constexpr uint64_t SYS_INOTIFY_ADD_WATCH = 27U;
+constexpr uint64_t SYS_INOTIFY_RM_WATCH = 28U;
 constexpr uint64_t SYS_DUP = 23U;
 constexpr uint64_t SYS_DUP3 = 24U;
 constexpr uint64_t SYS_FCNTL = 25U;
@@ -284,6 +287,23 @@ class SyscallDispatcher : public HAL::TrapHandler {
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
                 static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_INOTIFY_INIT1:
+            ret_val = sys_inotify_init1(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)));
+            break;
+
+        case SYS_INOTIFY_ADD_WATCH:
+            ret_val = sys_inotify_add_watch(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_INOTIFY_RM_WATCH:
+            ret_val = sys_inotify_rm_watch(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))));
             break;
 
         case SYS_DUP:

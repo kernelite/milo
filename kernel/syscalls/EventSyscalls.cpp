@@ -3,6 +3,10 @@
 
 #include "hal/platform.hpp"
 #include "ipc/EventLoop.hpp"
+#include "ipc/Inotify.hpp"
+#if defined(HOST_TEST) || MILO_ENABLE_VFS
+#include "fs/Vfs.hpp"
+#endif
 #include "sync/Futex.hpp"
 #include "syscalls/SyscallInternal.hpp"
 #include "uapi/event.hpp"
@@ -523,6 +527,130 @@ int64_t sys_signalfd4(int32_t ufd, uintptr_t user_mask, uint64_t sizemask,
         return ERR_EMFILE;
     }
     return fd;
+}
+
+int64_t sys_inotify_init1(uint32_t flags) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    constexpr uint32_t kAllowedFlags = Kernel::UAPI::IN_NONBLOCK | Kernel::UAPI::IN_CLOEXEC;
+    if ((flags & ~kAllowedFlags) != 0U) {
+        return ERR_EINVAL;
+    }
+
+    const int fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
+    if (fd < 0) {
+        return fd;
+    }
+
+    const uint32_t open_flags =
+        ((flags & Kernel::UAPI::IN_NONBLOCK) != 0U) ? Kernel::Core::kHandleNonBlock : 0U;
+    const uint32_t fd_flags =
+        ((flags & Kernel::UAPI::IN_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
+
+    Kernel::Core::KernelHandle* in_handle = nullptr;
+    const int32_t rc = Kernel::IPC::InotifyInstance::create_handle(open_flags, &in_handle);
+    if (rc != 0 || in_handle == nullptr) {
+        return (rc != 0) ? rc : ERR_ENOMEM;
+    }
+
+    if (!proc->fds().install(static_cast<size_t>(fd), in_handle, fd_flags)) {
+        in_handle->release();
+        return ERR_EMFILE;
+    }
+    return fd;
+}
+
+int64_t sys_inotify_add_watch(int32_t fd, uintptr_t user_pathname, uint32_t mask) noexcept {
+#if !(defined(HOST_TEST) || MILO_ENABLE_VFS)
+    (void)fd;
+    (void)user_pathname;
+    (void)mask;
+    return ERR_ENOSYS;
+#else
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (fd < 0) {
+        return ERR_EBADF;
+    }
+    auto* const desc = proc->fds().at(static_cast<size_t>(fd));
+    if (desc == nullptr || !desc->is_open() || desc->handle() == nullptr) {
+        return ERR_EBADF;
+    }
+    auto* const inst = Kernel::IPC::InotifyInstance::from_handle(desc->handle());
+    if (inst == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    char raw_path[Kernel::Process::MAX_PATH_LEN]{};
+    size_t path_len = 0U;
+    const int64_t path_rc = copy_user_cstring(proc->address_space().root_paddr(), user_pathname,
+                                              raw_path, sizeof(raw_path), path_len);
+    if (path_rc < 0) {
+        return path_rc;
+    }
+
+    Kernel::FS::Dentry* base_dentry = nullptr;
+    if (raw_path[0] != '/') {
+        const int64_t dir_res = resolve_dirfd_dentry(*proc, AT_FDCWD, base_dentry);
+        if (dir_res < 0) {
+            return dir_res;
+        }
+    }
+
+    const bool follow_symlinks = (mask & Kernel::UAPI::IN_DONT_FOLLOW) == 0U;
+    Kernel::FS::Dentry* target = nullptr;
+    const int32_t vfs_rc = Kernel::FS::vfs_namei(Kernel::FS::StringView(raw_path, path_len),
+                                                 base_dentry, &target, follow_symlinks);
+    if (base_dentry != nullptr) {
+        base_dentry->release();
+    }
+    if (vfs_rc != Kernel::FS::kOk || target == nullptr) {
+        return (vfs_rc != Kernel::FS::kOk) ? vfs_rc : ERR_ENOENT;
+    }
+
+    Kernel::FS::Inode* const inode = target->get_inode();
+    if (inode == nullptr) {
+        target->release();
+        return ERR_ENOENT;
+    }
+    if ((mask & Kernel::UAPI::IN_ONLYDIR) != 0U && !inode->is_dir()) {
+        target->release();
+        return ERR_ENOTDIR;
+    }
+
+    inode->retain();
+    target->release();
+
+    auto release_cb = [](void* ctx) noexcept {
+        if (ctx != nullptr) {
+            static_cast<Kernel::FS::Inode*>(ctx)->release();
+        }
+    };
+    return inst->add_watch(inode, inode, release_cb, mask);
+#endif
+}
+
+int64_t sys_inotify_rm_watch(int32_t fd, int32_t wd) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (fd < 0) {
+        return ERR_EBADF;
+    }
+    auto* const desc = proc->fds().at(static_cast<size_t>(fd));
+    if (desc == nullptr || !desc->is_open() || desc->handle() == nullptr) {
+        return ERR_EBADF;
+    }
+    auto* const inst = Kernel::IPC::InotifyInstance::from_handle(desc->handle());
+    if (inst == nullptr) {
+        return ERR_EINVAL;
+    }
+    return inst->rm_watch(wd);
 }
 
 } // namespace Kernel::Syscalls
