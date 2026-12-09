@@ -88,13 +88,19 @@ void descend_mounts(RefPtr<Dentry>& curr, Mount*& curr_mount) noexcept {
     }
 }
 
-void ascend_parent(RefPtr<Dentry>& curr, Mount*& curr_mount) noexcept {
+void ascend_parent(RefPtr<Dentry>& curr, Mount*& curr_mount, const Dentry* stop_root) noexcept {
     if (!curr) {
+        return;
+    }
+    if (stop_root != nullptr && curr.get() == stop_root) {
         return;
     }
 
     while (curr_mount != nullptr && curr_mount->get_sb() != nullptr &&
            curr.get() == curr_mount->get_sb()->get_root()) {
+        if (stop_root != nullptr && curr.get() == stop_root) {
+            return;
+        }
         if (curr_mount->get_mountpoint() == nullptr) {
             return;
         }
@@ -102,11 +108,28 @@ void ascend_parent(RefPtr<Dentry>& curr, Mount*& curr_mount) noexcept {
         Mount* const parent_mnt = curr_mount->get_parent_mount();
         curr = RefPtr<Dentry>::retain_from(mp);
         curr_mount = parent_mnt;
+        if (stop_root != nullptr && curr.get() == stop_root) {
+            return;
+        }
     }
 
     if (curr->get_parent() != nullptr) {
         curr = RefPtr<Dentry>::retain_from(curr->get_parent());
     }
+}
+
+[[nodiscard]] bool has_open_files_on_sb(const Superblock* sb) noexcept {
+    if (sb == nullptr) {
+        return false;
+    }
+    // NOLINTNEXTLINE(readability-use-anyofallof)
+    for (const auto& file : g_vfs.files) {
+        if (file.get_refcount() > 0U && file.get_inode() != nullptr &&
+            file.get_inode()->get_sb() == sb) {
+            return true;
+        }
+    }
+    return false;
 }
 
 [[nodiscard]] int32_t lookup_component(Dentry* dir_dentry, StringView name,
@@ -167,14 +190,15 @@ void ascend_parent(RefPtr<Dentry>& curr, Mount*& curr_mount) noexcept {
         return kEnoent;
     }
 
+    Dentry* const proc_root = vfs_effective_root_dentry();
     Dentry* start = nullptr;
     Mount* curr_mount = nullptr;
 
     if (path.front() == '/') {
-        start = vfs_root_dentry();
-        curr_mount = g_vfs.root_mount;
+        start = proc_root;
+        curr_mount = resolve_enclosing_mount(start);
     } else {
-        start = (cwd != nullptr) ? cwd : vfs_root_dentry();
+        start = (cwd != nullptr) ? cwd : proc_root;
         curr_mount = resolve_enclosing_mount(start);
     }
 
@@ -215,7 +239,7 @@ void ascend_parent(RefPtr<Dentry>& curr, Mount*& curr_mount) noexcept {
             continue;
         }
         if (token == "..") {
-            ascend_parent(curr, curr_mount);
+            ascend_parent(curr, curr_mount, proc_root);
             continue;
         }
 
@@ -888,6 +912,14 @@ Dentry* vfs_root_dentry() noexcept {
     return g_vfs.root_mount->get_sb()->get_root();
 }
 
+Dentry* vfs_effective_root_dentry() noexcept {
+    if (const auto* const cur = Kernel::Process::Process::current();
+        cur != nullptr && cur->root_dentry() != nullptr) {
+        return cur->root_dentry();
+    }
+    return vfs_root_dentry();
+}
+
 int32_t vfs_mount_root(Superblock* root_sb) noexcept {
     if (root_sb == nullptr || root_sb->get_root() == nullptr ||
         root_sb->get_root()->get_inode() == nullptr) {
@@ -950,13 +982,20 @@ int32_t vfs_mount(StringView target_path, Superblock* sb) noexcept {
     return kEnomem;
 }
 
-int32_t vfs_umount(StringView target_path) noexcept {
+int32_t vfs_umount(StringView target_path, uint32_t flags, Dentry* cwd,
+                   Superblock** out_unmounted_sb) noexcept {
+    if (out_unmounted_sb != nullptr) {
+        *out_unmounted_sb = nullptr;
+    }
     if (target_path.empty()) {
+        return kEinval;
+    }
+    if ((flags & ~(Kernel::UAPI::MNT_FORCE | Kernel::UAPI::MNT_DETACH)) != 0U) {
         return kEinval;
     }
 
     RefPtr<Dentry> resolved;
-    const int32_t rc = namei_depth(target_path, nullptr, true, 0U, resolved);
+    const int32_t rc = namei_depth(target_path, cwd, true, 0U, resolved);
     if (rc != kOk) {
         return rc;
     }
@@ -967,12 +1006,14 @@ int32_t vfs_umount(StringView target_path) noexcept {
     if (mnt == nullptr) {
         return kEinval;
     }
-    if (has_child_mounts(mnt)) {
-        return kEbusy;
-    }
 
     Superblock* const sb = mnt->get_sb();
-    if (sb != nullptr && sb->get_root() != nullptr && sb->get_root()->get_refcount() > 1U) {
+    const bool busy =
+        has_child_mounts(mnt) ||
+        (sb != nullptr && sb->get_root() != nullptr && sb->get_root()->get_refcount() > 1U) ||
+        has_open_files_on_sb(sb);
+
+    if (busy && (flags & Kernel::UAPI::MNT_DETACH) == 0U) {
         return kEbusy;
     }
 
@@ -988,6 +1029,99 @@ int32_t vfs_umount(StringView target_path) noexcept {
         g_vfs.root_mount = nullptr;
     }
     mnt->reset();
+
+    if (!busy && out_unmounted_sb != nullptr) {
+        *out_unmounted_sb = sb;
+    }
+    return kOk;
+}
+
+int32_t vfs_remount(StringView target_path, uint32_t mount_flags, Dentry* cwd) noexcept {
+    if (target_path.empty()) {
+        return kEinval;
+    }
+    RefPtr<Dentry> resolved;
+    const int32_t rc = namei_depth(target_path, cwd, true, 0U, resolved);
+    if (rc != kOk) {
+        return rc;
+    }
+    Mount* const mnt = find_mount_by_root(resolved.get());
+    resolved.reset();
+    if (mnt == nullptr || mnt->get_sb() == nullptr) {
+        return kEinval;
+    }
+    mnt->get_sb()->set_flags(mount_flags & ~Kernel::UAPI::MS_REMOUNT);
+    return kOk;
+}
+
+int32_t vfs_pivot_root(StringView new_root_path, StringView put_old_path, Dentry* cwd,
+                       Dentry** out_new_root) noexcept {
+    if (out_new_root != nullptr) {
+        *out_new_root = nullptr;
+    }
+    if (new_root_path.empty() || put_old_path.empty()) {
+        return kEinval;
+    }
+
+    RefPtr<Dentry> new_root;
+    const int32_t nrc = namei_depth(new_root_path, cwd, true, 0U, new_root);
+    if (nrc != kOk) {
+        return nrc;
+    }
+    if (new_root->get_inode() == nullptr || !new_root->get_inode()->is_dir()) {
+        return kEnotdir;
+    }
+
+    RefPtr<Dentry> put_old;
+    const int32_t orc = namei_depth(put_old_path, cwd, true, 0U, put_old);
+    if (orc != kOk) {
+        return orc;
+    }
+    if (put_old->get_inode() == nullptr || !put_old->get_inode()->is_dir()) {
+        return kEnotdir;
+    }
+
+    Mount* const new_mnt = find_mount_by_root(new_root.get());
+    Mount* const old_root_mnt = g_vfs.root_mount;
+    if (new_mnt == nullptr || old_root_mnt == nullptr || new_mnt == old_root_mnt) {
+        return kEinval;
+    }
+    if (put_old->is_mounted() || put_old.get() == new_root.get()) {
+        return kEbusy;
+    }
+
+    // Verify put_old lies inside new_root's subtree
+    bool under_new_root = false;
+    const Dentry* probe = put_old.get();
+    while (probe != nullptr) {
+        if (probe == new_root.get()) {
+            under_new_root = true;
+            break;
+        }
+        probe = probe->get_parent();
+    }
+    if (!under_new_root) {
+        return kEinval;
+    }
+
+    if (Dentry* const old_mp = new_mnt->get_mountpoint(); old_mp != nullptr) {
+        old_mp->set_mounted(false);
+        old_mp->release();
+    }
+
+    Superblock* const new_sb = new_mnt->get_sb();
+    Superblock* const old_sb = old_root_mnt->get_sb();
+    new_mnt->activate(nullptr, new_sb, nullptr);
+    g_vfs.root_mount = new_mnt;
+
+    Dentry* const put_old_mp = put_old.detach();
+    old_root_mnt->activate(put_old_mp, old_sb, new_mnt);
+    put_old_mp->set_mounted(true);
+
+    if (out_new_root != nullptr) {
+        new_root->retain();
+        *out_new_root = new_root.get();
+    }
     return kOk;
 }
 

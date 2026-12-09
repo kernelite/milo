@@ -80,6 +80,14 @@
 #undef SPLICE_F_NONBLOCK
 #undef SPLICE_F_MORE
 #undef SPLICE_F_GIFT
+#undef MS_RDONLY
+#undef MS_NOSUID
+#undef MS_NODEV
+#undef MS_NOEXEC
+#undef MS_REMOUNT
+#undef MS_BIND
+#undef MNT_FORCE
+#undef MNT_DETACH
 #endif
 
 namespace Kernel::UAPI {
@@ -112,6 +120,17 @@ inline constexpr uint32_t SPLICE_F_MOVE = 0x01U;
 inline constexpr uint32_t SPLICE_F_NONBLOCK = 0x02U;
 inline constexpr uint32_t SPLICE_F_MORE = 0x04U;
 inline constexpr uint32_t SPLICE_F_GIFT = 0x08U;
+
+// mount() / umount2() flags
+inline constexpr uint32_t MS_RDONLY = 1U;
+inline constexpr uint32_t MS_NOSUID = 2U;
+inline constexpr uint32_t MS_NODEV = 4U;
+inline constexpr uint32_t MS_NOEXEC = 8U;
+inline constexpr uint32_t MS_REMOUNT = 32U;
+inline constexpr uint32_t MS_BIND = 4096U;
+
+inline constexpr uint32_t MNT_FORCE = 1U;
+inline constexpr uint32_t MNT_DETACH = 2U;
 
 // memfd_create() flags
 inline constexpr uint32_t MFD_CLOEXEC = 0x0001U;

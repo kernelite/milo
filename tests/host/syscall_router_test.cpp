@@ -372,9 +372,14 @@ TEST_CASE("AF_INET sockets route to userspace net.tcpip server alongside local A
     REQUIRE(srv != nullptr);
     REQUIRE(cli != nullptr);
 
-    // Before net.tcpip is loaded, AF_INET fails with EAFNOSUPPORT while local AF_UNIX works
+    // Before net.tcpip is loaded, AF_INET6 fails with EAFNOSUPPORT while local AF_INET/AF_UNIX work
     Kernel::Process::Process::set_current(cli);
-    CHECK(Kernel::Syscalls::sys_socket(AF_INET, SOCK_STREAM, 0) == ERR_EAFNOSUPPORT);
+    CHECK(Kernel::Syscalls::sys_socket(AF_INET6, SOCK_STREAM, 0) == ERR_EAFNOSUPPORT);
+    const int64_t local_inet_fd = Kernel::Syscalls::sys_socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(local_inet_fd >= 0);
+    CHECK(!SyscallRouter::is_proxy_socket(
+        cli->fds().get_handle(static_cast<uint64_t>(local_inet_fd))));
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(local_inet_fd)) == 0);
     const int64_t local_unix_fd = Kernel::Syscalls::sys_socket(AF_UNIX, SOCK_STREAM, 0);
     REQUIRE(local_unix_fd >= 0);
     CHECK(!SyscallRouter::is_proxy_socket(

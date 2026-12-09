@@ -304,6 +304,11 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_removexattr(uintptr_t user_path, uintptr_t user_name) noexcept;
 [[nodiscard]] int64_t sys_lremovexattr(uintptr_t user_path, uintptr_t user_name) noexcept;
 [[nodiscard]] int64_t sys_fremovexattr(uint64_t raw_fd, uintptr_t user_name) noexcept;
+[[nodiscard]] int64_t sys_umount2(uintptr_t user_target, int32_t flags) noexcept;
+[[nodiscard]] int64_t sys_mount(uintptr_t user_source, uintptr_t user_target, uintptr_t user_fstype,
+                                uint64_t mount_flags, uintptr_t user_data) noexcept;
+[[nodiscard]] int64_t sys_pivot_root(uintptr_t user_new_root, uintptr_t user_put_old) noexcept;
+[[nodiscard]] int64_t sys_chroot(uintptr_t user_path) noexcept;
 [[nodiscard]] int64_t sys_faccessat2(int32_t dirfd, uintptr_t user_pathname, uint64_t mode,
                                      uint64_t flags) noexcept;
 [[nodiscard]] int64_t sys_faccessat(int32_t dirfd, uintptr_t user_pathname, uint64_t mode,

@@ -4,6 +4,9 @@
 #include "process/Process.hpp"
 
 #include "core/log.hpp"
+#if defined(HOST_TEST) || MILO_ENABLE_VFS
+#include "fs/Dentry.hpp"
+#endif
 #include "hal/cpu.hpp"
 #include "ipc/DeviceGrant.hpp"
 #include "ipc/Endpoint.hpp"
@@ -166,6 +169,23 @@ void Process::set_cwd(const char* path) noexcept {
 
 void Process::set_exe_path(const char* path) noexcept {
     copy_bounded_str(m_exe_path, path, sizeof(m_exe_path));
+}
+
+void Process::set_root_dentry(Kernel::FS::Dentry* dentry) noexcept {
+#if defined(HOST_TEST) || MILO_ENABLE_VFS
+    if (m_root_dentry == dentry) {
+        return;
+    }
+    if (dentry != nullptr) {
+        dentry->retain();
+    }
+    if (m_root_dentry != nullptr) {
+        m_root_dentry->release();
+    }
+    m_root_dentry = dentry;
+#else
+    (void)dentry;
+#endif
 }
 
 void Process::prepare_kstack() noexcept {
@@ -334,6 +354,7 @@ Process* Process::create_thread(Process& parent) noexcept {
     thread->m_state = ProcessState::Ready;
     thread->set_cwd(parent.cwd());
     thread->set_exe_path(parent.exe_path());
+    thread->set_root_dentry(parent.root_dentry());
     thread->copy_attributes_from(parent);
 
     thread->m_global_prev = g_process_list_tail;
@@ -355,6 +376,8 @@ void Process::destroy(Process& proc) noexcept {
 
     // When destroying a thread-group leader, reap any remaining sibling threads in that group
     // first.
+    proc.set_root_dentry(nullptr);
+
     if (!proc.m_is_thread && proc.m_tgid != 0U) {
         Process* sibling = g_process_list_head;
         while (sibling != nullptr) {
@@ -632,6 +655,7 @@ void cleanup_robust_list(Process& proc) noexcept {
     Kernel::Log::debug(kProcTag, "exit_current_process pid={} tgid={} ppid={} code={}", proc->pid(),
                        proc->tgid(), proc->ppid(), exit_code);
     proc->reset_timers();
+    proc->set_root_dentry(nullptr);
 
     // Terminate all sibling threads in the same thread group
     const uint32_t group_tgid = proc->tgid();
