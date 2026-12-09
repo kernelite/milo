@@ -47,6 +47,10 @@ constexpr uint64_t SYS_SYMLINKAT = 36U;
 constexpr uint64_t SYS_LINKAT = 37U;
 constexpr uint64_t SYS_RENAMEAT = 38U;
 constexpr uint64_t SYS_STATFS = 43U;
+constexpr uint64_t SYS_UMOUNT2 = 39U;
+constexpr uint64_t SYS_MOUNT = 40U;
+constexpr uint64_t SYS_PIVOT_ROOT = 41U;
+constexpr uint64_t SYS_CHROOT = 51U;
 constexpr uint64_t SYS_FSTATFS = 44U;
 constexpr uint64_t SYS_TRUNCATE = 45U;
 constexpr uint64_t SYS_FTRUNCATE = 46U;
@@ -352,6 +356,29 @@ class SyscallDispatcher : public HAL::TrapHandler {
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)), cpu.get_syscall_arg(ctx, 4U));
+            break;
+
+        case SYS_UMOUNT2:
+            ret_val = sys_umount2(
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U))));
+            break;
+
+        case SYS_MOUNT:
+            ret_val = sys_mount(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                                cpu.get_syscall_arg(ctx, 3U),
+                                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)));
+            break;
+
+        case SYS_PIVOT_ROOT:
+            ret_val = sys_pivot_root(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                     static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_CHROOT:
+            ret_val = sys_chroot(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)));
             break;
 
         case SYS_STATFS:

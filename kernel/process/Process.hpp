@@ -20,6 +20,10 @@ namespace Kernel::Scheduler {
 class Runqueue;
 } // namespace Kernel::Scheduler
 
+namespace Kernel::FS {
+class Dentry;
+} // namespace Kernel::FS
+
 namespace Kernel::Process {
 
 struct PosixTimerSlot {
@@ -302,6 +306,9 @@ class Process {
     [[nodiscard]] char* mutable_cwd() noexcept { return m_cwd; }
     void set_cwd(const char* path) noexcept;
 
+    [[nodiscard]] Kernel::FS::Dentry* root_dentry() const noexcept { return m_root_dentry; }
+    void set_root_dentry(Kernel::FS::Dentry* dentry) noexcept;
+
     [[nodiscard]] const char* exe_path() const noexcept { return m_exe_path; }
     void set_exe_path(const char* path) noexcept;
 
@@ -448,6 +455,7 @@ class Process {
     char m_comm[MAX_COMM_LEN]{"milo"};
     char m_cwd[MAX_PATH_LEN]{};
     char m_exe_path[MAX_PATH_LEN]{};
+    Kernel::FS::Dentry* m_root_dentry{nullptr};
 
     // Intrusive global process list links
     Process* m_global_next{nullptr};

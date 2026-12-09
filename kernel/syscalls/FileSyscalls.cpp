@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "fs/devfs/devfs.hpp"
+#if MILO_ENABLE_EXT2
+#include "fs/ext2/ext2.hpp"
+#endif
 #include "fs/tmpfs/tmpfs.hpp"
 #include "hal/platform.hpp"
 #include "ipc/Pipe.hpp"
@@ -1715,6 +1718,223 @@ int64_t sys_lremovexattr(uintptr_t user_path, uintptr_t user_name) noexcept {
 
 int64_t sys_fremovexattr(uint64_t raw_fd, uintptr_t user_name) noexcept {
     return xattr_fd_boundary(raw_fd, user_name, true);
+}
+
+int64_t sys_umount2(uintptr_t user_target, int32_t flags) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    char target_path[Kernel::Process::MAX_PATH_LEN]{};
+    size_t target_len = 0U;
+    const int64_t path_rc = copy_user_cstring(proc->address_space().root_paddr(), user_target,
+                                              target_path, sizeof(target_path), target_len);
+    if (path_rc < 0) {
+        return path_rc;
+    }
+
+    Kernel::FS::Dentry* base_dentry = nullptr;
+    if (target_path[0] != '/') {
+        const int64_t dir_res = resolve_dirfd_dentry(*proc, AT_FDCWD, base_dentry);
+        if (dir_res < 0) {
+            return dir_res;
+        }
+    }
+
+    Kernel::FS::Superblock* unmounted_sb = nullptr;
+    const int32_t rc =
+        Kernel::FS::vfs_umount(Kernel::FS::StringView(target_path, target_len),
+                               static_cast<uint32_t>(flags), base_dentry, &unmounted_sb);
+    if (base_dentry != nullptr) {
+        base_dentry->release();
+    }
+    if (rc != Kernel::FS::kOk) {
+        return rc;
+    }
+
+    if (unmounted_sb != nullptr) {
+        if (auto* const root = unmounted_sb->get_root(); root != nullptr) {
+            root->release();
+        }
+        Kernel::FS::vfs_free_superblock(unmounted_sb);
+    }
+    return 0;
+}
+
+int64_t sys_mount(uintptr_t /*user_source*/, uintptr_t user_target, uintptr_t user_fstype,
+                  uint64_t mount_flags, uintptr_t /*user_data*/) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    char target_path[Kernel::Process::MAX_PATH_LEN]{};
+    size_t target_len = 0U;
+    const int64_t target_rc = copy_user_cstring(proc->address_space().root_paddr(), user_target,
+                                                target_path, sizeof(target_path), target_len);
+    if (target_rc < 0) {
+        return target_rc;
+    }
+
+    const uint32_t flags_u32 = static_cast<uint32_t>(mount_flags);
+    if ((flags_u32 & Kernel::UAPI::MS_REMOUNT) != 0U) {
+        Kernel::FS::Dentry* base_dentry = nullptr;
+        if (target_path[0] != '/') {
+            const int64_t dir_res = resolve_dirfd_dentry(*proc, AT_FDCWD, base_dentry);
+            if (dir_res < 0) {
+                return dir_res;
+            }
+        }
+        const int32_t remount_rc = Kernel::FS::vfs_remount(
+            Kernel::FS::StringView(target_path, target_len), flags_u32, base_dentry);
+        if (base_dentry != nullptr) {
+            base_dentry->release();
+        }
+        return remount_rc;
+    }
+
+    char fstype[64]{};
+    size_t fstype_len = 0U;
+    const int64_t fs_rc = copy_user_cstring(proc->address_space().root_paddr(), user_fstype, fstype,
+                                            sizeof(fstype), fstype_len);
+    if (fs_rc < 0) {
+        return fs_rc;
+    }
+
+    const Kernel::FS::StringView fs_sv(fstype, fstype_len);
+    const Kernel::FS::StringView target_sv(target_path, target_len);
+
+    if (fs_sv == "devfs") {
+        if (target_sv == "/dev") {
+            return Kernel::FS::devfs_init_and_mount();
+        }
+        return ERR_ENODEV;
+    }
+
+    Kernel::FS::Superblock* sb = nullptr;
+    int32_t create_rc = ERR_ENODEV;
+    if (fs_sv == "tmpfs") {
+        create_rc = Kernel::FS::tmpfs_create_sb(&sb);
+    } else if (fs_sv == "ext2") {
+#if MILO_ENABLE_EXT2
+        auto* const blk = HAL::Platform::primary_block_device();
+        if (blk == nullptr) {
+            return ERR_ENODEV;
+        }
+        create_rc = Kernel::FS::ext2_create_sb(blk, &sb);
+#else
+        return ERR_ENODEV;
+#endif
+    } else {
+        return ERR_ENODEV;
+    }
+
+    if (create_rc != Kernel::FS::kOk || sb == nullptr) {
+        return (create_rc != Kernel::FS::kOk) ? create_rc : ERR_ENOMEM;
+    }
+
+    sb->set_flags(flags_u32);
+    const int32_t mount_rc = Kernel::FS::vfs_mount(target_sv, sb);
+    if (mount_rc != Kernel::FS::kOk) {
+        if (auto* const root = sb->get_root(); root != nullptr) {
+            root->release();
+        }
+        Kernel::FS::vfs_free_superblock(sb);
+        return mount_rc;
+    }
+    return 0;
+}
+
+int64_t sys_pivot_root(uintptr_t user_new_root, uintptr_t user_put_old) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    char new_root_path[Kernel::Process::MAX_PATH_LEN]{};
+    size_t new_len = 0U;
+    const int64_t n_rc = copy_user_cstring(proc->address_space().root_paddr(), user_new_root,
+                                           new_root_path, sizeof(new_root_path), new_len);
+    if (n_rc < 0) {
+        return n_rc;
+    }
+
+    char put_old_path[Kernel::Process::MAX_PATH_LEN]{};
+    size_t old_len = 0U;
+    const int64_t o_rc = copy_user_cstring(proc->address_space().root_paddr(), user_put_old,
+                                           put_old_path, sizeof(put_old_path), old_len);
+    if (o_rc < 0) {
+        return o_rc;
+    }
+
+    Kernel::FS::Dentry* base_dentry = nullptr;
+    if (new_root_path[0] != '/' || put_old_path[0] != '/') {
+        const int64_t dir_res = resolve_dirfd_dentry(*proc, AT_FDCWD, base_dentry);
+        if (dir_res < 0) {
+            return dir_res;
+        }
+    }
+
+    Kernel::FS::Dentry* new_root_dentry = nullptr;
+    const int32_t rc = Kernel::FS::vfs_pivot_root(Kernel::FS::StringView(new_root_path, new_len),
+                                                  Kernel::FS::StringView(put_old_path, old_len),
+                                                  base_dentry, &new_root_dentry);
+    if (base_dentry != nullptr) {
+        base_dentry->release();
+    }
+    if (rc != Kernel::FS::kOk) {
+        return rc;
+    }
+
+    if (new_root_dentry != nullptr) {
+        proc->set_root_dentry(new_root_dentry);
+        proc->set_cwd("/");
+        new_root_dentry->release();
+    }
+    return 0;
+}
+
+int64_t sys_chroot(uintptr_t user_path) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    char raw_path[Kernel::Process::MAX_PATH_LEN]{};
+    size_t path_len = 0U;
+    const int64_t path_rc = copy_user_cstring(proc->address_space().root_paddr(), user_path,
+                                              raw_path, sizeof(raw_path), path_len);
+    if (path_rc < 0) {
+        return path_rc;
+    }
+
+    Kernel::FS::Dentry* base_dentry = nullptr;
+    if (raw_path[0] != '/') {
+        const int64_t dir_res = resolve_dirfd_dentry(*proc, AT_FDCWD, base_dentry);
+        if (dir_res < 0) {
+            return dir_res;
+        }
+    }
+
+    Kernel::FS::Dentry* target = nullptr;
+    const int32_t vfs_res = Kernel::FS::vfs_namei(Kernel::FS::StringView(raw_path, path_len),
+                                                  base_dentry, &target, true);
+    if (base_dentry != nullptr) {
+        base_dentry->release();
+    }
+    if (vfs_res != Kernel::FS::kOk || target == nullptr) {
+        return (vfs_res != Kernel::FS::kOk) ? vfs_res : ERR_ENOENT;
+    }
+
+    if (target->get_inode() == nullptr || !target->get_inode()->is_dir()) {
+        target->release();
+        return ERR_ENOTDIR;
+    }
+
+    proc->set_root_dentry(target);
+    target->release();
+    return 0;
 }
 
 } // namespace Kernel::Syscalls
