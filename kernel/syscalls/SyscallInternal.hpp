@@ -407,4 +407,14 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
                                          uint32_t flags) noexcept;
 [[nodiscard]] int64_t sys_milo_svc_route(uintptr_t user_route_desc) noexcept;
 
+// Process inspection & ptrace syscalls (ProcessControlSyscalls.cpp)
+[[nodiscard]] int64_t sys_process_vm_readv(int32_t pid, uintptr_t user_lvec, uint64_t liovcnt,
+                                           uintptr_t user_rvec, uint64_t riovcnt,
+                                           uint64_t flags) noexcept;
+[[nodiscard]] int64_t sys_process_vm_writev(int32_t pid, uintptr_t user_lvec, uint64_t liovcnt,
+                                            uintptr_t user_rvec, uint64_t riovcnt,
+                                            uint64_t flags) noexcept;
+[[nodiscard]] int64_t sys_ptrace(uint64_t request, int32_t pid, uintptr_t addr,
+                                 uintptr_t data) noexcept;
+
 } // namespace Kernel::Syscalls

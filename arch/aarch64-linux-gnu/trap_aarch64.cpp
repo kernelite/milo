@@ -304,6 +304,17 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
         }
         return;
     }
+    case 0x32U:   // Software Step from lower EL (AArch64)
+    case 0x3CU: { // BRK instruction in AArch64
+        if (ctx != nullptr) {
+            HAL::get_cpu().set_single_step(*ctx, false);
+            if (auto* const cur = Kernel::Process::Process::current(); cur != nullptr) {
+                Kernel::Process::send_signal(*cur, Kernel::Process::SIG_TRAP);
+                Kernel::Process::deliver_pending_signals(*ctx);
+            }
+        }
+        return;
+    }
     default: {
         print_str("\r\n[PANIC] Unhandled Synchronous Exception! EC=");
         print_hex64(eclass);

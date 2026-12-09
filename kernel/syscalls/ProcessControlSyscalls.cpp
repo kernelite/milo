@@ -4,6 +4,7 @@
 #include "hal/cpu.hpp"
 #include "process/Process.hpp"
 #include "process/Signal.hpp"
+#include "process/scheduler.hpp"
 #include "syscalls/SyscallInternal.hpp"
 #include "time/Duration.hpp"
 
@@ -683,6 +684,288 @@ int64_t sys_prctl(uint64_t option, uint64_t arg2, uint64_t arg3, uint64_t arg4,
         return proc->no_new_privs() ? 1 : 0;
     default:
         return ERR_EINVAL;
+    }
+}
+
+namespace {
+
+int64_t process_vm_transfer(int32_t pid, uintptr_t user_lvec, uint64_t liovcnt, uintptr_t user_rvec,
+                            uint64_t riovcnt, uint64_t flags, bool is_write) noexcept {
+    auto* const caller = Kernel::Process::Process::current();
+    if (caller == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (flags != 0ULL || liovcnt > Kernel::UAPI::UIO_MAXIOV || riovcnt > Kernel::UAPI::UIO_MAXIOV) {
+        return ERR_EINVAL;
+    }
+    if (pid <= 0) {
+        return ERR_ESRCH;
+    }
+
+    auto* const target = Kernel::Process::Process::find_by_pid(static_cast<uint32_t>(pid));
+    if (target == nullptr || target->state() == Kernel::Process::ProcessState::Unused ||
+        target->state() == Kernel::Process::ProcessState::Zombie) {
+        return ERR_ESRCH;
+    }
+    if (caller->euid() != 0U && caller->euid() != target->uid() && caller->uid() != target->uid()) {
+        return ERR_EPERM;
+    }
+    if (liovcnt == 0ULL || riovcnt == 0ULL) {
+        return 0;
+    }
+    if (user_lvec == 0U || user_rvec == 0U) {
+        return ERR_EFAULT;
+    }
+
+    uint64_t l_idx = 0ULL;
+    uint64_t r_idx = 0ULL;
+    size_t l_off = 0U;
+    size_t r_off = 0U;
+    linux_iovec l_cur{};
+    linux_iovec r_cur{};
+    bool have_l = false;
+    bool have_r = false;
+
+    uint8_t kbuf[1024]{};
+    size_t total_bytes = 0U;
+
+    while (l_idx < liovcnt && r_idx < riovcnt) {
+        if (!have_l) {
+            if (Kernel::MM::copy_from_user(caller->address_space(), &l_cur,
+                                           user_lvec + (l_idx * sizeof(linux_iovec)),
+                                           sizeof(l_cur)) < 0) {
+                return (total_bytes > 0U) ? static_cast<int64_t>(total_bytes) : ERR_EFAULT;
+            }
+            l_off = 0U;
+            have_l = true;
+            if (l_cur.iov_len == 0ULL) {
+                ++l_idx;
+                have_l = false;
+                continue;
+            }
+        }
+        if (!have_r) {
+            if (Kernel::MM::copy_from_user(caller->address_space(), &r_cur,
+                                           user_rvec + (r_idx * sizeof(linux_iovec)),
+                                           sizeof(r_cur)) < 0) {
+                return (total_bytes > 0U) ? static_cast<int64_t>(total_bytes) : ERR_EFAULT;
+            }
+            r_off = 0U;
+            have_r = true;
+            if (r_cur.iov_len == 0ULL) {
+                ++r_idx;
+                have_r = false;
+                continue;
+            }
+        }
+
+        const size_t l_rem = static_cast<size_t>(l_cur.iov_len) - l_off;
+        const size_t r_rem = static_cast<size_t>(r_cur.iov_len) - r_off;
+        size_t chunk = (l_rem < r_rem) ? l_rem : r_rem;
+        if (chunk > sizeof(kbuf)) {
+            chunk = sizeof(kbuf);
+        }
+
+        const uintptr_t l_addr = static_cast<uintptr_t>(l_cur.iov_base) + l_off;
+        const uintptr_t r_addr = static_cast<uintptr_t>(r_cur.iov_base) + r_off;
+
+        if (is_write) {
+            if (Kernel::MM::copy_from_user(caller->address_space(), kbuf, l_addr, chunk) < 0 ||
+                Kernel::MM::copy_to_user(target->address_space(), r_addr, kbuf, chunk) < 0) {
+                return (total_bytes > 0U) ? static_cast<int64_t>(total_bytes) : ERR_EFAULT;
+            }
+        } else {
+            if (Kernel::MM::copy_from_user(target->address_space(), kbuf, r_addr, chunk) < 0 ||
+                Kernel::MM::copy_to_user(caller->address_space(), l_addr, kbuf, chunk) < 0) {
+                return (total_bytes > 0U) ? static_cast<int64_t>(total_bytes) : ERR_EFAULT;
+            }
+        }
+
+        total_bytes += chunk;
+        l_off += chunk;
+        r_off += chunk;
+        if (l_off >= static_cast<size_t>(l_cur.iov_len)) {
+            ++l_idx;
+            have_l = false;
+        }
+        if (r_off >= static_cast<size_t>(r_cur.iov_len)) {
+            ++r_idx;
+            have_r = false;
+        }
+    }
+
+    return static_cast<int64_t>(total_bytes);
+}
+
+} // namespace
+
+int64_t sys_process_vm_readv(int32_t pid, uintptr_t user_lvec, uint64_t liovcnt,
+                             uintptr_t user_rvec, uint64_t riovcnt, uint64_t flags) noexcept {
+    return process_vm_transfer(pid, user_lvec, liovcnt, user_rvec, riovcnt, flags, false);
+}
+
+int64_t sys_process_vm_writev(int32_t pid, uintptr_t user_lvec, uint64_t liovcnt,
+                              uintptr_t user_rvec, uint64_t riovcnt, uint64_t flags) noexcept {
+    return process_vm_transfer(pid, user_lvec, liovcnt, user_rvec, riovcnt, flags, true);
+}
+
+int64_t sys_ptrace(uint64_t request, int32_t pid, uintptr_t addr, uintptr_t data) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    if (request == PTRACE_TRACEME) {
+        if (proc->ppid() == 0U || proc->is_traced()) {
+            return ERR_EPERM;
+        }
+        proc->set_ptracer_pid(proc->ppid());
+        return 0;
+    }
+
+    if (pid <= 0) {
+        return ERR_ESRCH;
+    }
+    auto* const target = Kernel::Process::Process::find_by_pid(static_cast<uint32_t>(pid));
+    if (target == nullptr || target == proc ||
+        target->state() == Kernel::Process::ProcessState::Unused ||
+        target->state() == Kernel::Process::ProcessState::Zombie) {
+        return ERR_ESRCH;
+    }
+
+    if (request == PTRACE_ATTACH) {
+        if (target->is_traced()) {
+            return ERR_EPERM;
+        }
+        if (proc->euid() != 0U && proc->euid() != target->uid() && proc->uid() != target->uid()) {
+            return ERR_EPERM;
+        }
+        target->set_ptracer_pid(proc->pid());
+        Kernel::Process::send_signal(*target, Kernel::Process::SIG_STOP);
+        return 0;
+    }
+
+    if (target->ptracer_pid() != proc->pid()) {
+        return ERR_ESRCH;
+    }
+
+    auto& cpu = HAL::get_cpu();
+    switch (request) {
+    case PTRACE_PEEKTEXT:
+    case PTRACE_PEEKDATA: {
+        if (addr == 0U || data == 0U) {
+            return ERR_EFAULT;
+        }
+        uint64_t word = 0ULL;
+        if (Kernel::MM::copy_from_user(target->address_space(), &word, addr, sizeof(word)) < 0) {
+            return ERR_EIO;
+        }
+        if (Kernel::MM::copy_to_user(proc->address_space(), data, &word, sizeof(word)) < 0) {
+            return ERR_EFAULT;
+        }
+        return 0;
+    }
+    case PTRACE_POKETEXT:
+    case PTRACE_POKEDATA: {
+        if (addr == 0U) {
+            return ERR_EFAULT;
+        }
+        const uint64_t word = static_cast<uint64_t>(data);
+        if (Kernel::MM::copy_to_user(target->address_space(), addr, &word, sizeof(word)) < 0) {
+            return ERR_EIO;
+        }
+        return 0;
+    }
+    case PTRACE_GETREGSET: {
+        if (addr != NT_PRSTATUS) {
+            return ERR_EINVAL;
+        }
+        if (data == 0U) {
+            return ERR_EFAULT;
+        }
+        linux_iovec iov{};
+        if (Kernel::MM::copy_from_user(proc->address_space(), &iov, data, sizeof(iov)) < 0) {
+            return ERR_EFAULT;
+        }
+        if (iov.iov_len < sizeof(linux_user_pt_regs)) {
+            return ERR_EINVAL;
+        }
+        linux_user_pt_regs regs{};
+        const auto& tctx = target->context();
+        for (size_t i = 0U; i < 31U; ++i) {
+            regs.regs[i] = cpu.get_reg(tctx, i);
+        }
+        regs.sp = cpu.get_user_stack_pointer(tctx);
+        regs.pc = cpu.get_user_pc(tctx);
+        regs.pstate = cpu.get_user_pstate(tctx);
+        if (Kernel::MM::copy_to_user(proc->address_space(), static_cast<uintptr_t>(iov.iov_base),
+                                     &regs, sizeof(regs)) < 0) {
+            return ERR_EFAULT;
+        }
+        iov.iov_len = sizeof(regs);
+        if (Kernel::MM::copy_to_user(proc->address_space(), data, &iov, sizeof(iov)) < 0) {
+            return ERR_EFAULT;
+        }
+        return 0;
+    }
+    case PTRACE_SETREGSET: {
+        if (addr != NT_PRSTATUS) {
+            return ERR_EINVAL;
+        }
+        if (data == 0U) {
+            return ERR_EFAULT;
+        }
+        linux_iovec iov{};
+        if (Kernel::MM::copy_from_user(proc->address_space(), &iov, data, sizeof(iov)) < 0) {
+            return ERR_EFAULT;
+        }
+        if (iov.iov_len < sizeof(linux_user_pt_regs)) {
+            return ERR_EINVAL;
+        }
+        linux_user_pt_regs regs{};
+        if (Kernel::MM::copy_from_user(proc->address_space(), &regs,
+                                       static_cast<uintptr_t>(iov.iov_base), sizeof(regs)) < 0) {
+            return ERR_EFAULT;
+        }
+        auto& tctx = target->context();
+        for (size_t i = 0U; i < 31U; ++i) {
+            cpu.set_reg(tctx, i, regs.regs[i]);
+        }
+        cpu.set_user_stack_pointer(tctx, regs.sp);
+        cpu.set_user_pc(tctx, regs.pc);
+        cpu.set_user_pstate(tctx, cpu.sanitize_user_pstate(regs.pstate));
+        return 0;
+    }
+    case PTRACE_CONT:
+        cpu.set_single_step(target->context(), false);
+        if (data != 0U && data <= Kernel::UAPI::MAX_SIGNALS) {
+            Kernel::Process::send_signal(*target, static_cast<uint32_t>(data));
+        }
+        if (target->state() == Kernel::Process::ProcessState::Stopped) {
+            target->mark_continued();
+            Kernel::Scheduler::enqueue(target);
+        }
+        return 0;
+    case PTRACE_SINGLESTEP:
+        cpu.set_single_step(target->context(), true);
+        if (target->state() == Kernel::Process::ProcessState::Stopped) {
+            target->mark_continued();
+            Kernel::Scheduler::enqueue(target);
+        }
+        return 0;
+    case PTRACE_DETACH:
+        cpu.set_single_step(target->context(), false);
+        target->set_ptracer_pid(0U);
+        if (target->state() == Kernel::Process::ProcessState::Stopped) {
+            target->mark_continued();
+            Kernel::Scheduler::enqueue(target);
+        }
+        return 0;
+    case PTRACE_KILL:
+        Kernel::Process::send_signal(*target, Kernel::Process::SIG_KILL);
+        return 0;
+    default:
+        return ERR_EIO;
     }
 }
 
