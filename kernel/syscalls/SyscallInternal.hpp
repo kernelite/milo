@@ -124,9 +124,31 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
                                uint64_t raw_fd, uint64_t offset) noexcept;
 [[nodiscard]] int64_t sys_munmap(uintptr_t addr, uint64_t length) noexcept;
 [[nodiscard]] int64_t sys_mprotect(uintptr_t addr, uint64_t length, uint64_t prot) noexcept;
+[[nodiscard]] int64_t sys_mremap(uintptr_t old_addr, uint64_t old_size, uint64_t new_size,
+                                 uint64_t flags, uintptr_t new_addr) noexcept;
+[[nodiscard]] int64_t sys_msync(uintptr_t addr, uint64_t length, uint64_t flags) noexcept;
+[[nodiscard]] int64_t sys_mlock(uintptr_t addr, uint64_t length) noexcept;
+[[nodiscard]] int64_t sys_munlock(uintptr_t addr, uint64_t length) noexcept;
+[[nodiscard]] int64_t sys_mlockall(uint64_t flags) noexcept;
+[[nodiscard]] int64_t sys_munlockall() noexcept;
+[[nodiscard]] int64_t sys_mincore(uintptr_t addr, uint64_t length, uintptr_t user_vec) noexcept;
+[[nodiscard]] int64_t sys_madvise(uintptr_t addr, uint64_t length, uint64_t advice) noexcept;
 
 // Time & system information syscalls (TimeSyscalls.cpp)
 [[nodiscard]] int64_t sys_clock_gettime(uint64_t clk_id, uintptr_t user_tp) noexcept;
+[[nodiscard]] int64_t sys_getitimer(int32_t which, uintptr_t user_curr_value) noexcept;
+[[nodiscard]] int64_t sys_setitimer(int32_t which, uintptr_t user_new_value,
+                                    uintptr_t user_old_value) noexcept;
+[[nodiscard]] int64_t sys_timer_create(uint64_t clockid, uintptr_t user_sevp,
+                                       uintptr_t user_timerid) noexcept;
+[[nodiscard]] int64_t sys_timer_gettime(int32_t timerid, uintptr_t user_curr_value) noexcept;
+[[nodiscard]] int64_t sys_timer_getoverrun(int32_t timerid) noexcept;
+[[nodiscard]] int64_t sys_timer_settime(int32_t timerid, uint32_t flags, uintptr_t user_new_value,
+                                        uintptr_t user_old_value) noexcept;
+[[nodiscard]] int64_t sys_timer_delete(int32_t timerid) noexcept;
+[[nodiscard]] int64_t sys_clock_getres(uint64_t clk_id, uintptr_t user_res) noexcept;
+[[nodiscard]] int64_t sys_clock_nanosleep(uint64_t clk_id, uint32_t flags, uintptr_t user_req,
+                                          uintptr_t user_rem) noexcept;
 [[nodiscard]] int64_t sys_gettimeofday(uintptr_t user_tv, uintptr_t user_tz) noexcept;
 [[nodiscard]] int64_t sys_nanosleep(uintptr_t user_req, uintptr_t user_rem) noexcept;
 [[nodiscard]] int64_t sys_times(uintptr_t user_buf) noexcept;
@@ -187,6 +209,31 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_umask(uint64_t mask) noexcept;
 [[nodiscard]] int64_t sys_prlimit64(int32_t pid, uint32_t resource, uintptr_t user_new_rlim,
                                     uintptr_t user_old_rlim) noexcept;
+[[nodiscard]] int64_t sys_capget(uintptr_t user_hdr, uintptr_t user_datap) noexcept;
+[[nodiscard]] int64_t sys_capset(uintptr_t user_hdr, uintptr_t user_datap) noexcept;
+[[nodiscard]] int64_t sys_waitid(uint32_t idtype, uint64_t id, uintptr_t user_infop,
+                                 uint64_t options, uintptr_t user_rusage) noexcept;
+[[nodiscard]] int64_t sys_sched_setparam(int32_t pid, uintptr_t user_param) noexcept;
+[[nodiscard]] int64_t sys_sched_setscheduler(int32_t pid, uint32_t policy,
+                                             uintptr_t user_param) noexcept;
+[[nodiscard]] int64_t sys_sched_getscheduler(int32_t pid) noexcept;
+[[nodiscard]] int64_t sys_sched_getparam(int32_t pid, uintptr_t user_param) noexcept;
+[[nodiscard]] int64_t sys_sched_setaffinity(int32_t pid, uint64_t cpusetsize,
+                                            uintptr_t user_mask) noexcept;
+[[nodiscard]] int64_t sys_sched_getaffinity(int32_t pid, uint64_t cpusetsize,
+                                            uintptr_t user_mask) noexcept;
+[[nodiscard]] int64_t sys_setpriority(uint32_t which, uint32_t who, int32_t niceval) noexcept;
+[[nodiscard]] int64_t sys_getpriority(uint32_t which, uint32_t who) noexcept;
+[[nodiscard]] int64_t sys_setresuid(uint32_t ruid, uint32_t euid, uint32_t suid) noexcept;
+[[nodiscard]] int64_t sys_getresuid(uintptr_t user_ruid, uintptr_t user_euid,
+                                    uintptr_t user_suid) noexcept;
+[[nodiscard]] int64_t sys_setresgid(uint32_t rgid, uint32_t egid, uint32_t sgid) noexcept;
+[[nodiscard]] int64_t sys_getresgid(uintptr_t user_rgid, uintptr_t user_egid,
+                                    uintptr_t user_sgid) noexcept;
+[[nodiscard]] int64_t sys_getgroups(int32_t size, uintptr_t user_list) noexcept;
+[[nodiscard]] int64_t sys_setgroups(int32_t size, uintptr_t user_list) noexcept;
+[[nodiscard]] int64_t sys_prctl(uint64_t option, uint64_t arg2, uint64_t arg3, uint64_t arg4,
+                                uint64_t arg5) noexcept;
 
 // VFS, directory, pipe, FD, TTY & I/O syscalls (FileSyscalls.cpp)
 [[nodiscard]] int64_t sys_getcwd(uintptr_t user_buf, uint64_t size) noexcept;

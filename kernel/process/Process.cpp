@@ -334,6 +334,7 @@ Process* Process::create_thread(Process& parent) noexcept {
     thread->m_state = ProcessState::Ready;
     thread->set_cwd(parent.cwd());
     thread->set_exe_path(parent.exe_path());
+    thread->copy_attributes_from(parent);
 
     thread->m_global_prev = g_process_list_tail;
     thread->m_global_next = nullptr;
@@ -630,6 +631,7 @@ void cleanup_robust_list(Process& proc) noexcept {
 
     Kernel::Log::debug(kProcTag, "exit_current_process pid={} tgid={} ppid={} code={}", proc->pid(),
                        proc->tgid(), proc->ppid(), exit_code);
+    proc->reset_timers();
 
     // Terminate all sibling threads in the same thread group
     const uint32_t group_tgid = proc->tgid();
@@ -680,6 +682,9 @@ void cleanup_robust_list(Process& proc) noexcept {
         if (child != proc && !child->is_thread() && child->state() != ProcessState::Unused &&
             child->ppid() == group_tgid) {
             child->set_ppid(adopt_pid);
+            if (child->pdeathsig() != 0U && child->state() != ProcessState::Zombie) {
+                send_signal(*child, child->pdeathsig());
+            }
             if (child->state() == ProcessState::Zombie) {
                 adopted_zombie = true;
             }
@@ -761,6 +766,56 @@ void set_foreground_pgid(uint32_t pgid) noexcept {
 
 uint32_t get_foreground_pgid() noexcept {
     return g_foreground_pgid;
+}
+
+void Process::tick_timers(uint64_t now_ns) noexcept {
+    if (m_state == ProcessState::Unused || m_state == ProcessState::Zombie || m_is_thread) {
+        return;
+    }
+
+    if (m_itimer_real_deadline_ns != 0ULL && now_ns >= m_itimer_real_deadline_ns) {
+        send_signal(*this, SIG_ALRM);
+        if (m_itimer_real_interval_ns != 0ULL) {
+            const uint64_t elapsed = now_ns - m_itimer_real_deadline_ns;
+            const uint64_t steps = (elapsed / m_itimer_real_interval_ns) + 1ULL;
+            m_itimer_real_deadline_ns += steps * m_itimer_real_interval_ns;
+        } else {
+            m_itimer_real_deadline_ns = 0ULL;
+        }
+    }
+
+    for (auto& slot : m_posix_timers) {
+        if (!slot.active || slot.deadline_ns == 0ULL || now_ns < slot.deadline_ns) {
+            continue;
+        }
+        const uint64_t elapsed = now_ns - slot.deadline_ns;
+        uint64_t expirations = 1ULL;
+        if (slot.interval_ns != 0ULL) {
+            const uint64_t extra = elapsed / slot.interval_ns;
+            expirations += extra;
+            slot.deadline_ns += expirations * slot.interval_ns;
+        } else {
+            slot.deadline_ns = 0ULL;
+        }
+        if (expirations > 1ULL) {
+            const uint64_t add = expirations - 1ULL;
+            const uint64_t cur = static_cast<uint64_t>(slot.overrun);
+            slot.overrun =
+                (cur + add > 0x7FFFFFFFULL) ? 0x7FFFFFFF : static_cast<int32_t>(cur + add);
+        }
+        if (slot.sigev_notify == 0 && slot.sigev_signo != 0U) {
+            send_signal(*this, slot.sigev_signo);
+        }
+    }
+}
+
+void Process::process_timers_on_tick(uint64_t now_ns) noexcept {
+    for (auto* proc = Process::list_head(); proc != nullptr; proc = proc->next_global()) {
+        if (proc->state() != ProcessState::Unused && proc->state() != ProcessState::Zombie &&
+            !proc->is_thread()) {
+            proc->tick_timers(now_ns);
+        }
+    }
 }
 
 } // namespace Kernel::Process

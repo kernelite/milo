@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "hal/cpu.hpp"
+#if !defined(MILO_ENABLE_VFS) || MILO_ENABLE_VFS
+#include "fs/Vfs.hpp"
+#endif
 #include "process/stack_builder.hpp"
 #include "syscalls/SyscallInternal.hpp"
 
@@ -397,6 +400,327 @@ int64_t sys_mprotect(uintptr_t addr, uint64_t length, uint64_t prot) noexcept {
     }
 
     return 0;
+}
+
+namespace {
+
+[[nodiscard]] uintptr_t find_free_remap_range(Kernel::Process::Process& proc, uint64_t aligned_len,
+                                              size_t page_size) noexcept {
+    constexpr uintptr_t HIGH_MMAP_ARENA_FLOOR = 0x0000000080000000ULL;
+    constexpr uintptr_t HIGH_MMAP_SEARCH_STEP = 0x0000000000200000ULL;
+
+    const auto platform = HAL::get_platform_info();
+    const uintptr_t va_limit = Kernel::MM::user_addr_space_limit();
+    const uintptr_t stack_floor =
+        platform.user_stack_top - Kernel::Process::DEFAULT_USER_STACK_SIZE;
+
+    const uintptr_t arena_top =
+        (proc.mmap_next_vaddr() != 0U && proc.mmap_next_vaddr() <= stack_floor)
+            ? proc.mmap_next_vaddr()
+            : stack_floor;
+    if (aligned_len <= (arena_top - MMAP_ARENA_FLOOR)) {
+        const uintptr_t cand = arena_top - static_cast<uintptr_t>(aligned_len);
+        if (cand >= proc.brk_current() &&
+            proc.address_space().is_range_free(cand, arena_top, page_size)) {
+            proc.set_mmap_next_vaddr(cand);
+            return cand;
+        }
+    }
+
+    if (aligned_len <= (va_limit - HIGH_MMAP_ARENA_FLOOR)) {
+        const uintptr_t max_start = va_limit - static_cast<uintptr_t>(aligned_len);
+        for (uintptr_t cand = max_start & ~(HIGH_MMAP_SEARCH_STEP - 1U);
+             cand >= HIGH_MMAP_ARENA_FLOOR; cand -= HIGH_MMAP_SEARCH_STEP) {
+            if (proc.address_space().is_range_free(cand, cand + static_cast<uintptr_t>(aligned_len),
+                                                   page_size)) {
+                return cand;
+            }
+            if (cand < HIGH_MMAP_SEARCH_STEP) {
+                break;
+            }
+        }
+    }
+
+    return 0U;
+}
+
+} // namespace
+
+int64_t sys_mremap(uintptr_t old_addr, uint64_t old_size, uint64_t new_size, uint64_t flags,
+                   uintptr_t new_addr) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const uintptr_t page_mask = page_size - 1U;
+    const uintptr_t va_limit = Kernel::MM::user_addr_space_limit();
+
+    if ((old_addr & page_mask) != 0U || old_size == 0U || new_size == 0U) {
+        return ERR_EINVAL;
+    }
+    if ((flags & ~(MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP)) != 0ULL) {
+        return ERR_EINVAL;
+    }
+    if ((flags & MREMAP_FIXED) != 0ULL && (flags & MREMAP_MAYMOVE) == 0ULL) {
+        return ERR_EINVAL;
+    }
+    if (old_size > (UINT64_MAX - page_mask) || new_size > (UINT64_MAX - page_mask)) {
+        return ERR_ENOMEM;
+    }
+
+    const uint64_t old_len = (old_size + page_mask) & ~page_mask;
+    const uint64_t new_len = (new_size + page_mask) & ~page_mask;
+    if (old_addr >= va_limit || old_len > (va_limit - old_addr)) {
+        return ERR_EFAULT;
+    }
+    const uintptr_t old_end = old_addr + static_cast<uintptr_t>(old_len);
+
+    const Kernel::MM::Vma* const found_vma = proc->address_space().find_vma(old_addr);
+    if (found_vma == nullptr || old_addr < found_vma->start_vaddr ||
+        old_end > found_vma->end_vaddr) {
+        return ERR_EFAULT;
+    }
+    const Kernel::MM::Vma orig_vma = *found_vma;
+
+    if ((flags & MREMAP_FIXED) == 0ULL) {
+        if (new_len == old_len) {
+            return static_cast<int64_t>(old_addr);
+        }
+        if (new_len < old_len) {
+            const uintptr_t trim_start = old_addr + static_cast<uintptr_t>(new_len);
+            unmap_and_free_range(proc->address_space(), trim_start, old_end, page_size);
+            if (!proc->address_space().unmap_vma_range(trim_start, old_end)) {
+                return ERR_ENOMEM;
+            }
+            return static_cast<int64_t>(old_addr);
+        }
+        if (old_end == orig_vma.end_vaddr && new_len <= (va_limit - old_addr)) {
+            const uintptr_t cand_end = old_addr + static_cast<uintptr_t>(new_len);
+            if (proc->address_space().is_range_free(old_end, cand_end, page_size) &&
+                proc->address_space().extend_vma(orig_vma.start_vaddr, orig_vma.end_vaddr,
+                                                 cand_end)) {
+                return static_cast<int64_t>(old_addr);
+            }
+        }
+        if ((flags & MREMAP_MAYMOVE) == 0ULL) {
+            return ERR_ENOMEM;
+        }
+    }
+
+    uintptr_t dst_start = 0U;
+    if ((flags & MREMAP_FIXED) != 0ULL) {
+        if ((new_addr & page_mask) != 0U || new_addr < MMAP_ARENA_FLOOR || new_addr >= va_limit ||
+            new_len > (va_limit - new_addr)) {
+            return ERR_EINVAL;
+        }
+        const uintptr_t dst_end = new_addr + static_cast<uintptr_t>(new_len);
+        if (dst_end > old_addr && new_addr < old_end) {
+            return ERR_EINVAL;
+        }
+        unmap_and_free_range(proc->address_space(), new_addr, dst_end, page_size);
+        (void)proc->address_space().unmap_vma_range(new_addr, dst_end);
+        dst_start = new_addr;
+    } else {
+        dst_start = find_free_remap_range(*proc, new_len, page_size);
+        if (dst_start == 0U) {
+            return ERR_ENOMEM;
+        }
+    }
+
+    const uintptr_t dst_end = dst_start + static_cast<uintptr_t>(new_len);
+    const uint64_t dst_file_off =
+        orig_vma.file_offset + static_cast<uint64_t>(old_addr - orig_vma.start_vaddr);
+    if (!proc->address_space().add_vma(dst_start, dst_end, orig_vma.page_flags, orig_vma.prot,
+                                       orig_vma.map_flags, orig_vma.backing_obj, dst_file_off)) {
+        return ERR_ENOMEM;
+    }
+
+    const size_t copy_bytes = static_cast<size_t>((old_len < new_len) ? old_len : new_len);
+    if (!proc->address_space().move_pages(old_addr, dst_start, copy_bytes, page_size)) {
+        (void)proc->address_space().unmap_vma_range(dst_start, dst_end);
+        return ERR_ENOMEM;
+    }
+
+    if (new_len < old_len) {
+        unmap_and_free_range(proc->address_space(), old_addr + static_cast<uintptr_t>(new_len),
+                             old_end, page_size);
+    }
+    if ((flags & MREMAP_DONTUNMAP) == 0ULL) {
+        const uintptr_t src_start_vaddr = old_addr;
+        const uintptr_t src_end_vaddr = old_end;
+        (void)proc->address_space().unmap_vma_range(src_start_vaddr, src_end_vaddr);
+    }
+
+    return static_cast<int64_t>(dst_start);
+}
+
+int64_t sys_msync(uintptr_t addr, uint64_t length, uint64_t flags) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const uintptr_t page_mask = page_size - 1U;
+    const uintptr_t va_limit = Kernel::MM::user_addr_space_limit();
+
+    if ((addr & page_mask) != 0U || (flags & ~(MS_ASYNC | MS_INVALIDATE | MS_SYNC)) != 0ULL) {
+        return ERR_EINVAL;
+    }
+    if ((flags & MS_ASYNC) != 0ULL && (flags & MS_SYNC) != 0ULL) {
+        return ERR_EINVAL;
+    }
+    if (length == 0U) {
+        return 0;
+    }
+    if (addr >= va_limit || length > (UINT64_MAX - page_mask)) {
+        return ERR_ENOMEM;
+    }
+    const uint64_t aligned_len = (length + page_mask) & ~page_mask;
+    if (aligned_len > (va_limit - addr)) {
+        return ERR_ENOMEM;
+    }
+    if (!proc->address_space().is_range_mapped(addr, addr + static_cast<uintptr_t>(aligned_len),
+                                               page_size)) {
+        return ERR_ENOMEM;
+    }
+
+#if !defined(MILO_ENABLE_VFS) || MILO_ENABLE_VFS
+    if ((flags & MS_SYNC) != 0ULL) {
+        Kernel::FS::vfs_sync_all();
+    }
+#endif
+    return 0;
+}
+
+int64_t sys_mlock(uintptr_t addr, uint64_t length) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (length == 0U) {
+        return 0;
+    }
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const uintptr_t page_mask = page_size - 1U;
+    const uintptr_t va_limit = Kernel::MM::user_addr_space_limit();
+
+    const uintptr_t start = addr & ~page_mask;
+    if (start >= va_limit || length > (UINT64_MAX - (addr - start) - page_mask)) {
+        return ERR_ENOMEM;
+    }
+    const uint64_t total_len = ((addr - start) + length + page_mask) & ~page_mask;
+    if (total_len > (va_limit - start)) {
+        return ERR_ENOMEM;
+    }
+    if (!proc->address_space().is_range_mapped(start, start + static_cast<uintptr_t>(total_len),
+                                               page_size)) {
+        return ERR_ENOMEM;
+    }
+    return 0;
+}
+
+int64_t sys_munlock(uintptr_t addr, uint64_t length) noexcept {
+    return sys_mlock(addr, length);
+}
+
+int64_t sys_mlockall(uint64_t flags) noexcept {
+    if (flags == 0ULL || (flags & ~(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT)) != 0ULL) {
+        return ERR_EINVAL;
+    }
+    return 0;
+}
+
+int64_t sys_munlockall() noexcept {
+    return 0;
+}
+
+int64_t sys_mincore(uintptr_t addr, uint64_t length, uintptr_t user_vec) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const uintptr_t page_mask = page_size - 1U;
+    const uintptr_t va_limit = Kernel::MM::user_addr_space_limit();
+
+    if ((addr & page_mask) != 0U) {
+        return ERR_EINVAL;
+    }
+    if (length == 0U) {
+        return 0;
+    }
+    if (addr >= va_limit || length > (UINT64_MAX - page_mask)) {
+        return ERR_ENOMEM;
+    }
+    const uint64_t aligned_len = (length + page_mask) & ~page_mask;
+    if (aligned_len > (va_limit - addr)) {
+        return ERR_ENOMEM;
+    }
+    const uintptr_t end_addr = addr + static_cast<uintptr_t>(aligned_len);
+    if (!proc->address_space().is_range_mapped(addr, end_addr, page_size)) {
+        return ERR_ENOMEM;
+    }
+    if (user_vec == 0U) {
+        return ERR_EFAULT;
+    }
+
+    const size_t num_pages = static_cast<size_t>(aligned_len / page_size);
+    for (size_t idx = 0U; idx < num_pages; ++idx) {
+        const uint8_t resident =
+            proc->address_space().is_page_resident(addr + (idx * page_size)) ? 1U : 0U;
+        if (Kernel::MM::copy_to_user(proc->address_space(), user_vec + idx, &resident,
+                                     sizeof(resident)) < 0) {
+            return ERR_EFAULT;
+        }
+    }
+    return 0;
+}
+
+int64_t sys_madvise(uintptr_t addr, uint64_t length, uint64_t advice) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    const size_t page_size = HAL::get_platform_info().page_size;
+    const uintptr_t page_mask = page_size - 1U;
+    const uintptr_t va_limit = Kernel::MM::user_addr_space_limit();
+
+    if ((addr & page_mask) != 0U) {
+        return ERR_EINVAL;
+    }
+    if (length == 0U) {
+        return 0;
+    }
+    if (addr >= va_limit || length > (UINT64_MAX - page_mask)) {
+        return ERR_EINVAL;
+    }
+    const uint64_t aligned_len = (length + page_mask) & ~page_mask;
+    if (aligned_len > (va_limit - addr)) {
+        return ERR_ENOMEM;
+    }
+    const uintptr_t end_addr = addr + static_cast<uintptr_t>(aligned_len);
+    if (!proc->address_space().is_range_mapped(addr, end_addr, page_size)) {
+        return ERR_ENOMEM;
+    }
+
+    switch (advice) {
+    case MADV_DONTNEED:
+        proc->address_space().discard_anon_range(addr, end_addr, page_size);
+        return 0;
+    case MADV_NORMAL:
+    case MADV_RANDOM:
+    case MADV_SEQUENTIAL:
+    case MADV_WILLNEED:
+    case MADV_FREE:
+    case MADV_HUGEPAGE:
+    case MADV_NOHUGEPAGE:
+        return 0;
+    default:
+        return ERR_EINVAL;
+    }
 }
 
 } // namespace Kernel::Syscalls

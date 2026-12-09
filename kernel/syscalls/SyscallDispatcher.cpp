@@ -85,14 +85,32 @@ constexpr uint64_t SYS_TIMERFD_CREATE = 85U;
 constexpr uint64_t SYS_TIMERFD_SETTIME = 86U;
 constexpr uint64_t SYS_TIMERFD_GETTIME = 87U;
 constexpr uint64_t SYS_UTIMENSAT = 88U;
+constexpr uint64_t SYS_CAPGET = 90U;
+constexpr uint64_t SYS_CAPSET = 91U;
 constexpr uint64_t SYS_EXIT = 93U;
 constexpr uint64_t SYS_EXIT_GROUP = 94U;
+constexpr uint64_t SYS_WAITID = 95U;
 constexpr uint64_t SYS_SET_TID_ADDRESS = 96U;
 constexpr uint64_t SYS_FUTEX = 98U;
 constexpr uint64_t SYS_SET_ROBUST_LIST = 99U;
 constexpr uint64_t SYS_GET_ROBUST_LIST = 100U;
 constexpr uint64_t SYS_NANOSLEEP = 101U;
+constexpr uint64_t SYS_GETITIMER = 102U;
+constexpr uint64_t SYS_SETITIMER = 103U;
+constexpr uint64_t SYS_TIMER_CREATE = 107U;
+constexpr uint64_t SYS_TIMER_GETTIME = 108U;
+constexpr uint64_t SYS_TIMER_GETOVERRUN = 109U;
+constexpr uint64_t SYS_TIMER_SETTIME = 110U;
+constexpr uint64_t SYS_TIMER_DELETE = 111U;
 constexpr uint64_t SYS_CLOCK_GETTIME = 113U;
+constexpr uint64_t SYS_CLOCK_GETRES = 114U;
+constexpr uint64_t SYS_CLOCK_NANOSLEEP = 115U;
+constexpr uint64_t SYS_SCHED_SETPARAM = 118U;
+constexpr uint64_t SYS_SCHED_SETSCHEDULER = 119U;
+constexpr uint64_t SYS_SCHED_GETSCHEDULER = 120U;
+constexpr uint64_t SYS_SCHED_GETPARAM = 121U;
+constexpr uint64_t SYS_SCHED_SETAFFINITY = 122U;
+constexpr uint64_t SYS_SCHED_GETAFFINITY = 123U;
 constexpr uint64_t SYS_SCHED_YIELD = 124U;
 constexpr uint64_t SYS_KILL = 129U;
 constexpr uint64_t SYS_TKILL = 130U;
@@ -105,14 +123,23 @@ constexpr uint64_t SYS_RT_SIGPENDING = 136U;
 constexpr uint64_t SYS_RT_SIGTIMEDWAIT = 137U;
 constexpr uint64_t SYS_RT_SIGQUEUEINFO = 138U;
 constexpr uint64_t SYS_RT_SIGRETURN = 139U;
+constexpr uint64_t SYS_SETPRIORITY = 140U;
+constexpr uint64_t SYS_GETPRIORITY = 141U;
+constexpr uint64_t SYS_SETRESUID = 147U;
+constexpr uint64_t SYS_GETRESUID = 148U;
+constexpr uint64_t SYS_SETRESGID = 149U;
+constexpr uint64_t SYS_GETRESGID = 150U;
 constexpr uint64_t SYS_TIMES = 153U;
 constexpr uint64_t SYS_SETPGID = 154U;
 constexpr uint64_t SYS_GETPGID = 155U;
 constexpr uint64_t SYS_GETSID = 156U;
 constexpr uint64_t SYS_SETSID = 157U;
+constexpr uint64_t SYS_GETGROUPS = 158U;
+constexpr uint64_t SYS_SETGROUPS = 159U;
 constexpr uint64_t SYS_UNAME = 160U;
 constexpr uint64_t SYS_GETRUSAGE = 165U;
 constexpr uint64_t SYS_UMASK = 166U;
+constexpr uint64_t SYS_PRCTL = 167U;
 constexpr uint64_t SYS_GETTIMEOFDAY = 169U;
 constexpr uint64_t SYS_GETPID = 172U;
 constexpr uint64_t SYS_GETPPID = 173U;
@@ -124,10 +151,18 @@ constexpr uint64_t SYS_GETTID = 178U;
 constexpr uint64_t SYS_SYSINFO = 179U;
 constexpr uint64_t SYS_BRK = 214U;
 constexpr uint64_t SYS_MUNMAP = 215U;
+constexpr uint64_t SYS_MREMAP = 216U;
 constexpr uint64_t SYS_CLONE = 220U;
 constexpr uint64_t SYS_EXECVE = 221U;
 constexpr uint64_t SYS_MMAP = 222U;
 constexpr uint64_t SYS_MPROTECT = 226U;
+constexpr uint64_t SYS_MSYNC = 227U;
+constexpr uint64_t SYS_MLOCK = 228U;
+constexpr uint64_t SYS_MUNLOCK = 229U;
+constexpr uint64_t SYS_MLOCKALL = 230U;
+constexpr uint64_t SYS_MUNLOCKALL = 231U;
+constexpr uint64_t SYS_MINCORE = 232U;
+constexpr uint64_t SYS_MADVISE = 233U;
 constexpr uint64_t SYS_WAIT4 = 260U;
 constexpr uint64_t SYS_PRLIMIT64 = 261U;
 constexpr uint64_t SYS_SYNCFS = 267U;
@@ -706,6 +741,61 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                         static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
             break;
 
+        case SYS_GETITIMER:
+            ret_val = sys_getitimer(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_SETITIMER:
+            ret_val = sys_setitimer(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_TIMER_CREATE:
+            ret_val = sys_timer_create(cpu.get_syscall_arg(ctx, 0U),
+                                       static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                       static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_TIMER_GETTIME:
+            ret_val = sys_timer_gettime(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_TIMER_GETOVERRUN:
+            ret_val = sys_timer_getoverrun(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))));
+            break;
+
+        case SYS_TIMER_SETTIME:
+            ret_val = sys_timer_settime(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_TIMER_DELETE:
+            ret_val = sys_timer_delete(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))));
+            break;
+
+        case SYS_CLOCK_GETRES:
+            ret_val = sys_clock_getres(cpu.get_syscall_arg(ctx, 0U),
+                                       static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_CLOCK_NANOSLEEP:
+            ret_val = sys_clock_nanosleep(cpu.get_syscall_arg(ctx, 0U),
+                                          static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                          static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                                          static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
         case SYS_SCHED_YIELD:
             Kernel::Scheduler::yield();
             ret_val = 0;
@@ -825,11 +915,132 @@ class SyscallDispatcher : public HAL::TrapHandler {
             ret_val = sys_getppid();
             break;
 
-        case SYS_GETUID:
-        case SYS_GETEUID:
-        case SYS_GETGID:
-        case SYS_GETEGID:
-            ret_val = 0;
+        case SYS_GETUID: {
+            const auto* const cur_p = Kernel::Process::Process::current();
+            ret_val = (cur_p != nullptr) ? static_cast<int64_t>(cur_p->uid()) : 0;
+            break;
+        }
+        case SYS_GETEUID: {
+            const auto* const cur_p = Kernel::Process::Process::current();
+            ret_val = (cur_p != nullptr) ? static_cast<int64_t>(cur_p->euid()) : 0;
+            break;
+        }
+        case SYS_GETGID: {
+            const auto* const cur_p = Kernel::Process::Process::current();
+            ret_val = (cur_p != nullptr) ? static_cast<int64_t>(cur_p->gid()) : 0;
+            break;
+        }
+        case SYS_GETEGID: {
+            const auto* const cur_p = Kernel::Process::Process::current();
+            ret_val = (cur_p != nullptr) ? static_cast<int64_t>(cur_p->egid()) : 0;
+            break;
+        }
+
+        case SYS_CAPGET:
+            ret_val = sys_capget(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_CAPSET:
+            ret_val = sys_capset(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_WAITID:
+            ret_val = sys_waitid(
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)), cpu.get_syscall_arg(ctx, 1U),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)), cpu.get_syscall_arg(ctx, 3U),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)));
+            break;
+
+        case SYS_SCHED_SETPARAM:
+            ret_val = sys_sched_setparam(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_SCHED_SETSCHEDULER:
+            ret_val = sys_sched_setscheduler(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_SCHED_GETSCHEDULER:
+            ret_val = sys_sched_getscheduler(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))));
+            break;
+
+        case SYS_SCHED_GETPARAM:
+            ret_val = sys_sched_getparam(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_SCHED_SETAFFINITY:
+            ret_val = sys_sched_setaffinity(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                cpu.get_syscall_arg(ctx, 1U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_SCHED_GETAFFINITY:
+            ret_val = sys_sched_getaffinity(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                cpu.get_syscall_arg(ctx, 1U), static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_SETPRIORITY:
+            ret_val = sys_setpriority(
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U))));
+            break;
+
+        case SYS_GETPRIORITY:
+            ret_val = sys_getpriority(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                      static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_SETRESUID:
+            ret_val = sys_setresuid(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                    static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                    static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_GETRESUID:
+            ret_val = sys_getresuid(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                    static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                    static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_SETRESGID:
+            ret_val = sys_setresgid(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                    static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                    static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_GETRESGID:
+            ret_val = sys_getresgid(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                    static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                    static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_GETGROUPS:
+            ret_val = sys_getgroups(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_SETGROUPS:
+            ret_val = sys_setgroups(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_PRCTL:
+            ret_val = sys_prctl(cpu.get_syscall_arg(ctx, 0U), cpu.get_syscall_arg(ctx, 1U),
+                                cpu.get_syscall_arg(ctx, 2U), cpu.get_syscall_arg(ctx, 3U),
+                                cpu.get_syscall_arg(ctx, 4U));
             break;
 
         case SYS_GETTID:
@@ -881,6 +1092,47 @@ class SyscallDispatcher : public HAL::TrapHandler {
                                    Kernel::Log::hex(cpu.get_syscall_arg(ctx, 1U)),
                                    Kernel::Log::hex(cpu.get_syscall_arg(ctx, 2U)), ret_val);
             }
+            break;
+
+        case SYS_MREMAP:
+            ret_val = sys_mremap(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                 cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U),
+                                 cpu.get_syscall_arg(ctx, 3U),
+                                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 4U)));
+            break;
+
+        case SYS_MSYNC:
+            ret_val = sys_msync(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U));
+            break;
+
+        case SYS_MLOCK:
+            ret_val = sys_mlock(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                cpu.get_syscall_arg(ctx, 1U));
+            break;
+
+        case SYS_MUNLOCK:
+            ret_val = sys_munlock(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                  cpu.get_syscall_arg(ctx, 1U));
+            break;
+
+        case SYS_MLOCKALL:
+            ret_val = sys_mlockall(cpu.get_syscall_arg(ctx, 0U));
+            break;
+
+        case SYS_MUNLOCKALL:
+            ret_val = sys_munlockall();
+            break;
+
+        case SYS_MINCORE:
+            ret_val = sys_mincore(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                  cpu.get_syscall_arg(ctx, 1U),
+                                  static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_MADVISE:
+            ret_val = sys_madvise(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)),
+                                  cpu.get_syscall_arg(ctx, 1U), cpu.get_syscall_arg(ctx, 2U));
             break;
 
         case SYS_CLONE:

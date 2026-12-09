@@ -6,9 +6,11 @@
 #include "core/log.hpp"
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
+#include "hal/platform.hpp"
 #include "mm/AddressSpace.hpp"
 #include "process/Process.hpp"
 #include "sync/IrqGuard.hpp"
+#include "time/Duration.hpp"
 
 namespace {
 
@@ -220,6 +222,13 @@ void schedule() noexcept {
 void on_timer_tick(bool from_user) noexcept {
     const Sync::IrqGuard irq_guard;
     g_timer_ticks++;
+
+    const uint64_t freq = HAL::Platform::timer_frequency_hz();
+    if (freq > 0ULL) {
+        const uint64_t now_ns =
+            Time::Duration::from_ticks(HAL::Platform::timer_counter_ticks(), freq).nanoseconds();
+        Process::Process::process_timers_on_tick(now_ns);
+    }
 
     auto* const current = Process::Process::current();
     if (current != nullptr && current->state() == Process::ProcessState::Running) {
