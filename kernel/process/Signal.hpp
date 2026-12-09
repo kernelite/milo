@@ -17,6 +17,7 @@ constexpr size_t MAX_SIGNALS = 64U;
 constexpr uint32_t SIG_HUP = 1U;
 constexpr uint32_t SIG_INT = 2U;
 constexpr uint32_t SIG_QUIT = 3U;
+constexpr uint32_t SIG_TRAP = 5U;
 constexpr uint32_t SIG_KILL = 9U;
 constexpr uint32_t SIG_PIPE = 13U;
 constexpr uint32_t SIG_ALRM = 14U;

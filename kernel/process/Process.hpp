@@ -145,6 +145,9 @@ class Process {
 
     [[nodiscard]] constexpr uint32_t pdeathsig() const noexcept { return m_pdeathsig; }
     constexpr void set_pdeathsig(uint32_t sig) noexcept { m_pdeathsig = sig; }
+    [[nodiscard]] constexpr uint32_t ptracer_pid() const noexcept { return m_ptracer_pid; }
+    constexpr void set_ptracer_pid(uint32_t tracer_pid) noexcept { m_ptracer_pid = tracer_pid; }
+    [[nodiscard]] constexpr bool is_traced() const noexcept { return m_ptracer_pid != 0U; }
 
     [[nodiscard]] constexpr uint32_t dumpable() const noexcept { return m_dumpable; }
     constexpr void set_dumpable(uint32_t val) noexcept { m_dumpable = val; }
@@ -444,6 +447,7 @@ class Process {
     uint32_t m_groups[MAX_SUPP_GROUPS]{};
     size_t m_ngroups{0U};
     uint32_t m_pdeathsig{0U};
+    uint32_t m_ptracer_pid{0U};
     uint32_t m_dumpable{1U};
     bool m_no_new_privs{false};
     uint32_t m_cap_effective{0xFFFFFFFFU};

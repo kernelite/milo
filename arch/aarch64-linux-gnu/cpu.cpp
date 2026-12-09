@@ -227,6 +227,23 @@ class AArch64CpuControl : public HAL::CpuControl {
         return pstate & ~0x1FULL; // Enforce EL0t mode
     }
 
+    void set_single_step(HAL::CpuContext& ctx, bool enable) const noexcept override {
+        constexpr uint64_t kSpsrSsBit = 1ULL << 21U;
+        constexpr uint64_t kMdscrSsBit = 1ULL << 0U;
+        constexpr uint64_t kMdscrKdeBit = 1ULL << 13U;
+        auto& arch_ctx = reinterpret_cast<AArch64CpuContext&>(ctx);
+        uint64_t mdscr = 0ULL;
+        asm volatile("mrs %0, mdscr_el1" : "=r"(mdscr));
+        if (enable) {
+            arch_ctx.spsr_el1 |= kSpsrSsBit;
+            mdscr |= (kMdscrSsBit | kMdscrKdeBit);
+        } else {
+            arch_ctx.spsr_el1 &= ~kSpsrSsBit;
+            mdscr &= ~kMdscrSsBit;
+        }
+        asm volatile("msr mdscr_el1, %0\nisb" : : "r"(mdscr) : "memory");
+    }
+
     void write_sigreturn_trampoline(uint32_t* dst_words, size_t max_words) const noexcept override {
         if (dst_words == nullptr || max_words < 2U) {
             return;

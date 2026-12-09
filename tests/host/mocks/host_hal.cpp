@@ -222,6 +222,15 @@ class HostCpuControl final : public HAL::CpuControl {
 
     uint64_t sanitize_user_pstate(uint64_t pstate) const noexcept override { return pstate; }
 
+    void set_single_step(HAL::CpuContext& ctx, bool enable) const noexcept override {
+        constexpr uint64_t kSpsrSsBit = 1ULL << 21U;
+        if (enable) {
+            ctx.opaque[33] |= kSpsrSsBit;
+        } else {
+            ctx.opaque[33] &= ~kSpsrSsBit;
+        }
+    }
+
     void write_sigreturn_trampoline(uint32_t* dst_words, size_t max_words) const noexcept override {
         for (size_t idx = 0U; dst_words != nullptr && idx < max_words; ++idx) {
             dst_words[idx] = 0U;
