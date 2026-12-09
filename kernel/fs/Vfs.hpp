@@ -81,8 +81,15 @@ void vfs_free_superblock(Superblock* sb) noexcept;
 // Mount table management.
 [[nodiscard]] int32_t vfs_mount_root(Superblock* root_sb) noexcept;
 [[nodiscard]] int32_t vfs_mount(StringView target_path, Superblock* sb) noexcept;
-[[nodiscard]] int32_t vfs_umount(StringView target_path) noexcept;
+[[nodiscard]] int32_t vfs_umount(StringView target_path, uint32_t flags = 0U, Dentry* cwd = nullptr,
+                                 Superblock** out_unmounted_sb = nullptr) noexcept;
+[[nodiscard]] int32_t vfs_remount(StringView target_path, uint32_t mount_flags,
+                                  Dentry* cwd = nullptr) noexcept;
+[[nodiscard]] int32_t vfs_pivot_root(StringView new_root_path, StringView put_old_path,
+                                     Dentry* cwd = nullptr,
+                                     Dentry** out_new_root = nullptr) noexcept;
 [[nodiscard]] Dentry* vfs_root_dentry() noexcept;
+[[nodiscard]] Dentry* vfs_effective_root_dentry() noexcept;
 
 // Path resolution (namei).
 [[nodiscard]] int32_t vfs_namei(StringView path, Dentry* cwd, Dentry** out_dentry,
