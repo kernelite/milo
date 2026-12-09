@@ -163,19 +163,15 @@ class HostCpuControl final : public HAL::CpuControl {
     }
 
     uint64_t get_syscall_number(const HAL::CpuContext& ctx) const noexcept override {
-        (void)ctx;
-        return 0ULL;
+        return ctx.opaque[8];
     }
 
     uint64_t get_syscall_arg(const HAL::CpuContext& ctx, size_t index) const noexcept override {
-        (void)ctx;
-        (void)index;
-        return 0ULL;
+        return (index < 6U) ? ctx.opaque[index] : 0ULL;
     }
 
     void set_syscall_return(HAL::CpuContext& ctx, int64_t value) const noexcept override {
-        (void)ctx;
-        (void)value;
+        ctx.opaque[0] = static_cast<uint64_t>(value);
     }
 
     void set_user_stack_pointer(HAL::CpuContext& ctx, uintptr_t user_sp) const noexcept override {

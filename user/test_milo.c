@@ -490,6 +490,43 @@ static void check_filesystems_and_devices(void) {
     }
 }
 
+static void check_enosys_boundaries(void) {
+    struct enosys_case {
+        long nr;
+        const char* name;
+    };
+    static const struct enosys_case cases[] = {
+        {97L, "unshare"},
+        {104L, "kexec_load"},
+        {241L, "perf_event_open"},
+        {268L, "setns"},
+        {280L, "bpf"},
+        {425L, "io_uring_setup"},
+        {426L, "io_uring_enter"},
+        {427L, "io_uring_register"},
+    };
+
+    const pid_t pid_before = getpid();
+    int all_ok = 1;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        errno = 0;
+        const long rc = syscall(cases[i].nr, 0L, 0L, 0L, 0L, 0L, 0L);
+        if (rc != -1L || errno != ENOSYS) {
+            all_ok = 0;
+            record_fail(cases[i].name, "expected -1 with ENOSYS");
+        }
+    }
+
+    if (getpid() != pid_before) {
+        all_ok = 0;
+        record_fail("enosys post-call trap state", "getpid() mismatch after ENOSYS");
+    }
+
+    if (all_ok) {
+        record_pass("out-of-scope Linux syscalls return -ENOSYS");
+    }
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
@@ -504,6 +541,7 @@ int main(int argc, char** argv) {
     check_time_and_memory();
     check_ipc_and_poll();
     check_filesystems_and_devices();
+    check_enosys_boundaries();
 
     printf("test_milo summary: passed=%d skipped=%d failed=%d\n", g_passed, g_skipped, g_failed);
     return (g_failed == 0) ? 0 : 1;
