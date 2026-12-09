@@ -123,8 +123,13 @@ TEST_CASE("Missing optional servers return clean ENOSYS, EAFNOSUPPORT, and ENETD
     REQUIRE(cli != nullptr);
     Kernel::Process::Process::set_current(cli);
 
-    // When optional TCP/IP server is not loaded, AF_INET/AF_INET6 sockets fail with EAFNOSUPPORT
-    CHECK(Kernel::Syscalls::sys_socket(AF_INET, SOCK_STREAM, 0) == ERR_EAFNOSUPPORT);
+    // When optional TCP/IP server is not loaded, AF_INET falls back to in-tree stack and AF_INET6
+    // fails with EAFNOSUPPORT
+    const int64_t inet_fd = Kernel::Syscalls::sys_socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(inet_fd >= 0);
+    if (inet_fd >= 0) {
+        CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(inet_fd)) == 0);
+    }
     CHECK(Kernel::Syscalls::sys_socket(AF_INET6, SOCK_DGRAM, 0) == ERR_EAFNOSUPPORT);
 
     // Syscall lookup for absent services returns clean fallbacks without hanging

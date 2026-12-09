@@ -4,6 +4,9 @@
 #include "drivers/virtio/VirtioMmioBus.hpp"
 #include "drivers/virtio/virtio_net.hpp"
 #include "hal/platform.hpp"
+#if MILO_ENABLE_AF_UNIX
+#include "net/Ipv4Stack.hpp"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -57,6 +60,11 @@ void init_network_devices(uintptr_t dtb_paddr) noexcept {
 
     (void)bus.bind_all(Kernel::Drivers::Virtio::VIRTIO_DEV_ID_NET, &bind_net_slot,
                        &g_net_dev_count);
+#if MILO_ENABLE_AF_UNIX
+    if (g_net_dev_count > 0U) {
+        Kernel::Net::Ipv4Stack::instance().set_nic(net_dev_at(0U));
+    }
+#endif
 }
 
 Kernel::Net::NetworkDevice* primary_network_device() noexcept {
