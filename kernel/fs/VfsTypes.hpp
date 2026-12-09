@@ -212,10 +212,16 @@ inline constexpr int32_t kEopnotsupp = -95;
 inline constexpr int32_t kEafnosupport = -97;
 inline constexpr int32_t kEaddrinuse = -98;
 inline constexpr int32_t kEaddrnotavail = -99;
+inline constexpr int32_t kEnetunreach = -101;
+inline constexpr int32_t kEconnreset = -104;
 inline constexpr int32_t kEisconn = -106;
 inline constexpr int32_t kEnotconn = -107;
 inline constexpr int32_t kEshutdown = -108;
+inline constexpr int32_t kEtimedout = -110;
 inline constexpr int32_t kEconnrefused = -111;
+inline constexpr int32_t kEhostunreach = -113;
+inline constexpr int32_t kEalready = -114;
+inline constexpr int32_t kEinprogress = -115;
 
 // POSIX file mode type masks and constants.
 inline constexpr uint32_t kModeTypeMask = 0170000U;

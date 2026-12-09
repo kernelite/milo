@@ -103,7 +103,7 @@ TEST_CASE("Socket syscalls validate FDs, families, truncated sockaddr_un, and no
                                                     HAL::PageFlags::Write));
 
     // Unsupported family and invalid flags
-    CHECK(sys_socket(2 /* AF_INET */, SOCK_STREAM, 0) == ERR_EAFNOSUPPORT);
+    CHECK(sys_socket(AF_INET6, SOCK_STREAM, 0) == ERR_EAFNOSUPPORT);
     CHECK(sys_socket(AF_UNIX, 99, 0) == ERR_EPROTONOSUPPORT);
     CHECK(sys_socket(AF_UNIX, static_cast<int32_t>(static_cast<uint32_t>(SOCK_STREAM) | 0x400000U),
                      0) == ERR_EINVAL);

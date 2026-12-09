@@ -5,6 +5,9 @@
 #include "drivers/irq/gicv2.hpp"
 #include "drivers/virtio/virtio_net.hpp"
 #include "hal/platform.hpp"
+#if MILO_ENABLE_AF_UNIX
+#include "net/Ipv4Stack.hpp"
+#endif
 #include "net/NetworkDevice.hpp"
 #include "shell/tests/shell_tests.hpp"
 #include "shell/tests/test_common.hpp"
@@ -73,6 +76,23 @@ void cmd_test_net() noexcept {
     uint8_t rx_buf[Kernel::Net::ETH_MAX_FRAME_LEN]{};
     const int rx_rc = primary->receive_frame(rx_buf, sizeof(rx_buf));
     assert_test(rx_rc >= 0, "receive_frame drained queued RX ring without error");
+
+#if MILO_ENABLE_AF_UNIX
+    // Verify IPv4/ICMP loopback and gateway ARP/ICMP probe over virtio-net
+    auto& ip_stack = Kernel::Net::Ipv4Stack::instance();
+    ip_stack.set_nic(primary);
+    ip_stack.clear_last_echo_reply();
+    const uint8_t ping_payload[4] = {0x4DU, 0x49U, 0x4CU, 0x4FU};
+    assert_test(ip_stack.send_icmp_echo(Kernel::Net::kLoopbackIp, 0x1234U, 1U, ping_payload,
+                                        sizeof(ping_payload)) == 0,
+                "Ipv4Stack loopback ICMP echo request succeeded");
+    assert_test(ip_stack.last_echo_reply().received && ip_stack.last_echo_reply().id == 0x1234U &&
+                    ip_stack.last_echo_reply().seq == 1U,
+                "Ipv4Stack loopback ICMP echo reply received with matching id/seq");
+
+    (void)ip_stack.send_arp_request(ip_stack.gateway_ip());
+    (void)ip_stack.poll_nic();
+#endif
 #endif
 }
 
