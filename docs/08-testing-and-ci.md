@@ -59,6 +59,8 @@ Booting with `make run` starts `kmain` and enters `Kernel::Shell::run()`, which 
 ## GitHub Actions Workflows (`.github/workflows/`)
 
 * **`.github/workflows/ci.yml` (`CI`):** Triggers on `push` to `main` and on `pull_request`:
-  * `build-and-quality`: Runs inside container `ghcr.io/${{ github.repository_owner }}/milo-ci:latest` (`--user root`), checks out the repository, runs `make -j$(nproc) all`, runs `make -j$(nproc) quality`, and uploads `build/reports/cobertura.xml` as artifact `coverage-cobertura` (skipping fork PRs).
+  * `build-and-quality`: Runs inside container `ghcr.io/${{ github.repository_owner }}/milo-ci:latest` (`--user root`), checks out the repository, runs `make -j$(nproc) all`, `make -j$(nproc) kernel-minimal modules servers`, runs `make -j$(nproc) quality` (incremental `clang-tidy` on PRs), and uploads `build/reports/cobertura.xml` as artifact `coverage-cobertura` (skipping fork PRs).
+  * `verify-qemu`: Runs in parallel inside `milo-ci:latest` (`timeout-minutes: 15`), executing `make -j"$(nproc)" verify-qemu` (`scripts/verify_qemu_microkernel.py`) across `minimal`, `minimal-el0`, `slim-desktop`, `debian-bash`, and `full-suite` (`test all`).
   * `upload-coverage`: Depends on `build-and-quality` (skipping fork PRs), marks the workspace safe in `git`, downloads `build/reports/cobertura.xml`, and uploads coverage to Coveralls (`coverallsapp/github-action@v2`) and Qlty (`qltysh/qlty-action/coverage@v2.8.0`).
+* **Local Aggregate Check (`make check`):** Runs `make quality` followed by `make verify-qemu`, while `make quality` and `make commit` remain host-only and fast.
 * **`.github/workflows/ci-image.yml` (`Build CI Image`):** Triggers on `push` to `main` or `pull_request` when `.devcontainer/**`, `Dockerfile`, or `.github/workflows/ci-image.yml` changes (plus `workflow_dispatch`), builds `ghcr.io/${{ github.repository_owner }}/milo-ci:latest` and `:sha` with Docker Buildx and GHA cache, and pushes tags on non-PR events.
