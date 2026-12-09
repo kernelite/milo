@@ -90,7 +90,7 @@ HOST_COV_OBJS := $(patsubst %.cpp, $(HOST_COV_DIR)/%.o, $(HOST_TEST_SRCS))
 HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
-.PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
+.PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu check modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
         test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-hooks loc export-ddk
 
 all: kernel $(INITRD)
@@ -112,8 +112,10 @@ kernel-slim-desktop:
 		kernel
 	@echo "[KERNEL-SLIM] Built slimmed desktop image: $(BUILD_DIR)/slim-desktop/$(TARGET)"
 
-verify-qemu: all kernel-minimal kernel-slim-desktop
+verify-qemu: all kernel-minimal kernel-slim-desktop $(DEBIAN_BASH_CPIO)
 	@python3 scripts/verify_qemu_microkernel.py --qemu "$(QEMU)"
+
+check: quality verify-qemu
 
 modules: export-ddk
 	@$(MAKE) -C drivers/dummy \
