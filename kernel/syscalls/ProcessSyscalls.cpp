@@ -382,6 +382,7 @@ int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_s
     child->signals().clone_from(parent->signals());
     child->set_cwd(parent->cwd());
     child->set_exe_path(parent->exe_path());
+    child->copy_attributes_from(*parent);
 
     if (!child->fds().clone_from(parent->fds())) {
         Kernel::Process::Process::destroy(*child);

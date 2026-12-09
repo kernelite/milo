@@ -25,6 +25,12 @@
 #undef SI_KERNEL
 #undef SI_QUEUE
 #undef SI_TKILL
+#undef CLD_EXITED
+#undef CLD_KILLED
+#undef CLD_DUMPED
+#undef CLD_TRAPPED
+#undef CLD_STOPPED
+#undef CLD_CONTINUED
 #endif
 
 namespace Kernel::UAPI {
@@ -67,6 +73,14 @@ inline constexpr int32_t SI_USER = 0;
 inline constexpr int32_t SI_KERNEL = 0x80;
 inline constexpr int32_t SI_QUEUE = -1;
 inline constexpr int32_t SI_TKILL = -6;
+
+// siginfo_t SIGCHLD si_code values
+inline constexpr int32_t CLD_EXITED = 1;
+inline constexpr int32_t CLD_KILLED = 2;
+inline constexpr int32_t CLD_DUMPED = 3;
+inline constexpr int32_t CLD_TRAPPED = 4;
+inline constexpr int32_t CLD_STOPPED = 5;
+inline constexpr int32_t CLD_CONTINUED = 6;
 
 // rt_sigprocmask() how selectors & signal bitmasks
 inline constexpr uint64_t SIG_BLOCK = 0ULL;

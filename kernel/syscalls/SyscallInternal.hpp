@@ -196,6 +196,31 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 [[nodiscard]] int64_t sys_umask(uint64_t mask) noexcept;
 [[nodiscard]] int64_t sys_prlimit64(int32_t pid, uint32_t resource, uintptr_t user_new_rlim,
                                     uintptr_t user_old_rlim) noexcept;
+[[nodiscard]] int64_t sys_capget(uintptr_t user_hdr, uintptr_t user_datap) noexcept;
+[[nodiscard]] int64_t sys_capset(uintptr_t user_hdr, uintptr_t user_datap) noexcept;
+[[nodiscard]] int64_t sys_waitid(uint32_t idtype, uint64_t id, uintptr_t user_infop,
+                                 uint64_t options, uintptr_t user_rusage) noexcept;
+[[nodiscard]] int64_t sys_sched_setparam(int32_t pid, uintptr_t user_param) noexcept;
+[[nodiscard]] int64_t sys_sched_setscheduler(int32_t pid, uint32_t policy,
+                                             uintptr_t user_param) noexcept;
+[[nodiscard]] int64_t sys_sched_getscheduler(int32_t pid) noexcept;
+[[nodiscard]] int64_t sys_sched_getparam(int32_t pid, uintptr_t user_param) noexcept;
+[[nodiscard]] int64_t sys_sched_setaffinity(int32_t pid, uint64_t cpusetsize,
+                                            uintptr_t user_mask) noexcept;
+[[nodiscard]] int64_t sys_sched_getaffinity(int32_t pid, uint64_t cpusetsize,
+                                            uintptr_t user_mask) noexcept;
+[[nodiscard]] int64_t sys_setpriority(uint32_t which, uint32_t who, int32_t niceval) noexcept;
+[[nodiscard]] int64_t sys_getpriority(uint32_t which, uint32_t who) noexcept;
+[[nodiscard]] int64_t sys_setresuid(uint32_t ruid, uint32_t euid, uint32_t suid) noexcept;
+[[nodiscard]] int64_t sys_getresuid(uintptr_t user_ruid, uintptr_t user_euid,
+                                    uintptr_t user_suid) noexcept;
+[[nodiscard]] int64_t sys_setresgid(uint32_t rgid, uint32_t egid, uint32_t sgid) noexcept;
+[[nodiscard]] int64_t sys_getresgid(uintptr_t user_rgid, uintptr_t user_egid,
+                                    uintptr_t user_sgid) noexcept;
+[[nodiscard]] int64_t sys_getgroups(int32_t size, uintptr_t user_list) noexcept;
+[[nodiscard]] int64_t sys_setgroups(int32_t size, uintptr_t user_list) noexcept;
+[[nodiscard]] int64_t sys_prctl(uint64_t option, uint64_t arg2, uint64_t arg3, uint64_t arg4,
+                                uint64_t arg5) noexcept;
 
 // VFS, directory, pipe, FD, TTY & I/O syscalls (FileSyscalls.cpp)
 [[nodiscard]] int64_t sys_getcwd(uintptr_t user_buf, uint64_t size) noexcept;
