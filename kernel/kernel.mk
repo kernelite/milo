@@ -93,6 +93,7 @@ KERNEL_MOD_FS_SRCS := \
 KERNEL_MOD_SOCKET_SRCS := \
     kernel/net/InetSocket.cpp \
     kernel/net/Ipv4Stack.cpp \
+    kernel/net/NetlinkSocket.cpp \
     kernel/net/af_unix.cpp \
     kernel/syscalls/SocketSyscalls.cpp
 

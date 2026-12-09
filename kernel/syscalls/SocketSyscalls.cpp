@@ -4,6 +4,7 @@
 #include "fs/Vfs.hpp"
 #include "ipc/ServiceRegistry.hpp"
 #include "net/InetSocket.hpp"
+#include "net/NetlinkSocket.hpp"
 #include "net/af_unix.hpp"
 #include "syscalls/SyscallInternal.hpp"
 
@@ -48,10 +49,13 @@ constexpr uint64_t kSysAccept4 = 242U;
 
 int64_t lookup_any_socket(Kernel::Process::Process& proc, uint64_t raw_fd,
                           Kernel::Net::UnixSocket*& out_unix, Kernel::Net::InetSocket*& out_inet,
-                          uint32_t* out_file_flags = nullptr,
-                          uint32_t* out_fd_flags = nullptr) noexcept {
+                          uint32_t* out_file_flags = nullptr, uint32_t* out_fd_flags = nullptr,
+                          Kernel::Net::NetlinkSocket** out_nl = nullptr) noexcept {
     out_unix = nullptr;
     out_inet = nullptr;
+    if (out_nl != nullptr) {
+        *out_nl = nullptr;
+    }
     const auto fd_idx = static_cast<size_t>(raw_fd);
     const auto* const desc = proc.fds().at(fd_idx);
     Kernel::FS::File* const file = (desc != nullptr && desc->is_open())
@@ -67,6 +71,11 @@ int64_t lookup_any_socket(Kernel::Process::Process& proc, uint64_t raw_fd,
         out_unix = static_cast<Kernel::Net::UnixSocket*>(file->get_private_data());
     } else if (file->get_f_ops() == &Kernel::Net::inet_socket_file_ops()) {
         out_inet = static_cast<Kernel::Net::InetSocket*>(file->get_private_data());
+    } else if (file->get_f_ops() == &Kernel::Net::netlink_socket_file_ops()) {
+        if (out_nl == nullptr) {
+            return ERR_EOPNOTSUPP;
+        }
+        *out_nl = static_cast<Kernel::Net::NetlinkSocket*>(file->get_private_data());
     } else {
         return ERR_ENOTSOCK;
     }
@@ -75,6 +84,47 @@ int64_t lookup_any_socket(Kernel::Process::Process& proc, uint64_t raw_fd,
     }
     if (out_fd_flags != nullptr) {
         *out_fd_flags = desc->flags();
+    }
+    return 0;
+}
+
+int64_t marshal_sockaddr_nl_from_user(uintptr_t root_paddr, uintptr_t user_addr,
+                                      uint64_t raw_addrlen, linux_sockaddr_nl& out_nl) noexcept {
+    if (user_addr == 0U) {
+        return ERR_EFAULT;
+    }
+    if (raw_addrlen < sizeof(linux_sockaddr_nl)) {
+        return ERR_EINVAL;
+    }
+    std::memset(&out_nl, 0, sizeof(out_nl));
+    if (Kernel::MM::copy_from_user(root_paddr, &out_nl, user_addr, sizeof(out_nl)) < 0) {
+        return ERR_EFAULT;
+    }
+    return 0;
+}
+
+int64_t write_sockaddr_nl_to_user(uintptr_t root_paddr, uintptr_t user_addr,
+                                  uintptr_t user_addrlen_ptr,
+                                  const linux_sockaddr_nl& src_nl) noexcept {
+    if (user_addrlen_ptr == 0U) {
+        return ERR_EFAULT;
+    }
+    linux_socklen_t caller_len = 0U;
+    if (Kernel::MM::copy_from_user(root_paddr, &caller_len, user_addrlen_ptr, sizeof(caller_len)) <
+        0) {
+        return ERR_EFAULT;
+    }
+    if (user_addr != 0U && caller_len > 0U) {
+        const size_t copy_len = (static_cast<size_t>(caller_len) < sizeof(src_nl))
+                                    ? static_cast<size_t>(caller_len)
+                                    : sizeof(src_nl);
+        if (Kernel::MM::copy_to_user(root_paddr, user_addr, &src_nl, copy_len) < 0) {
+            return ERR_EFAULT;
+        }
+    }
+    const linux_socklen_t full_len = sizeof(linux_sockaddr_nl);
+    if (Kernel::MM::copy_to_user(root_paddr, user_addrlen_ptr, &full_len, sizeof(full_len)) < 0) {
+        return ERR_EFAULT;
     }
     return 0;
 }
@@ -254,7 +304,8 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
         return SyscallRouter::route_socket_create(*proc, domain, raw_type, protocol);
     }
 
-    if (domain != Kernel::UAPI::AF_UNIX && domain != Kernel::UAPI::AF_INET) {
+    if (domain != Kernel::UAPI::AF_UNIX && domain != Kernel::UAPI::AF_INET &&
+        domain != Kernel::UAPI::AF_NETLINK) {
         return ERR_EAFNOSUPPORT;
     }
 
@@ -266,6 +317,41 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
     }
 
     const auto base_type = static_cast<int32_t>(raw_u & type_mask);
+    if (domain == Kernel::UAPI::AF_NETLINK) {
+        if (base_type != Kernel::UAPI::SOCK_RAW && base_type != Kernel::UAPI::SOCK_DGRAM) {
+            return ERR_EPROTONOSUPPORT;
+        }
+        if (protocol != Kernel::UAPI::NETLINK_ROUTE &&
+            protocol != Kernel::UAPI::NETLINK_KOBJECT_UEVENT) {
+            return ERR_EPROTONOSUPPORT;
+        }
+        const int slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
+        if (slot < 0) {
+            return slot;
+        }
+        auto* const nl_sock = new (std::nothrow) Kernel::Net::NetlinkSocket(base_type, protocol);
+        if (nl_sock == nullptr) {
+            return ERR_ENOMEM;
+        }
+        const uint32_t open_flags =
+            Kernel::FS::kOpenReadWrite |
+            (((extra_flags & kSockNonblock) != 0U) ? Kernel::FS::kOpenNonBlock : 0U);
+        const uint32_t fd_flags =
+            ((extra_flags & kSockCloexec) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
+
+        Kernel::FS::File* file = nullptr;
+        const int32_t frc = Kernel::Net::NetlinkSocket::create_file(nl_sock, open_flags, &file);
+        nl_sock->release();
+        if (frc != Kernel::FS::kOk || file == nullptr) {
+            return (frc != Kernel::FS::kOk) ? frc : ERR_ENOMEM;
+        }
+        if (!proc->fds().install(static_cast<size_t>(slot), file, fd_flags)) {
+            (void)Kernel::FS::vfs_close(file);
+            return ERR_ENOMEM;
+        }
+        return slot;
+    }
+
     if (base_type != Kernel::UAPI::SOCK_STREAM && base_type != Kernel::UAPI::SOCK_DGRAM) {
         return ERR_EPROTONOSUPPORT;
     }
@@ -445,9 +531,21 @@ int64_t sys_bind(uint64_t raw_fd, uintptr_t user_addr, uint64_t raw_addrlen) noe
 
     Kernel::Net::UnixSocket* sock = nullptr;
     Kernel::Net::InetSocket* inet_sock = nullptr;
-    const int64_t s_rc = lookup_any_socket(*proc, raw_fd, sock, inet_sock);
+    Kernel::Net::NetlinkSocket* nl_sock = nullptr;
+    const int64_t s_rc =
+        lookup_any_socket(*proc, raw_fd, sock, inet_sock, nullptr, nullptr, &nl_sock);
     if (s_rc < 0) {
         return s_rc;
+    }
+
+    if (nl_sock != nullptr) {
+        linux_sockaddr_nl nl{};
+        const int64_t m_rc = marshal_sockaddr_nl_from_user(proc->address_space().root_paddr(),
+                                                           user_addr, raw_addrlen, nl);
+        if (m_rc < 0) {
+            return m_rc;
+        }
+        return nl_sock->bind(nl);
     }
 
     if (inet_sock != nullptr) {
@@ -684,9 +782,20 @@ int64_t sys_getsockname(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_add
 
     Kernel::Net::UnixSocket* sock = nullptr;
     Kernel::Net::InetSocket* inet_sock = nullptr;
-    const int64_t s_rc = lookup_any_socket(*proc, raw_fd, sock, inet_sock);
+    Kernel::Net::NetlinkSocket* nl_sock = nullptr;
+    const int64_t s_rc =
+        lookup_any_socket(*proc, raw_fd, sock, inet_sock, nullptr, nullptr, &nl_sock);
     if (s_rc < 0) {
         return s_rc;
+    }
+    if (nl_sock != nullptr) {
+        linux_sockaddr_nl nl{};
+        const int32_t g_rc = nl_sock->getsockname(nl);
+        if (g_rc < 0) {
+            return g_rc;
+        }
+        return write_sockaddr_nl_to_user(proc->address_space().root_paddr(), user_addr,
+                                         user_addrlen, nl);
     }
     if (inet_sock != nullptr) {
         linux_sockaddr_in sin{};
@@ -754,8 +863,10 @@ int64_t sys_sendto(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int32_
 
     Kernel::Net::UnixSocket* sock = nullptr;
     Kernel::Net::InetSocket* inet_sock = nullptr;
+    Kernel::Net::NetlinkSocket* nl_sock = nullptr;
     uint32_t file_flags = 0U;
-    const int64_t s_rc = lookup_any_socket(*proc, raw_fd, sock, inet_sock, &file_flags);
+    const int64_t s_rc =
+        lookup_any_socket(*proc, raw_fd, sock, inet_sock, &file_flags, nullptr, &nl_sock);
     if (s_rc < 0) {
         return s_rc;
     }
@@ -770,6 +881,26 @@ int64_t sys_sendto(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int32_
     const bool nonblock = ((flags_u & static_cast<uint32_t>(Kernel::UAPI::MSG_DONTWAIT)) != 0U) ||
                           ((file_flags & Kernel::FS::kOpenNonBlock) != 0U);
     const bool nosignal = (flags_u & static_cast<uint32_t>(Kernel::UAPI::MSG_NOSIGNAL)) != 0U;
+
+    if (nl_sock != nullptr) {
+        linux_sockaddr_nl dest_nl{};
+        const bool has_dest = (user_dest_addr != 0U) || (raw_addrlen != 0ULL);
+        if (has_dest) {
+            const int64_t m_rc =
+                marshal_sockaddr_nl_from_user(root_paddr, user_dest_addr, raw_addrlen, dest_nl);
+            if (m_rc < 0) {
+                return m_rc;
+            }
+        }
+        if (len > Kernel::Net::kNlMaxMsgBytes) {
+            return ERR_EMSGSIZE;
+        }
+        uint8_t nl_kbuf[Kernel::Net::kNlMaxMsgBytes]{};
+        if (len > 0U && Kernel::MM::copy_from_user(root_paddr, nl_kbuf, user_buf, len) < 0) {
+            return ERR_EFAULT;
+        }
+        return nl_sock->send_msg(nl_kbuf, len, has_dest ? &dest_nl : nullptr, has_dest, nonblock);
+    }
 
     if (inet_sock != nullptr) {
         linux_sockaddr_in dest_sin{};
@@ -891,8 +1022,10 @@ int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int3
 
     Kernel::Net::UnixSocket* sock = nullptr;
     Kernel::Net::InetSocket* inet_sock = nullptr;
+    Kernel::Net::NetlinkSocket* nl_sock = nullptr;
     uint32_t file_flags = 0U;
-    const int64_t s_rc = lookup_any_socket(*proc, raw_fd, sock, inet_sock, &file_flags);
+    const int64_t s_rc =
+        lookup_any_socket(*proc, raw_fd, sock, inet_sock, &file_flags, nullptr, &nl_sock);
     if (s_rc < 0) {
         return s_rc;
     }
@@ -917,6 +1050,28 @@ int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int3
     const bool nonblock = ((static_cast<uint32_t>(flags) &
                             static_cast<uint32_t>(Kernel::UAPI::MSG_DONTWAIT)) != 0U) ||
                           ((file_flags & Kernel::FS::kOpenNonBlock) != 0U);
+
+    if (nl_sock != nullptr) {
+        uint8_t nl_kbuf[Kernel::Net::kNlMaxMsgBytes]{};
+        linux_sockaddr_nl src_nl{};
+        const size_t cap = (len < sizeof(nl_kbuf)) ? len : sizeof(nl_kbuf);
+        const int64_t recvd = nl_sock->recv_msg(nl_kbuf, cap, &src_nl, nonblock);
+        if (recvd < 0) {
+            return recvd;
+        }
+        if (recvd > 0 && Kernel::MM::copy_to_user(root_paddr, user_buf, nl_kbuf,
+                                                  static_cast<size_t>(recvd)) < 0) {
+            return ERR_EFAULT;
+        }
+        if (user_src_addr != 0U && user_addrlen != 0U) {
+            const int64_t w_rc =
+                write_sockaddr_nl_to_user(root_paddr, user_src_addr, user_addrlen, src_nl);
+            if (w_rc < 0) {
+                return w_rc;
+            }
+        }
+        return recvd;
+    }
 
     if (inet_sock != nullptr) {
         uint8_t kbuf[Kernel::Net::kInetMaxDgramPayload]{};
@@ -1203,9 +1358,14 @@ int64_t sys_shutdown(uint64_t raw_fd, int32_t how) noexcept {
 
     Kernel::Net::UnixSocket* sock = nullptr;
     Kernel::Net::InetSocket* inet_sock = nullptr;
-    const int64_t s_rc = lookup_any_socket(*proc, raw_fd, sock, inet_sock);
+    Kernel::Net::NetlinkSocket* nl_sock = nullptr;
+    const int64_t s_rc =
+        lookup_any_socket(*proc, raw_fd, sock, inet_sock, nullptr, nullptr, &nl_sock);
     if (s_rc < 0) {
         return s_rc;
+    }
+    if (nl_sock != nullptr) {
+        return nl_sock->shutdown_rw(how);
     }
     if (inet_sock != nullptr) {
         return inet_sock->shutdown_rw(how);
@@ -1558,6 +1718,134 @@ int64_t inet_recvmsg(Kernel::Process::Process& proc, Kernel::Net::InetSocket& in
     return static_cast<int64_t>(total_read);
 }
 
+int64_t nl_sendmsg(Kernel::Process::Process& proc, Kernel::Net::NetlinkSocket& nl_sock,
+                   uint32_t file_flags, uintptr_t user_msg, int32_t flags) noexcept {
+    const uintptr_t root_paddr = proc.address_space().root_paddr();
+    linux_msghdr msg{};
+    if (Kernel::MM::copy_from_user(root_paddr, &msg, user_msg, sizeof(msg)) < 0) {
+        return ERR_EFAULT;
+    }
+
+    size_t total_iov_bytes = 0U;
+    const auto iov_addr = reinterpret_cast<uintptr_t>(msg.msg_iov);
+    const int64_t iov_rc =
+        sum_and_validate_iov(root_paddr, iov_addr, msg.msg_iovlen, false, total_iov_bytes);
+    if (iov_rc < 0) {
+        return iov_rc;
+    }
+    if (total_iov_bytes > Kernel::Net::kNlMaxMsgBytes) {
+        return ERR_EMSGSIZE;
+    }
+
+    linux_sockaddr_nl dest_nl{};
+    const auto name_addr = reinterpret_cast<uintptr_t>(msg.msg_name);
+    const bool has_dest = (name_addr != 0U) || (msg.msg_namelen != 0U);
+    if (has_dest) {
+        const int64_t m_rc =
+            marshal_sockaddr_nl_from_user(root_paddr, name_addr, msg.msg_namelen, dest_nl);
+        if (m_rc < 0) {
+            return m_rc;
+        }
+    }
+
+    uint8_t kbuf[Kernel::Net::kNlMaxMsgBytes]{};
+    size_t copied = 0U;
+    for (size_t idx = 0U; idx < msg.msg_iovlen; ++idx) {
+        linux_iovec iov{};
+        if (Kernel::MM::copy_from_user(root_paddr, &iov, iov_addr + (idx * sizeof(linux_iovec)),
+                                       sizeof(iov)) < 0) {
+            return ERR_EFAULT;
+        }
+        const auto seg_len = static_cast<size_t>(iov.iov_len);
+        if (seg_len > 0U &&
+            Kernel::MM::copy_from_user(root_paddr, kbuf + copied,
+                                       static_cast<uintptr_t>(iov.iov_base), seg_len) < 0) {
+            return ERR_EFAULT;
+        }
+        copied += seg_len;
+    }
+
+    const uint32_t combined_flags =
+        static_cast<uint32_t>(flags) | static_cast<uint32_t>(msg.msg_flags);
+    const bool nonblock =
+        ((combined_flags & static_cast<uint32_t>(Kernel::UAPI::MSG_DONTWAIT)) != 0U) ||
+        ((file_flags & Kernel::FS::kOpenNonBlock) != 0U);
+
+    return nl_sock.send_msg(kbuf, copied, has_dest ? &dest_nl : nullptr, has_dest, nonblock);
+}
+
+int64_t nl_recvmsg(Kernel::Process::Process& proc, Kernel::Net::NetlinkSocket& nl_sock,
+                   uint32_t file_flags, uintptr_t user_msg, int32_t flags) noexcept {
+    const uintptr_t root_paddr = proc.address_space().root_paddr();
+    linux_msghdr msg{};
+    if (Kernel::MM::copy_from_user(root_paddr, &msg, user_msg, sizeof(msg)) < 0) {
+        return ERR_EFAULT;
+    }
+
+    size_t total_iov_bytes = 0U;
+    const auto iov_addr = reinterpret_cast<uintptr_t>(msg.msg_iov);
+    const int64_t iov_rc =
+        sum_and_validate_iov(root_paddr, iov_addr, msg.msg_iovlen, true, total_iov_bytes);
+    if (iov_rc < 0) {
+        return iov_rc;
+    }
+
+    const auto name_addr = reinterpret_cast<uintptr_t>(msg.msg_name);
+    if (name_addr != 0U && msg.msg_namelen > 0U &&
+        !validate_user_write_range(root_paddr, name_addr, static_cast<size_t>(msg.msg_namelen))) {
+        return ERR_EFAULT;
+    }
+
+    const uint32_t combined_flags =
+        static_cast<uint32_t>(flags) | static_cast<uint32_t>(msg.msg_flags);
+    const bool nonblock =
+        ((combined_flags & static_cast<uint32_t>(Kernel::UAPI::MSG_DONTWAIT)) != 0U) ||
+        ((file_flags & Kernel::FS::kOpenNonBlock) != 0U);
+
+    uint8_t kbuf[Kernel::Net::kNlMaxMsgBytes]{};
+    linux_sockaddr_nl src_nl{};
+    const size_t cap = (total_iov_bytes < sizeof(kbuf)) ? total_iov_bytes : sizeof(kbuf);
+    const int64_t recvd = nl_sock.recv_msg(kbuf, cap, &src_nl, nonblock);
+    if (recvd < 0) {
+        return recvd;
+    }
+
+    size_t copied_total = 0U;
+    const auto u_recvd = static_cast<size_t>(recvd);
+    for (size_t idx = 0U; idx < msg.msg_iovlen && copied_total < u_recvd; ++idx) {
+        linux_iovec iov{};
+        if (Kernel::MM::copy_from_user(root_paddr, &iov, iov_addr + (idx * sizeof(linux_iovec)),
+                                       sizeof(iov)) < 0) {
+            return ERR_EFAULT;
+        }
+        const auto seg_len = static_cast<size_t>(iov.iov_len);
+        const size_t avail = u_recvd - copied_total;
+        const size_t to_copy = (seg_len < avail) ? seg_len : avail;
+        if (to_copy > 0U &&
+            Kernel::MM::copy_to_user(root_paddr, static_cast<uintptr_t>(iov.iov_base),
+                                     kbuf + copied_total, to_copy) < 0) {
+            return ERR_EFAULT;
+        }
+        copied_total += to_copy;
+    }
+
+    if (name_addr != 0U && msg.msg_namelen > 0U) {
+        const size_t copy_n = (static_cast<size_t>(msg.msg_namelen) < sizeof(src_nl))
+                                  ? static_cast<size_t>(msg.msg_namelen)
+                                  : sizeof(src_nl);
+        if (Kernel::MM::copy_to_user(root_paddr, name_addr, &src_nl, copy_n) < 0) {
+            return ERR_EFAULT;
+        }
+        msg.msg_namelen = sizeof(linux_sockaddr_nl);
+    }
+    msg.msg_controllen = 0U;
+    msg.msg_flags = 0;
+    if (Kernel::MM::copy_to_user(root_paddr, user_msg, &msg, sizeof(msg)) < 0) {
+        return ERR_EFAULT;
+    }
+    return static_cast<int64_t>(copied_total);
+}
+
 } // namespace
 
 int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept {
@@ -1571,10 +1859,15 @@ int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
 
     Kernel::Net::UnixSocket* sock = nullptr;
     Kernel::Net::InetSocket* inet_sock = nullptr;
+    Kernel::Net::NetlinkSocket* nl_sock = nullptr;
     uint32_t file_flags = 0U;
-    const int64_t s_rc = lookup_any_socket(*proc, raw_fd, sock, inet_sock, &file_flags);
+    const int64_t s_rc =
+        lookup_any_socket(*proc, raw_fd, sock, inet_sock, &file_flags, nullptr, &nl_sock);
     if (s_rc < 0) {
         return s_rc;
+    }
+    if (nl_sock != nullptr) {
+        return nl_sendmsg(*proc, *nl_sock, file_flags, user_msg, flags);
     }
     if (inet_sock != nullptr) {
         return inet_sendmsg(*proc, *inet_sock, file_flags, user_msg, flags);
@@ -1707,10 +2000,15 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
 
     Kernel::Net::UnixSocket* sock = nullptr;
     Kernel::Net::InetSocket* inet_sock = nullptr;
+    Kernel::Net::NetlinkSocket* nl_sock = nullptr;
     uint32_t file_flags = 0U;
-    const int64_t s_rc = lookup_any_socket(*proc, raw_fd, sock, inet_sock, &file_flags);
+    const int64_t s_rc =
+        lookup_any_socket(*proc, raw_fd, sock, inet_sock, &file_flags, nullptr, &nl_sock);
     if (s_rc < 0) {
         return s_rc;
+    }
+    if (nl_sock != nullptr) {
+        return nl_recvmsg(*proc, *nl_sock, file_flags, user_msg, flags);
     }
     if (inet_sock != nullptr) {
         return inet_recvmsg(*proc, *inet_sock, file_flags, user_msg, flags);

@@ -12,9 +12,11 @@
 #undef AF_LOCAL
 #undef AF_INET
 #undef AF_INET6
+#undef AF_NETLINK
 #undef AF_PACKET
 #undef SOCK_STREAM
 #undef SOCK_DGRAM
+#undef SOCK_RAW
 #undef SOCK_NONBLOCK
 #undef SOCK_CLOEXEC
 #undef MSG_DONTWAIT
@@ -41,6 +43,33 @@
 #undef SO_RCVBUF
 #undef SO_KEEPALIVE
 #undef TCP_NODELAY
+#undef NETLINK_ROUTE
+#undef NETLINK_KOBJECT_UEVENT
+#undef NLM_F_REQUEST
+#undef NLM_F_MULTI
+#undef NLM_F_ACK
+#undef NLM_F_ROOT
+#undef NLM_F_MATCH
+#undef NLM_F_DUMP
+#undef NLMSG_NOOP
+#undef NLMSG_ERROR
+#undef NLMSG_DONE
+#undef NLMSG_OVERRUN
+#undef NLMSG_MIN_TYPE
+#undef RTM_NEWLINK
+#undef RTM_GETLINK
+#undef RTM_NEWADDR
+#undef RTM_GETADDR
+#undef RTM_GETROUTE
+#undef IFLA_ADDRESS
+#undef IFLA_IFNAME
+#undef IFLA_MTU
+#undef IFA_ADDRESS
+#undef IFA_LOCAL
+#undef IFA_LABEL
+#undef IFF_UP
+#undef IFF_LOOPBACK
+#undef IFF_RUNNING
 #endif
 
 namespace Kernel::UAPI {
@@ -50,11 +79,13 @@ inline constexpr int32_t AF_UNIX = 1;
 inline constexpr int32_t AF_LOCAL = 1;
 inline constexpr int32_t AF_INET = 2;
 inline constexpr int32_t AF_INET6 = 10;
+inline constexpr int32_t AF_NETLINK = 16;
 inline constexpr int32_t AF_PACKET = 17;
 
 // Socket types & creation flags
 inline constexpr int32_t SOCK_STREAM = 1;
 inline constexpr int32_t SOCK_DGRAM = 2;
+inline constexpr int32_t SOCK_RAW = 3;
 inline constexpr int32_t SOCK_TYPE_MASK = 0xFF;
 inline constexpr int32_t SOCK_NONBLOCK = 0x800;
 inline constexpr int32_t SOCK_CLOEXEC = 0x80000;
@@ -100,6 +131,46 @@ inline constexpr uint32_t INADDR_ANY = 0x00000000U;
 inline constexpr uint32_t INADDR_LOOPBACK = 0x7F000001U;
 inline constexpr uint32_t INADDR_BROADCAST = 0xFFFFFFFFU;
 
+// Netlink protocols & message flags
+inline constexpr int32_t NETLINK_ROUTE = 0;
+inline constexpr int32_t NETLINK_KOBJECT_UEVENT = 15;
+
+inline constexpr uint16_t NLM_F_REQUEST = 0x0001U;
+inline constexpr uint16_t NLM_F_MULTI = 0x0002U;
+inline constexpr uint16_t NLM_F_ACK = 0x0004U;
+inline constexpr uint16_t NLM_F_ROOT = 0x0100U;
+inline constexpr uint16_t NLM_F_MATCH = 0x0200U;
+inline constexpr uint16_t NLM_F_DUMP = 0x0300U;
+
+inline constexpr uint16_t NLMSG_NOOP = 1U;
+inline constexpr uint16_t NLMSG_ERROR = 2U;
+inline constexpr uint16_t NLMSG_DONE = 3U;
+inline constexpr uint16_t NLMSG_OVERRUN = 4U;
+inline constexpr uint16_t NLMSG_MIN_TYPE = 0x10U;
+
+constexpr size_t nlmsg_align(size_t len) noexcept {
+    constexpr size_t kNlAlign = 4U;
+    return (len + kNlAlign - 1U) & ~(kNlAlign - 1U);
+}
+
+inline constexpr uint16_t RTM_NEWLINK = 16U;
+inline constexpr uint16_t RTM_GETLINK = 18U;
+inline constexpr uint16_t RTM_NEWADDR = 20U;
+inline constexpr uint16_t RTM_GETADDR = 22U;
+inline constexpr uint16_t RTM_GETROUTE = 26U;
+
+inline constexpr uint16_t IFLA_ADDRESS = 1U;
+inline constexpr uint16_t IFLA_IFNAME = 3U;
+inline constexpr uint16_t IFLA_MTU = 4U;
+
+inline constexpr uint16_t IFA_ADDRESS = 1U;
+inline constexpr uint16_t IFA_LOCAL = 2U;
+inline constexpr uint16_t IFA_LABEL = 3U;
+
+inline constexpr uint32_t IFF_UP = 0x1U;
+inline constexpr uint32_t IFF_LOOPBACK = 0x8U;
+inline constexpr uint32_t IFF_RUNNING = 0x40U;
+
 inline constexpr size_t UNIX_PATH_MAX = 108U;
 
 } // namespace Kernel::UAPI
@@ -128,6 +199,70 @@ static_assert(offsetof(linux_sockaddr_in, sin_family) == 0U);
 static_assert(offsetof(linux_sockaddr_in, sin_port) == 2U);
 static_assert(offsetof(linux_sockaddr_in, sin_addr) == 4U);
 static_assert(offsetof(linux_sockaddr_in, sin_zero) == 8U);
+
+extern "C" struct linux_sockaddr_nl {
+    linux_sa_family_t nl_family;
+    uint16_t nl_pad;
+    uint32_t nl_pid;
+    uint32_t nl_groups;
+};
+static_assert(std::is_standard_layout_v<linux_sockaddr_nl>,
+              "linux_sockaddr_nl must be standard layout");
+static_assert(std::is_trivial_v<linux_sockaddr_nl>, "linux_sockaddr_nl must be trivial");
+static_assert(sizeof(linux_sockaddr_nl) == 12U, "linux_sockaddr_nl must be 12 bytes");
+static_assert(offsetof(linux_sockaddr_nl, nl_family) == 0U);
+static_assert(offsetof(linux_sockaddr_nl, nl_pad) == 2U);
+static_assert(offsetof(linux_sockaddr_nl, nl_pid) == 4U);
+static_assert(offsetof(linux_sockaddr_nl, nl_groups) == 8U);
+
+extern "C" struct linux_nlmsghdr {
+    uint32_t nlmsg_len;
+    uint16_t nlmsg_type;
+    uint16_t nlmsg_flags;
+    uint32_t nlmsg_seq;
+    uint32_t nlmsg_pid;
+};
+static_assert(std::is_standard_layout_v<linux_nlmsghdr>, "linux_nlmsghdr must be standard layout");
+static_assert(std::is_trivial_v<linux_nlmsghdr>, "linux_nlmsghdr must be trivial");
+static_assert(sizeof(linux_nlmsghdr) == 16U, "linux_nlmsghdr must be 16 bytes");
+static_assert(offsetof(linux_nlmsghdr, nlmsg_len) == 0U);
+static_assert(offsetof(linux_nlmsghdr, nlmsg_type) == 4U);
+static_assert(offsetof(linux_nlmsghdr, nlmsg_flags) == 6U);
+static_assert(offsetof(linux_nlmsghdr, nlmsg_seq) == 8U);
+static_assert(offsetof(linux_nlmsghdr, nlmsg_pid) == 12U);
+
+extern "C" struct linux_nlmsgerr {
+    int32_t error;
+    linux_nlmsghdr msg;
+};
+static_assert(std::is_standard_layout_v<linux_nlmsgerr>, "linux_nlmsgerr must be standard layout");
+static_assert(std::is_trivial_v<linux_nlmsgerr>, "linux_nlmsgerr must be trivial");
+static_assert(sizeof(linux_nlmsgerr) == 20U, "linux_nlmsgerr must be 20 bytes");
+
+extern "C" struct linux_ifinfomsg {
+    uint8_t ifi_family;
+    uint8_t _ifi_pad;
+    uint16_t ifi_type;
+    int32_t ifi_index;
+    uint32_t ifi_flags;
+    uint32_t ifi_change;
+};
+static_assert(sizeof(linux_ifinfomsg) == 16U, "linux_ifinfomsg must be 16 bytes");
+
+extern "C" struct linux_ifaddrmsg {
+    uint8_t ifa_family;
+    uint8_t ifa_prefixlen;
+    uint8_t ifa_flags;
+    uint8_t ifa_scope;
+    uint32_t ifa_index;
+};
+static_assert(sizeof(linux_ifaddrmsg) == 8U, "linux_ifaddrmsg must be 8 bytes");
+
+extern "C" struct linux_rtattr {
+    uint16_t rta_len;
+    uint16_t rta_type;
+};
+static_assert(sizeof(linux_rtattr) == 4U, "linux_rtattr must be 4 bytes");
 
 extern "C" struct linux_sockaddr_un {
     linux_sa_family_t sun_family;
