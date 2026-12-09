@@ -158,11 +158,16 @@ void cmd_test_svc_mgr() noexcept {
         const int64_t net_rc = ServiceRegistry::lookup_endpoint(SVC_NAME_NET_TCPIP, ep);
 
         auto* const probe = Kernel::Process::Process::create(0U);
-        int64_t af_inet_absent_rc = 0;
+        int64_t af_inet_absent_rc = -1;
+        int64_t af_inet6_absent_rc = 0;
         int64_t af_inet_down_rc = 0;
         if (probe != nullptr) {
             Kernel::Process::Process::set_current(probe);
             af_inet_absent_rc = Kernel::Syscalls::sys_socket(AF_INET, SOCK_STREAM, 0);
+            if (af_inet_absent_rc >= 0) {
+                (void)Kernel::Syscalls::sys_close(static_cast<uint64_t>(af_inet_absent_rc));
+            }
+            af_inet6_absent_rc = Kernel::Syscalls::sys_socket(AF_INET6, SOCK_STREAM, 0);
             (void)ServiceRegistry::mark_starting(SVC_NAME_NET_TCPIP, ServiceKind::NetStack,
                                                  SERVICE_FLAG_OPTIONAL, 0, probe->tgid());
             af_inet_down_rc = Kernel::Syscalls::sys_socket(AF_INET, SOCK_STREAM, 0);
@@ -172,8 +177,8 @@ void cmd_test_svc_mgr() noexcept {
         ServiceRegistry::reset();
 
         assert_test(generic_rc == ERR_ENOSYS && sock_rc == ERR_EAFNOSUPPORT &&
-                        net_rc == ERR_ENETDOWN && af_inet_absent_rc == ERR_EAFNOSUPPORT &&
-                        af_inet_down_rc == ERR_ENETDOWN,
+                        net_rc == ERR_ENETDOWN && af_inet_absent_rc >= 0 &&
+                        af_inet6_absent_rc == ERR_EAFNOSUPPORT && af_inet_down_rc == ERR_ENETDOWN,
                     "Missing/stopped optional services return ENOSYS, EAFNOSUPPORT, and ENETDOWN");
     }
 
