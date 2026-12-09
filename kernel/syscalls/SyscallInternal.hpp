@@ -136,6 +136,19 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 
 // Time & system information syscalls (TimeSyscalls.cpp)
 [[nodiscard]] int64_t sys_clock_gettime(uint64_t clk_id, uintptr_t user_tp) noexcept;
+[[nodiscard]] int64_t sys_getitimer(int32_t which, uintptr_t user_curr_value) noexcept;
+[[nodiscard]] int64_t sys_setitimer(int32_t which, uintptr_t user_new_value,
+                                    uintptr_t user_old_value) noexcept;
+[[nodiscard]] int64_t sys_timer_create(uint64_t clockid, uintptr_t user_sevp,
+                                       uintptr_t user_timerid) noexcept;
+[[nodiscard]] int64_t sys_timer_gettime(int32_t timerid, uintptr_t user_curr_value) noexcept;
+[[nodiscard]] int64_t sys_timer_getoverrun(int32_t timerid) noexcept;
+[[nodiscard]] int64_t sys_timer_settime(int32_t timerid, uint32_t flags, uintptr_t user_new_value,
+                                        uintptr_t user_old_value) noexcept;
+[[nodiscard]] int64_t sys_timer_delete(int32_t timerid) noexcept;
+[[nodiscard]] int64_t sys_clock_getres(uint64_t clk_id, uintptr_t user_res) noexcept;
+[[nodiscard]] int64_t sys_clock_nanosleep(uint64_t clk_id, uint32_t flags, uintptr_t user_req,
+                                          uintptr_t user_rem) noexcept;
 [[nodiscard]] int64_t sys_gettimeofday(uintptr_t user_tv, uintptr_t user_tz) noexcept;
 [[nodiscard]] int64_t sys_nanosleep(uintptr_t user_req, uintptr_t user_rem) noexcept;
 [[nodiscard]] int64_t sys_times(uintptr_t user_buf) noexcept;

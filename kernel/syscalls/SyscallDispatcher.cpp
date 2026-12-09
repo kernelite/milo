@@ -95,7 +95,16 @@ constexpr uint64_t SYS_FUTEX = 98U;
 constexpr uint64_t SYS_SET_ROBUST_LIST = 99U;
 constexpr uint64_t SYS_GET_ROBUST_LIST = 100U;
 constexpr uint64_t SYS_NANOSLEEP = 101U;
+constexpr uint64_t SYS_GETITIMER = 102U;
+constexpr uint64_t SYS_SETITIMER = 103U;
+constexpr uint64_t SYS_TIMER_CREATE = 107U;
+constexpr uint64_t SYS_TIMER_GETTIME = 108U;
+constexpr uint64_t SYS_TIMER_GETOVERRUN = 109U;
+constexpr uint64_t SYS_TIMER_SETTIME = 110U;
+constexpr uint64_t SYS_TIMER_DELETE = 111U;
 constexpr uint64_t SYS_CLOCK_GETTIME = 113U;
+constexpr uint64_t SYS_CLOCK_GETRES = 114U;
+constexpr uint64_t SYS_CLOCK_NANOSLEEP = 115U;
 constexpr uint64_t SYS_SCHED_SETPARAM = 118U;
 constexpr uint64_t SYS_SCHED_SETSCHEDULER = 119U;
 constexpr uint64_t SYS_SCHED_GETSCHEDULER = 120U;
@@ -730,6 +739,61 @@ class SyscallDispatcher : public HAL::TrapHandler {
         case SYS_CLOCK_GETTIME:
             ret_val = sys_clock_gettime(cpu.get_syscall_arg(ctx, 0U),
                                         static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_GETITIMER:
+            ret_val = sys_getitimer(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_SETITIMER:
+            ret_val = sys_setitimer(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_TIMER_CREATE:
+            ret_val = sys_timer_create(cpu.get_syscall_arg(ctx, 0U),
+                                       static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                       static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)));
+            break;
+
+        case SYS_TIMER_GETTIME:
+            ret_val = sys_timer_gettime(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_TIMER_GETOVERRUN:
+            ret_val = sys_timer_getoverrun(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))));
+            break;
+
+        case SYS_TIMER_SETTIME:
+            ret_val = sys_timer_settime(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
+                static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)));
+            break;
+
+        case SYS_TIMER_DELETE:
+            ret_val = sys_timer_delete(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))));
+            break;
+
+        case SYS_CLOCK_GETRES:
+            ret_val = sys_clock_getres(cpu.get_syscall_arg(ctx, 0U),
+                                       static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)));
+            break;
+
+        case SYS_CLOCK_NANOSLEEP:
+            ret_val = sys_clock_nanosleep(cpu.get_syscall_arg(ctx, 0U),
+                                          static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 1U)),
+                                          static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 2U)),
+                                          static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 3U)));
             break;
 
         case SYS_SCHED_YIELD:
