@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import html
 import json
 import os
@@ -232,13 +232,20 @@ def run_clang_tidy(tus: list[str], jobs: int) -> list[dict]:
         return []
 
     workers = max(1, min(jobs, len(tus)))
-    print(f" Running clang-tidy analysis on {len(tus)} translation unit(s) ({workers} worker(s))...")
+    total = len(tus)
+    print(
+        f"[LINT] Running clang-tidy analysis on {total} translation unit(s) ({workers} worker(s))...",
+        flush=True,
+    )
 
     seen: set[tuple[str, str, str, str, str, str]] = set()
     merged: list[dict] = []
+    progress_step = max(1, min(25, total // 6 if total >= 6 else 1))
 
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        for tu_diags in pool.map(lint_single_tu, tus):
+        futures = [pool.submit(lint_single_tu, tu) for tu in tus]
+        for completed, future in enumerate(as_completed(futures), start=1):
+            tu_diags = future.result()
             for diag in tu_diags:
                 key = (
                     diag["file"],
@@ -251,6 +258,11 @@ def run_clang_tidy(tus: list[str], jobs: int) -> list[dict]:
                 if key not in seen:
                     seen.add(key)
                     merged.append(diag)
+            if completed % progress_step == 0 or completed == total:
+                print(
+                    f"[LINT] {completed}/{total} translation unit(s) analyzed...",
+                    flush=True,
+                )
 
     merged.sort(key=lambda d: (d["file"], int(d["line"]), int(d["col"])))
     return merged
@@ -352,6 +364,11 @@ def main() -> None:
         default=os.cpu_count() or 4,
         help="Number of parallel clang-tidy workers.",
     )
+    parser.add_argument(
+        "--skip-format",
+        action="store_true",
+        help="Skip clang-format checks (useful when format-check already ran).",
+    )
     args = parser.parse_args()
 
     root = Path.cwd().resolve()
@@ -375,7 +392,7 @@ def main() -> None:
         format_targets = all_files
         tidy_targets = resolve_target_tus(root, None, registered_tus, all_files)
 
-    format_issues = check_clang_format(format_targets)
+    format_issues = [] if args.skip_format else check_clang_format(format_targets)
     tidy_issues = run_clang_tidy(tidy_targets, args.jobs)
     generate_reports(format_issues, tidy_issues)
 
