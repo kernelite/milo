@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
+# ==========================================================================
+# File: .github/workflows/nightly-stress.yml
+# ==========================================================================
+
+name: Nightly Stress
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: "Number of outer soak iterations"
+        required: false
+        default: "5"
+      iters:
+        description: "Inner iterations per EL0 stressor"
+        required: false
+        default: "32"
+
+jobs:
+  nightly-stress:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/${{ github.repository_owner }}/milo-ci:latest
+      options: --user root
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Build AArch64 kernel and initrd
+        run: make -j"$(nproc)" all
+
+      - name: Run QEMU EL0 soak stress loop
+        run: |
+          bash scripts/stress_harness.sh \
+            --stage soak \
+            --iterations "${{ github.event.inputs.iterations || '5' }}" \
+            --iters "${{ github.event.inputs.iters || '32' }}" \
+            --jobs 4 \
+            --timeout 90
+
+      - name: Run parallel build and process-lifecycle stress
+        run: |
+          bash scripts/stress_harness.sh \
+            --stage build \
+            --iters 16 \
+            --jobs "$(nproc)" \
+            --timeout 120
+
+      - name: Upload stress harness logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: nightly-stress-logs
+          path: build/stress-logs/
+          if-no-files-found: ignore
