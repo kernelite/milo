@@ -546,7 +546,7 @@ format-check:
 	clang-format --dry-run --Werror $(ALL_CXX_SRCS) $(DRIVER_SRCS) $(TEST_FORMAT_SRCS) $(SRCS_C) $(HDRS)
 
 lint-report: compile_commands.json
-	@python3 scripts/generate_quality_report.py -j $(NPROC) $(LINT_REPORT_FLAGS)
+	@python3 scripts/generate_quality_report.py -j $(NPROC) $(LINT_REPORT_FLAGS) $(LINT_FILES)
 
 license-check:
 	@echo "[LICENSE-CHECK] Verifying SPDX and copyright headers..."
@@ -555,7 +555,7 @@ license-check:
 quality:
 	@$(MAKE) $(if $(findstring -j,$(MAKEFLAGS)),,-j$(NPROC)) format-check license-check
 	@$(MAKE) $(if $(findstring -j,$(MAKEFLAGS)),,-j$(NPROC)) test-host
-	@$(MAKE) lint-report LINT_REPORT_FLAGS=--skip-format
+	@$(MAKE) lint-report LINT_REPORT_FLAGS="--skip-format $(LINT_REPORT_FLAGS)" LINT_FILES="$(LINT_FILES)"
 
 setup-hooks:
 	git config core.hooksPath .githooks

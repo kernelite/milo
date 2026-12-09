@@ -369,11 +369,20 @@ def main() -> None:
         action="store_true",
         help="Skip clang-format checks (useful when format-check already ran).",
     )
+    parser.add_argument(
+        "--changed-only",
+        action="store_true",
+        help="Treat passed files as incremental targets; generate a clean report if empty.",
+    )
     args = parser.parse_args()
 
     root = Path.cwd().resolve()
     if args.staged and not args.files:
         print(" No staged C/C++ files to check.")
+        return
+    if args.changed_only and not args.files:
+        print("[LINT] No changed C/C++ files to check.", flush=True)
+        generate_reports([], [])
         return
 
     all_files = get_all_cpp_files(root)
