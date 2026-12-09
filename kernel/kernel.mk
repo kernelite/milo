@@ -41,6 +41,7 @@ KERNEL_RING0_CORE_SRCS := \
     kernel/ipc/DeviceGrant.cpp \
     kernel/ipc/Endpoint.cpp \
     kernel/ipc/EventLoop.cpp \
+    kernel/ipc/Inotify.cpp \
     kernel/ipc/Pipe.cpp \
     kernel/ipc/ServiceRegistry.cpp \
     kernel/ipc/ShmRegion.cpp \

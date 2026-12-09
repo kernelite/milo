@@ -27,6 +27,7 @@ enum class HandleKind : uint8_t {
     Epoll = 8U,
     ServerProxy = 9U,
     SignalFd = 10U,
+    Inotify = 11U,
 };
 
 inline constexpr uint32_t kHandleReadOnly = 0x0000U;

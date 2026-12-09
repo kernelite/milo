@@ -357,6 +357,10 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
                                        uint64_t sigsetsize) noexcept;
 [[nodiscard]] int64_t sys_signalfd4(int32_t ufd, uintptr_t user_mask, uint64_t sizemask,
                                     uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_inotify_init1(uint32_t flags) noexcept;
+[[nodiscard]] int64_t sys_inotify_add_watch(int32_t fd, uintptr_t user_pathname,
+                                            uint32_t mask) noexcept;
+[[nodiscard]] int64_t sys_inotify_rm_watch(int32_t fd, int32_t wd) noexcept;
 [[nodiscard]] int64_t sys_timerfd_create(int32_t clockid, uint32_t flags) noexcept;
 [[nodiscard]] int64_t sys_timerfd_settime(int32_t fd, uint32_t flags, uintptr_t user_new_value,
                                           uintptr_t user_old_value) noexcept;
