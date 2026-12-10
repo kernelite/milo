@@ -340,25 +340,25 @@ def verify_full_suite(qemu: str, kernel_bin: Path, busybox_initrd: Path) -> None
         print(f"[QEMU][full-suite] PASS ({summary_line})")
 
 
-def verify_ext4(qemu: str, kernel_bin: Path, busybox_initrd: Path) -> None:
+def verify_ext4(qemu: str, kernel_bin: Path, debian_initrd: Path) -> None:
     print(f"[QEMU][ext4] Verifying standard mkfs.ext4 image on {kernel_bin}...")
     if not kernel_bin.is_file():
         raise RuntimeError(f"Missing kernel image: {kernel_bin}")
-    if not busybox_initrd.is_file():
-        raise RuntimeError(f"Missing BusyBox initrd: {busybox_initrd}")
+    if not debian_initrd.is_file():
+        raise RuntimeError(f"Missing Debian bash initrd: {debian_initrd}")
 
     with tempfile.NamedTemporaryFile(suffix=".ext4.img") as img:
         create_ext4_image(img.name)
-        cmd = build_full_qemu_cmd(qemu, kernel_bin, busybox_initrd, img.name)
+        cmd = build_full_qemu_cmd(qemu, kernel_bin, debian_initrd, img.name)
         interactions = [
-            Interaction(b"milo> ", b"sh\r"),
+            Interaction(b"milo> ", b"bash\r"),
             Interaction(
-                b"milo-sh$ ",
-                b"mkdir -p /tmp/e4 && mount -t ext4 /dev/vda /tmp/e4 && echo ext4_qemu_ok > /tmp/e4/hello.txt && cat /tmp/e4/hello.txt && ls /tmp/e4 && stat /tmp/e4/hello.txt && echo EXT4_OK\r",
+                b"milo-bash# ",
+                b'echo ext4_qemu_ok > /mnt/disk/hello.txt && read -r val < /mnt/disk/hello.txt && echo "READ:$val" && echo "LS:" /mnt/disk/*\r',
             ),
-            Interaction(b"ext4_qemu_ok"),
-            Interaction(b"EXT4_OK"),
-            Interaction(b"milo-sh$ ", b"exit\r"),
+            Interaction(b"READ:ext4_qemu_ok"),
+            Interaction(b"/mnt/disk/hello.txt"),
+            Interaction(b"milo-bash# ", b"exit\r"),
             Interaction(b"milo> "),
         ]
         out, ok, step = run_qemu_session(cmd, interactions, timeout_s=60.0)
@@ -411,7 +411,7 @@ def main() -> int:
             elif stage == "full-suite":
                 verify_full_suite(args.qemu, args.kernel, args.busybox_initrd)
             elif stage == "ext4":
-                verify_ext4(args.qemu, args.kernel, args.busybox_initrd)
+                verify_ext4(args.qemu, args.kernel, args.debian_bash_initrd)
     except Exception as exc:  # noqa: BLE001
         print(f"[QEMU] FAIL: {exc}", file=sys.stderr)
         return 1
