@@ -33,8 +33,9 @@ fetch_deb() {
     local index_file="${DEBS_DIR}/Packages_${DEBIAN_SUITE}_${DEBIAN_ARCH}.txt"
     if [ ! -f "${index_file}" ]; then
         echo "[DEBIAN-BASH] Downloading Debian ${DEBIAN_SUITE} (${DEBIAN_ARCH}) package index..."
-        curl -fsSL "${PACKAGES_INDEX_URL}" | xz -dc > "${index_file}.tmp"
-        mv "${index_file}.tmp" "${index_file}"
+        local tmp_index="${index_file}.tmp.$$"
+        curl -fsSL "${PACKAGES_INDEX_URL}" | xz -dc > "${tmp_index}"
+        mv -f "${tmp_index}" "${index_file}"
     fi
 
     local rel_path
@@ -50,8 +51,9 @@ fetch_deb() {
     fi
 
     echo "[DEBIAN-BASH] Downloading ${pkg} (${rel_path})..."
-    curl -fsSL "${DEBIAN_MIRROR}/${rel_path}" -o "${out_deb}.tmp"
-    mv "${out_deb}.tmp" "${out_deb}"
+    local tmp_deb="${out_deb}.tmp.$$"
+    curl -fsSL "${DEBIAN_MIRROR}/${rel_path}" -o "${tmp_deb}"
+    mv -f "${tmp_deb}" "${out_deb}"
 }
 
 fetch_deb "bash"

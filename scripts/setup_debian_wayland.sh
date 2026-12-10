@@ -34,8 +34,9 @@ fetch_deb() {
     local index_file="${DEBS_DIR}/Packages_${DEBIAN_SUITE}_${DEBIAN_ARCH}.txt"
     if [ ! -f "${index_file}" ]; then
         echo "[DEBIAN-WAYLAND] Downloading Debian ${DEBIAN_SUITE} (${DEBIAN_ARCH}) package index..."
-        curl -fsSL "${PACKAGES_INDEX_URL}" | xz -dc > "${index_file}.tmp"
-        mv "${index_file}.tmp" "${index_file}"
+        local tmp_index="${index_file}.tmp.$$"
+        curl -fsSL "${PACKAGES_INDEX_URL}" | xz -dc > "${tmp_index}"
+        mv -f "${tmp_index}" "${index_file}"
     fi
 
     local rel_path
@@ -51,8 +52,9 @@ fetch_deb() {
     fi
 
     echo "[DEBIAN-WAYLAND] Downloading ${pkg} (${rel_path})..."
-    curl -fsSL "${DEBIAN_MIRROR}/${rel_path}" -o "${out_deb}.tmp"
-    mv "${out_deb}.tmp" "${out_deb}"
+    local tmp_deb="${out_deb}.tmp.$$"
+    curl -fsSL "${DEBIAN_MIRROR}/${rel_path}" -o "${tmp_deb}"
+    mv -f "${tmp_deb}" "${out_deb}"
 }
 
 for pkg in wayland-utils weston libwayland-client0 libffi8 libdrm2; do
@@ -70,6 +72,7 @@ mkdir -p "${ROOTFS_DIR}/usr/bin" "${ROOTFS_DIR}/usr/lib/aarch64-linux-gnu" "${RO
 
 install -m 0755 "${EXTRACT_DIR}/usr/bin/wayland-info" "${ROOTFS_DIR}/usr/bin/wayland-info"
 install -m 0755 "${EXTRACT_DIR}/usr/bin/weston-simple-shm" "${ROOTFS_DIR}/usr/bin/weston-simple-shm"
+install -m 0755 "${EXTRACT_DIR}/usr/bin/weston-simple-damage" "${ROOTFS_DIR}/usr/bin/weston-simple-damage"
 
 # Copy glibc companion libraries (libpthread, libm, libdl, librt) needed by Wayland libs
 for lib_glob in "libpthread.so.0*" "libm.so.6*" "libdl.so.2*" "librt.so.1*"; do
