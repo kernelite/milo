@@ -117,6 +117,39 @@ def create_ext2_image(path: str, size_mb: int = 4) -> None:
     )
 
 
+def create_ext4_image(path: str, size_mb: int = 16) -> None:
+    subprocess.run(
+        ["dd", "if=/dev/zero", f"of={path}", "bs=1M", f"count={size_mb}"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        ["mkfs.ext4", "-F", "-q", path],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def create_fat32_image(path: str, total_sectors: int = 2048) -> None:
+    import struct
+
+    buf = bytearray(total_sectors * 512)
+    struct.pack_into("<3s8s", buf, 0, b"\xEB\x58\x90", b"MILO_FAT")
+    struct.pack_into("<HBHBHHBHHHII", buf, 11,
+                     512, 1, 32, 2, 0, 0, 0xF8, 0, 0, 0, 0, total_sectors)
+    struct.pack_into("<IHHIHH", buf, 36, 16, 0, 0, 2, 1, 6)
+    buf[66] = 0x29
+    struct.pack_into("<I11s8s", buf, 67, 0x12345678, b"NO NAME    ", b"FAT32   ")
+    struct.pack_into("<H", buf, 510, 0xAA55)
+    for fat_sec in (32, 48):
+        base = fat_sec * 512
+        struct.pack_into("<III", buf, base, 0x0FFFFFF8, 0x0FFFFFFF, 0x0FFFFFFF)
+    with open(path, "wb") as f:
+        f.write(buf)
+
+
 def verify_minimal(qemu: str, kernel_bin: Path, initrd: Optional[Path] = None) -> None:
     print(f"[QEMU][minimal] Booting {kernel_bin}...")
     if not kernel_bin.is_file():
@@ -325,13 +358,86 @@ def verify_full_suite(qemu: str, kernel_bin: Path, busybox_initrd: Path) -> None
         print(f"[QEMU][full-suite] PASS ({summary_line})")
 
 
+def verify_ext4(qemu: str, kernel_bin: Path, debian_initrd: Path) -> None:
+    print(f"[QEMU][ext4] Verifying standard mkfs.ext4 image on {kernel_bin}...")
+    if not kernel_bin.is_file():
+        raise RuntimeError(f"Missing kernel image: {kernel_bin}")
+    if not debian_initrd.is_file():
+        raise RuntimeError(f"Missing Debian bash initrd: {debian_initrd}")
+
+    with tempfile.NamedTemporaryFile(suffix=".ext4.img") as img:
+        create_ext4_image(img.name)
+        cmd = build_full_qemu_cmd(qemu, kernel_bin, debian_initrd, img.name)
+        interactions = [
+            Interaction(b"milo> ", b"bash\r"),
+            Interaction(
+                b"milo-bash# ",
+                b"/bin/test_milo -q && mkdir -p /tmp/cu_work /mnt/disk/cu_dir && "
+                b"echo ext4_cu_ok > /tmp/cu_work/src.txt && "
+                b"cp /tmp/cu_work/src.txt /mnt/disk/cu_dir/a.txt && "
+                b"mv /mnt/disk/cu_dir/a.txt /mnt/disk/cu_dir/b.txt && "
+                b"ls /mnt/disk/cu_dir && stat /mnt/disk/cu_dir/b.txt && "
+                b"cat /mnt/disk/cu_dir/b.txt && cat /proc/uptime && "
+                b"rm /mnt/disk/cu_dir/b.txt /tmp/cu_work/src.txt && echo EXT4_CU_OK\r",
+            ),
+            Interaction(b"test_milo summary:"),
+            Interaction(b"ext4_cu_ok"),
+            Interaction(b"EXT4_CU_OK"),
+            Interaction(b"milo-bash# ", b"exit\r"),
+            Interaction(b"milo> "),
+        ]
+        out, ok, step = run_qemu_session(cmd, interactions, timeout_s=60.0)
+        if not ok:
+            raise RuntimeError(
+                f"[ext4] Failed at step {step}/{len(interactions)}; output tail:\n{out[-2000:]}"
+            )
+        if "failed=0" not in out:
+            raise RuntimeError(f"[ext4] test_milo reported failures:\n{out[-2000:]}")
+        print("[QEMU][ext4] PASS (mkfs.ext4 + Debian coreutils ls/cp/mv/mkdir/stat/cat/rm + test_milo)")
+
+
+def verify_vfat(qemu: str, kernel_bin: Path, debian_initrd: Path) -> None:
+    print(f"[QEMU][vfat] Verifying FAT32 image with Debian coreutils on {kernel_bin}...")
+    if not kernel_bin.is_file():
+        raise RuntimeError(f"Missing kernel image: {kernel_bin}")
+    if not debian_initrd.is_file():
+        raise RuntimeError(f"Missing Debian bash initrd: {debian_initrd}")
+
+    with tempfile.NamedTemporaryFile(suffix=".vfat.img") as img:
+        create_fat32_image(img.name)
+        cmd = build_full_qemu_cmd(qemu, kernel_bin, debian_initrd, img.name)
+        interactions = [
+            Interaction(b"milo> ", b"bash\r"),
+            Interaction(
+                b"milo-bash# ",
+                b"mkdir -p /tmp/vfat_mnt && mount -t vfat /dev/vda /tmp/vfat_mnt && "
+                b"mkdir -p /tmp/vfat_mnt/sub && echo vfat_cu_ok > /tmp/vfat_mnt/sub/a.txt && "
+                b"cp /tmp/vfat_mnt/sub/a.txt /tmp/vfat_mnt/sub/b.txt && "
+                b"mv /tmp/vfat_mnt/sub/b.txt /tmp/vfat_mnt/sub/c.txt && "
+                b"ls /tmp/vfat_mnt/sub && stat /tmp/vfat_mnt/sub/c.txt && "
+                b"cat /tmp/vfat_mnt/sub/c.txt && rm /tmp/vfat_mnt/sub/a.txt /tmp/vfat_mnt/sub/c.txt && "
+                b"umount /tmp/vfat_mnt && echo VFAT_CU_OK\r",
+            ),
+            Interaction(b"vfat_cu_ok"),
+            Interaction(b"VFAT_CU_OK"),
+            Interaction(b"milo-bash# ", b"exit\r"),
+            Interaction(b"milo> "),
+        ]
+        out, ok, step = run_qemu_session(cmd, interactions, timeout_s=60.0)
+        if not ok:
+            raise RuntimeError(
+                f"[vfat] Failed at step {step}/{len(interactions)}; output tail:\n{out[-2000:]}"
+            )
+        print("[QEMU][vfat] PASS (FAT32 mount -t vfat + Debian coreutils verified)")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Automated QEMU verification for Milo microkernel workloads."
     )
     parser.add_argument(
         "--stage",
-        choices=("all", "minimal", "slim-desktop", "debian-bash", "full-suite"),
+        choices=("all", "minimal", "slim-desktop", "debian-bash", "full-suite", "ext4", "vfat"),
         default="all",
         help="Verification stage to run (default: all).",
     )
@@ -351,7 +457,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     stages = (
-        ("minimal", "slim-desktop", "debian-bash", "full-suite")
+        ("minimal", "slim-desktop", "debian-bash", "full-suite", "ext4", "vfat")
         if args.stage == "all"
         else (args.stage,)
     )
@@ -366,6 +472,10 @@ def main() -> int:
                 verify_debian_bash(args.qemu, args.kernel, args.debian_bash_initrd)
             elif stage == "full-suite":
                 verify_full_suite(args.qemu, args.kernel, args.busybox_initrd)
+            elif stage == "ext4":
+                verify_ext4(args.qemu, args.kernel, args.debian_bash_initrd)
+            elif stage == "vfat":
+                verify_vfat(args.qemu, args.kernel, args.debian_bash_initrd)
     except Exception as exc:  # noqa: BLE001
         print(f"[QEMU] FAIL: {exc}", file=sys.stderr)
         return 1

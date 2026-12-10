@@ -5,7 +5,10 @@
 #if MILO_ENABLE_EXT2
 #include "fs/ext2/ext2.hpp"
 #endif
+#include "fs/procfs/procfs.hpp"
+#include "fs/sysfs/sysfs.hpp"
 #include "fs/tmpfs/tmpfs.hpp"
+#include "fs/vfat/vfat.hpp"
 #include "hal/platform.hpp"
 #include "ipc/Pipe.hpp"
 #include "syscalls/SyscallInternal.hpp"
@@ -1233,8 +1236,10 @@ int64_t sys_statx(int32_t dirfd, uintptr_t user_pathname, uint64_t flags, uint32
     if (user_statxbuf == 0U) {
         return ERR_EFAULT;
     }
+    constexpr uint64_t kAtNoAutomount = 0x0800ULL;
     constexpr uint64_t kAtStatxSyncMask = 0x6000ULL;
-    if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | kAtStatxSyncMask)) != 0ULL) {
+    if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | kAtNoAutomount | kAtStatxSyncMask)) !=
+        0ULL) {
         return ERR_EINVAL;
     }
 
@@ -1816,13 +1821,28 @@ int64_t sys_mount(uintptr_t /*user_source*/, uintptr_t user_target, uintptr_t us
     int32_t create_rc = ERR_ENODEV;
     if (fs_sv == "tmpfs") {
         create_rc = Kernel::FS::tmpfs_create_sb(&sb);
-    } else if (fs_sv == "ext2") {
+    } else if (fs_sv == "proc" || fs_sv == "procfs") {
+        create_rc = Kernel::FS::procfs_create_sb(&sb);
+    } else if (fs_sv == "sysfs") {
+        create_rc = Kernel::FS::sysfs_create_sb(&sb);
+    } else if (fs_sv == "vfat" || fs_sv == "msdos") {
+#if MILO_ENABLE_VIRTIO_BLK
+        auto* const blk = HAL::Platform::primary_block_device();
+        if (blk == nullptr) {
+            return ERR_ENODEV;
+        }
+        create_rc = Kernel::FS::vfat_create_sb(blk, &sb);
+#else
+        return ERR_ENODEV;
+#endif
+    } else if (fs_sv == "ext2" || fs_sv == "ext4") {
 #if MILO_ENABLE_EXT2
         auto* const blk = HAL::Platform::primary_block_device();
         if (blk == nullptr) {
             return ERR_ENODEV;
         }
-        create_rc = Kernel::FS::ext2_create_sb(blk, &sb);
+        create_rc = (fs_sv == "ext4") ? Kernel::FS::ext4_create_sb(blk, &sb, flags_u32)
+                                      : Kernel::FS::ext2_create_sb(blk, &sb, flags_u32);
 #else
         return ERR_ENODEV;
 #endif

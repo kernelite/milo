@@ -1830,4 +1830,53 @@ void vfs_sync_all() noexcept {
     }
 }
 
+size_t vfs_format_mounts(char* buf, size_t cap) noexcept {
+    if (buf == nullptr || cap == 0U) {
+        return 0U;
+    }
+    size_t pos = 0U;
+    auto append_sv = [&](StringView sv) noexcept {
+        for (size_t i = 0U; i < sv.size() && pos + 1U < cap; ++i) {
+            buf[pos++] = sv[i];
+        }
+    };
+
+    for (const auto& mnt : g_vfs.mounts) {
+        if (!mnt.is_active() || mnt.get_sb() == nullptr) {
+            continue;
+        }
+        const char* fs_type = mnt.get_sb()->get_fs_type();
+        if (fs_type == nullptr || fs_type[0] == '\0') {
+            fs_type = "unknown";
+        }
+        const StringView fs_sv(fs_type);
+
+        // Reconstruct mountpoint path by walking Dentry::get_parent()
+        const Dentry* stack[16]{};
+        size_t depth = 0U;
+        const Dentry* cur = mnt.get_mountpoint();
+        while (cur != nullptr && cur->get_parent() != nullptr && cur->get_parent() != cur &&
+               depth < 16U) {
+            stack[depth++] = cur;
+            cur = cur->get_parent();
+        }
+
+        append_sv(fs_sv);
+        append_sv(" ");
+        if (depth == 0U) {
+            append_sv("/");
+        } else {
+            for (size_t idx = depth; idx > 0U; --idx) {
+                append_sv("/");
+                append_sv(stack[idx - 1U]->name_view());
+            }
+        }
+        append_sv(" ");
+        append_sv(fs_sv);
+        append_sv(mnt.get_sb()->is_read_only() ? " ro 0 0\n" : " rw 0 0\n");
+    }
+    buf[pos] = '\0';
+    return pos;
+}
+
 } // namespace Kernel::FS

@@ -16,6 +16,18 @@ constexpr size_t kMaxBlockGroups = 128U;
 constexpr uint32_t kDirectBlocks = 12U;
 constexpr uint32_t kSinglyIndirectIdx = 12U;
 constexpr uint32_t kDoublyIndirectIdx = 13U;
+constexpr uint16_t kMaxExtentDepth = 5U;
+constexpr uint16_t kMaxInodeExtents = 4U;
+constexpr uint16_t kUnwrittenExtentFlag = 32768U;
+
+constexpr uint32_t kSupportedExt4Incompat = kExt2FeatIncompatFiletype | kExt4FeatIncompatExtents |
+                                            kExt4FeatIncompat64Bit | kExt4FeatIncompatFlexBg |
+                                            kExt4FeatIncompatCsumSeed;
+
+constexpr uint32_t kSupportedExt4RoCompat =
+    kExt2FeatRoCompatSparseSuper | kExt2FeatRoCompatLargeFile | kExt4FeatRoCompatHugeFile |
+    kExt4FeatRoCompatGdtCsum | kExt4FeatRoCompatDirNlink | kExt4FeatRoCompatExtraIsize |
+    kExt4FeatRoCompatMetadataCsum;
 
 [[nodiscard]] constexpr uint32_t ext2_ft_to_vfs_type(uint8_t ft) noexcept {
     switch (ft) {
@@ -74,25 +86,185 @@ class Ext2Filesystem final {
     Ext2Filesystem& operator=(Ext2Filesystem&&) = delete;
 
     [[nodiscard]] bool is_active() const noexcept { return m_active; }
+    [[nodiscard]] bool is_ext4() const noexcept { return m_is_ext4; }
+    [[nodiscard]] bool has_extents() const noexcept { return m_has_extents; }
+    [[nodiscard]] bool is_64bit() const noexcept { return m_is_64bit; }
     [[nodiscard]] uint32_t block_size() const noexcept { return m_block_size; }
+
+    [[nodiscard]] uint64_t total_blocks() const noexcept {
+        const uint64_t hi =
+            m_is_64bit ? (static_cast<uint64_t>(m_sb.s_blocks_count_hi) << 32U) : 0U;
+        return hi | m_sb.s_blocks_count;
+    }
+
+    [[nodiscard]] uint64_t total_free_blocks() const noexcept {
+        const uint64_t hi =
+            m_is_64bit ? (static_cast<uint64_t>(m_sb.s_free_blocks_count_hi) << 32U) : 0U;
+        return hi | m_sb.s_free_blocks_count;
+    }
+
+    [[nodiscard]] uint64_t total_r_blocks() const noexcept {
+        const uint64_t hi =
+            m_is_64bit ? (static_cast<uint64_t>(m_sb.s_r_blocks_count_hi) << 32U) : 0U;
+        return hi | m_sb.s_r_blocks_count;
+    }
+
+    void add_free_blocks(int64_t delta) noexcept {
+        const int64_t next = static_cast<int64_t>(total_free_blocks()) + delta;
+        const uint64_t clamped = (next > 0) ? static_cast<uint64_t>(next) : 0U;
+        m_sb.s_free_blocks_count = static_cast<uint32_t>(clamped);
+        if (m_is_64bit) {
+            m_sb.s_free_blocks_count_hi = static_cast<uint32_t>(clamped >> 32U);
+        }
+    }
+
+    [[nodiscard]] uint64_t bg_block_bitmap(uint32_t grp) const noexcept {
+        const uint64_t hi =
+            m_is_64bit ? (static_cast<uint64_t>(m_bgdt[grp].bg_block_bitmap_hi) << 32U) : 0U;
+        return hi | m_bgdt[grp].bg_block_bitmap_lo;
+    }
+
+    [[nodiscard]] uint64_t bg_inode_bitmap(uint32_t grp) const noexcept {
+        const uint64_t hi =
+            m_is_64bit ? (static_cast<uint64_t>(m_bgdt[grp].bg_inode_bitmap_hi) << 32U) : 0U;
+        return hi | m_bgdt[grp].bg_inode_bitmap_lo;
+    }
+
+    [[nodiscard]] uint64_t bg_inode_table(uint32_t grp) const noexcept {
+        const uint64_t hi =
+            m_is_64bit ? (static_cast<uint64_t>(m_bgdt[grp].bg_inode_table_hi) << 32U) : 0U;
+        return hi | m_bgdt[grp].bg_inode_table_lo;
+    }
+
+    [[nodiscard]] uint32_t bg_free_blocks(uint32_t grp) const noexcept {
+        const uint32_t hi =
+            m_is_64bit ? (static_cast<uint32_t>(m_bgdt[grp].bg_free_blocks_count_hi) << 16U) : 0U;
+        return hi | m_bgdt[grp].bg_free_blocks_count_lo;
+    }
+
+    void bg_add_free_blocks(uint32_t grp, int32_t delta) noexcept {
+        const int64_t next = static_cast<int64_t>(bg_free_blocks(grp)) + delta;
+        const uint32_t clamped = (next > 0) ? static_cast<uint32_t>(next) : 0U;
+        m_bgdt[grp].bg_free_blocks_count_lo = static_cast<uint16_t>(clamped);
+        if (m_is_64bit) {
+            m_bgdt[grp].bg_free_blocks_count_hi = static_cast<uint16_t>(clamped >> 16U);
+        }
+    }
+
+    [[nodiscard]] uint32_t bg_free_inodes(uint32_t grp) const noexcept {
+        const uint32_t hi =
+            m_is_64bit ? (static_cast<uint32_t>(m_bgdt[grp].bg_free_inodes_count_hi) << 16U) : 0U;
+        return hi | m_bgdt[grp].bg_free_inodes_count_lo;
+    }
+
+    void bg_add_free_inodes(uint32_t grp, int32_t delta) noexcept {
+        const int64_t next = static_cast<int64_t>(bg_free_inodes(grp)) + delta;
+        const uint32_t clamped = (next > 0) ? static_cast<uint32_t>(next) : 0U;
+        m_bgdt[grp].bg_free_inodes_count_lo = static_cast<uint16_t>(clamped);
+        if (m_is_64bit) {
+            m_bgdt[grp].bg_free_inodes_count_hi = static_cast<uint16_t>(clamped >> 16U);
+        }
+    }
+
+    void bg_add_used_dirs(uint32_t grp, int32_t delta) noexcept {
+        const uint32_t hi =
+            m_is_64bit ? (static_cast<uint32_t>(m_bgdt[grp].bg_used_dirs_count_hi) << 16U) : 0U;
+        const int64_t next = static_cast<int64_t>(hi | m_bgdt[grp].bg_used_dirs_count_lo) + delta;
+        const uint32_t clamped = (next > 0) ? static_cast<uint32_t>(next) : 0U;
+        m_bgdt[grp].bg_used_dirs_count_lo = static_cast<uint16_t>(clamped);
+        if (m_is_64bit) {
+            m_bgdt[grp].bg_used_dirs_count_hi = static_cast<uint16_t>(clamped >> 16U);
+        }
+    }
+
+    [[nodiscard]] static uint64_t inode_get_size(const Ext2DiskInode& disk) noexcept {
+        if ((disk.i_mode & kModeTypeMask) == kModeReg) {
+            return (static_cast<uint64_t>(disk.i_dir_acl) << 32U) | disk.i_size;
+        }
+        return disk.i_size;
+    }
+
+    static void inode_set_size(Ext2DiskInode& disk, uint64_t size) noexcept {
+        disk.i_size = static_cast<uint32_t>(size);
+        if ((disk.i_mode & kModeTypeMask) == kModeReg) {
+            disk.i_dir_acl = static_cast<uint32_t>(size >> 32U);
+        }
+    }
+
+    [[nodiscard]] uint64_t inode_get_512_sectors(const Ext2DiskInode& disk) const noexcept {
+        uint16_t hi = 0U;
+        std::memcpy(&hi, disk.i_osd2, sizeof(hi));
+        const uint64_t raw = (static_cast<uint64_t>(hi) << 32U) | disk.i_blocks;
+        if ((disk.i_flags & kExt4HugeFileFl) != 0U) {
+            return raw * sectors_per_block();
+        }
+        return raw;
+    }
+
+    void inode_add_fs_blocks(Ext2DiskInode& disk, uint64_t fs_blocks) const noexcept {
+        uint16_t hi = 0U;
+        std::memcpy(&hi, disk.i_osd2, sizeof(hi));
+        const uint64_t cur = (static_cast<uint64_t>(hi) << 32U) | disk.i_blocks;
+        const uint64_t delta = ((disk.i_flags & kExt4HugeFileFl) != 0U)
+                                   ? fs_blocks
+                                   : (fs_blocks * sectors_per_block());
+        const uint64_t next = cur + delta;
+        disk.i_blocks = static_cast<uint32_t>(next);
+        const auto next_hi = static_cast<uint16_t>(next >> 32U);
+        std::memcpy(disk.i_osd2, &next_hi, sizeof(next_hi));
+    }
+
+    void inode_sub_fs_blocks(Ext2DiskInode& disk, uint64_t fs_blocks) const noexcept {
+        uint16_t hi = 0U;
+        std::memcpy(&hi, disk.i_osd2, sizeof(hi));
+        const uint64_t cur = (static_cast<uint64_t>(hi) << 32U) | disk.i_blocks;
+        const uint64_t delta = ((disk.i_flags & kExt4HugeFileFl) != 0U)
+                                   ? fs_blocks
+                                   : (fs_blocks * sectors_per_block());
+        const uint64_t next = (cur > delta) ? (cur - delta) : 0U;
+        disk.i_blocks = static_cast<uint32_t>(next);
+        const auto next_hi = static_cast<uint16_t>(next >> 32U);
+        std::memcpy(disk.i_osd2, &next_hi, sizeof(next_hi));
+    }
+
+    void init_inode_extents(Ext2DiskInode& disk) const noexcept {
+        if (!m_has_extents) {
+            return;
+        }
+        disk.i_flags |= kExt4ExtentsFl;
+        std::memset(disk.i_block, 0, sizeof(disk.i_block));
+        const Ext4ExtentHeader hdr{
+            .eh_magic = kExt4ExtentMagic,
+            .eh_entries = 0U,
+            .eh_max = kMaxInodeExtents,
+            .eh_depth = 0U,
+            .eh_generation = 0U,
+        };
+        std::memcpy(disk.i_block, &hdr, sizeof(hdr));
+    }
 
     void reset() noexcept {
         m_dev = nullptr;
         m_sb = Ext2Superblock{};
         for (auto& desc : m_bgdt) {
-            desc = Ext2BlockGroupDesc{};
+            desc = Ext4BlockGroupDesc{};
         }
         m_block_size = 1024U;
         m_inode_size = 128U;
+        m_desc_size = 32U;
         m_group_count = 0U;
         m_ptrs_per_block = 256U;
         m_bgdt_start_block = 2U;
+        m_is_ext4 = false;
+        m_has_extents = false;
+        m_is_64bit = false;
         m_sb_dirty = false;
         m_bgdt_dirty = false;
         m_active = false;
     }
 
-    [[nodiscard]] int32_t mount_device(Kernel::Drivers::Block::BlockDevice* dev) noexcept {
+    [[nodiscard]] int32_t mount_device(Kernel::Drivers::Block::BlockDevice* dev,
+                                       uint32_t mount_flags = 0U) noexcept {
         if (dev == nullptr) {
             return kEinval;
         }
@@ -115,7 +287,30 @@ class Ext2Filesystem final {
 
         if (m_sb.s_magic != kExt2SuperMagic || m_sb.s_log_block_size > 2U ||
             m_sb.s_blocks_per_group == 0U || m_sb.s_inodes_per_group == 0U ||
-            m_sb.s_blocks_count == 0U || m_sb.s_inodes_count == 0U) {
+            m_sb.s_inodes_count == 0U) {
+            reset();
+            return kEinval;
+        }
+
+        if (m_sb.s_rev_level >= 1U) {
+            if ((m_sb.s_feature_incompat & ~kSupportedExt4Incompat) != 0U) {
+                reset();
+                return kEopnotsupp;
+            }
+            if ((m_sb.s_feature_ro_compat & ~kSupportedExt4RoCompat) != 0U &&
+                (mount_flags & Kernel::UAPI::MS_RDONLY) == 0U) {
+                reset();
+                return kErofs;
+            }
+            m_is_64bit = (m_sb.s_feature_incompat & kExt4FeatIncompat64Bit) != 0U;
+            m_has_extents = (m_sb.s_feature_incompat & kExt4FeatIncompatExtents) != 0U;
+            m_is_ext4 = m_has_extents || m_is_64bit ||
+                        ((m_sb.s_feature_incompat & kExt4FeatIncompatFlexBg) != 0U) ||
+                        ((m_sb.s_feature_ro_compat & kExt4FeatRoCompatHugeFile) != 0U);
+        }
+
+        const uint64_t blocks_cnt = total_blocks();
+        if (blocks_cnt == 0U) {
             reset();
             return kEinval;
         }
@@ -124,31 +319,47 @@ class Ext2Filesystem final {
         m_ptrs_per_block = static_cast<uint32_t>(m_block_size / sizeof(uint32_t));
         m_inode_size =
             (m_sb.s_rev_level >= 1U && m_sb.s_inode_size >= 128U) ? m_sb.s_inode_size : 128U;
-        m_group_count =
-            (m_sb.s_blocks_count + m_sb.s_blocks_per_group - 1U) / m_sb.s_blocks_per_group;
-        if (m_group_count == 0U || m_group_count > kMaxBlockGroups) {
+        if (m_inode_size > m_block_size || (m_block_size % m_inode_size) != 0U) {
             reset();
             return kEinval;
         }
 
+        m_desc_size = (m_is_64bit && m_sb.s_desc_size >= 64U) ? m_sb.s_desc_size : 32U;
+        if (m_desc_size < 32U || m_desc_size > 256U || (m_block_size % m_desc_size) != 0U) {
+            reset();
+            return kEinval;
+        }
+
+        const uint64_t groups_u64 =
+            (blocks_cnt + m_sb.s_blocks_per_group - 1U) / m_sb.s_blocks_per_group;
+        if (groups_u64 == 0U || groups_u64 > kMaxBlockGroups) {
+            reset();
+            return kEinval;
+        }
+        m_group_count = static_cast<uint32_t>(groups_u64);
+
         m_bgdt_start_block = (m_block_size == 1024U) ? 2U : 1U;
 
-        const size_t bgdt_bytes = static_cast<size_t>(m_group_count) * sizeof(Ext2BlockGroupDesc);
-        const uint32_t bgdt_blocks =
-            static_cast<uint32_t>((bgdt_bytes + m_block_size - 1U) / m_block_size);
+        const uint32_t descs_per_block = m_block_size / m_desc_size;
+        const size_t copy_sz =
+            (m_desc_size < sizeof(Ext4BlockGroupDesc)) ? m_desc_size : sizeof(Ext4BlockGroupDesc);
 
         uint8_t block_buf[kExt2MaxBlockSize]{};
-        auto* const raw_bgdt = reinterpret_cast<uint8_t*>(m_bgdt);
-        for (uint32_t i = 0U; i < bgdt_blocks; ++i) {
-            const int32_t rc = read_block(m_bgdt_start_block + i, block_buf);
-            if (rc != kOk) {
-                reset();
-                return rc;
+        uint32_t loaded_blk = UINT32_MAX;
+        for (uint32_t grp = 0U; grp < m_group_count; ++grp) {
+            const uint32_t blk_idx = grp / descs_per_block;
+            const uint32_t slot = grp % descs_per_block;
+            if (blk_idx != loaded_blk) {
+                const int32_t rc = read_block(m_bgdt_start_block + blk_idx, block_buf);
+                if (rc != kOk) {
+                    reset();
+                    return rc;
+                }
+                loaded_blk = blk_idx;
             }
-            const size_t off = static_cast<size_t>(i) * m_block_size;
-            const size_t rem = bgdt_bytes - off;
-            const size_t chunk = (rem < m_block_size) ? rem : m_block_size;
-            std::memcpy(raw_bgdt + off, block_buf, chunk);
+            m_bgdt[grp] = Ext4BlockGroupDesc{};
+            std::memcpy(&m_bgdt[grp], block_buf + (static_cast<size_t>(slot) * m_desc_size),
+                        copy_sz);
         }
 
         return kOk;
@@ -179,8 +390,8 @@ class Ext2Filesystem final {
         return (ino > 0U) ? ((ino - 1U) / m_sb.s_inodes_per_group) : 0U;
     }
 
-    [[nodiscard]] int32_t read_block(uint32_t block_no, void* dst) const noexcept {
-        if (!m_active || m_dev == nullptr || dst == nullptr || block_no >= m_sb.s_blocks_count) {
+    [[nodiscard]] int32_t read_block(uint64_t block_no, void* dst) const noexcept {
+        if (!m_active || m_dev == nullptr || dst == nullptr || block_no >= total_blocks()) {
             return kEio;
         }
         const size_t sec_size = m_dev->sector_size();
@@ -188,12 +399,12 @@ class Ext2Filesystem final {
             return kEio;
         }
         const size_t sectors_per_block = m_block_size / sec_size;
-        const uint64_t start_lba = static_cast<uint64_t>(block_no) * sectors_per_block;
+        const uint64_t start_lba = block_no * sectors_per_block;
         return (m_dev->read_sectors(start_lba, sectors_per_block, dst) == 0) ? kOk : kEio;
     }
 
-    [[nodiscard]] int32_t write_block(uint32_t block_no, const void* src) const noexcept {
-        if (!m_active || m_dev == nullptr || src == nullptr || block_no >= m_sb.s_blocks_count) {
+    [[nodiscard]] int32_t write_block(uint64_t block_no, const void* src) const noexcept {
+        if (!m_active || m_dev == nullptr || src == nullptr || block_no >= total_blocks()) {
             return kEio;
         }
         const size_t sec_size = m_dev->sector_size();
@@ -201,7 +412,7 @@ class Ext2Filesystem final {
             return kEio;
         }
         const size_t sectors_per_block = m_block_size / sec_size;
-        const uint64_t start_lba = static_cast<uint64_t>(block_no) * sectors_per_block;
+        const uint64_t start_lba = block_no * sectors_per_block;
         return (m_dev->write_sectors(start_lba, sectors_per_block, src) == 0) ? kOk : kEio;
     }
 
@@ -217,11 +428,12 @@ class Ext2Filesystem final {
 
         for (uint32_t offset = 0U; offset < m_group_count; ++offset) {
             const uint32_t grp = (start_group + offset) % m_group_count;
-            if (m_bgdt[grp].bg_free_inodes_count == 0U) {
+            if (bg_free_inodes(grp) == 0U) {
                 continue;
             }
 
-            const int32_t rrc = read_block(m_bgdt[grp].bg_inode_bitmap, bitmap);
+            const uint64_t ibitmap_blk = bg_inode_bitmap(grp);
+            const int32_t rrc = read_block(ibitmap_blk, bitmap);
             if (rrc != kOk) {
                 return rrc;
             }
@@ -241,14 +453,14 @@ class Ext2Filesystem final {
                 const uint8_t mask = static_cast<uint8_t>(1U << (bit % 8U));
                 if ((bitmap[byte_idx] & mask) == 0U) {
                     bitmap[byte_idx] |= mask;
-                    const int32_t wrc = write_block(m_bgdt[grp].bg_inode_bitmap, bitmap);
+                    const int32_t wrc = write_block(ibitmap_blk, bitmap);
                     if (wrc != kOk) {
                         return wrc;
                     }
 
-                    --m_bgdt[grp].bg_free_inodes_count;
+                    bg_add_free_inodes(grp, -1);
                     if (is_dir) {
-                        ++m_bgdt[grp].bg_used_dirs_count;
+                        bg_add_used_dirs(grp, 1);
                     }
                     --m_sb.s_free_inodes_count;
                     m_bgdt_dirty = true;
@@ -276,7 +488,8 @@ class Ext2Filesystem final {
         }
 
         uint8_t bitmap[kExt2MaxBlockSize]{};
-        const int32_t rrc = read_block(m_bgdt[grp].bg_inode_bitmap, bitmap);
+        const uint64_t ibitmap_blk = bg_inode_bitmap(grp);
+        const int32_t rrc = read_block(ibitmap_blk, bitmap);
         if (rrc != kOk) {
             return rrc;
         }
@@ -288,14 +501,14 @@ class Ext2Filesystem final {
         }
 
         bitmap[byte_idx] = static_cast<uint8_t>(bitmap[byte_idx] & ~static_cast<uint32_t>(mask));
-        const int32_t wrc = write_block(m_bgdt[grp].bg_inode_bitmap, bitmap);
+        const int32_t wrc = write_block(ibitmap_blk, bitmap);
         if (wrc != kOk) {
             return wrc;
         }
 
-        ++m_bgdt[grp].bg_free_inodes_count;
-        if (is_dir && m_bgdt[grp].bg_used_dirs_count > 0U) {
-            --m_bgdt[grp].bg_used_dirs_count;
+        bg_add_free_inodes(grp, 1);
+        if (is_dir) {
+            bg_add_used_dirs(grp, -1);
         }
         ++m_sb.s_free_inodes_count;
         m_bgdt_dirty = true;
@@ -315,8 +528,7 @@ class Ext2Filesystem final {
         }
 
         const uint64_t byte_offset = static_cast<uint64_t>(local_idx) * m_inode_size;
-        const uint32_t block_no =
-            m_bgdt[grp].bg_inode_table + static_cast<uint32_t>(byte_offset / m_block_size);
+        const uint64_t block_no = bg_inode_table(grp) + (byte_offset / m_block_size);
         const size_t offset_in_block = static_cast<size_t>(byte_offset % m_block_size);
 
         uint8_t block_buf[kExt2MaxBlockSize]{};
@@ -329,8 +541,8 @@ class Ext2Filesystem final {
         return kOk;
     }
 
-    [[nodiscard]] int32_t write_disk_inode(uint32_t ino,
-                                           const Ext2DiskInode& disk_inode) const noexcept {
+    [[nodiscard]] int32_t write_disk_inode(uint32_t ino, const Ext2DiskInode& disk_inode,
+                                           bool is_new = false) const noexcept {
         if (!m_active || ino == 0U || ino > m_sb.s_inodes_count) {
             return kEinval;
         }
@@ -342,8 +554,7 @@ class Ext2Filesystem final {
         }
 
         const uint64_t byte_offset = static_cast<uint64_t>(local_idx) * m_inode_size;
-        const uint32_t block_no =
-            m_bgdt[grp].bg_inode_table + static_cast<uint32_t>(byte_offset / m_block_size);
+        const uint64_t block_no = bg_inode_table(grp) + (byte_offset / m_block_size);
         const size_t offset_in_block = static_cast<size_t>(byte_offset % m_block_size);
 
         uint8_t block_buf[kExt2MaxBlockSize]{};
@@ -352,16 +563,675 @@ class Ext2Filesystem final {
             return rrc;
         }
 
+        if (is_new && m_inode_size > sizeof(Ext2DiskInode)) {
+            std::memset(block_buf + offset_in_block, 0, m_inode_size);
+            if ((m_sb.s_feature_ro_compat & kExt4FeatRoCompatExtraIsize) != 0U &&
+                m_inode_size >= 160U) {
+                const uint16_t want = m_sb.s_want_extra_isize;
+                const uint16_t extra_sz =
+                    (want >= 32U && (128U + want) <= m_inode_size) ? want : 32U;
+                std::memcpy(block_buf + offset_in_block + 128U, &extra_sz, sizeof(extra_sz));
+            }
+        }
         std::memcpy(block_buf + offset_in_block, &disk_inode, sizeof(Ext2DiskInode));
         return write_block(block_no, block_buf);
     }
 
+    [[nodiscard]] static uint64_t extent_pblk(const Ext4Extent& e) noexcept {
+        return (static_cast<uint64_t>(e.ee_start_hi) << 32U) | e.ee_start_lo;
+    }
+
+    static void extent_set_pblk(Ext4Extent& e, uint64_t pblk) noexcept {
+        e.ee_start_lo = static_cast<uint32_t>(pblk);
+        e.ee_start_hi = static_cast<uint16_t>(pblk >> 32U);
+    }
+
+    [[nodiscard]] static uint16_t extent_len(const Ext4Extent& e) noexcept {
+        return (e.ee_len > kUnwrittenExtentFlag)
+                   ? static_cast<uint16_t>(e.ee_len - kUnwrittenExtentFlag)
+                   : e.ee_len;
+    }
+
+    [[nodiscard]] static bool extent_is_unwritten(const Ext4Extent& e) noexcept {
+        return e.ee_len > kUnwrittenExtentFlag;
+    }
+
+    [[nodiscard]] static uint64_t idx_leaf(const Ext4ExtentIdx& idx) noexcept {
+        return (static_cast<uint64_t>(idx.ei_leaf_hi) << 32U) | idx.ei_leaf_lo;
+    }
+
+    static void idx_set_leaf(Ext4ExtentIdx& idx, uint64_t pblk) noexcept {
+        idx.ei_leaf_lo = static_cast<uint32_t>(pblk);
+        idx.ei_leaf_hi = static_cast<uint16_t>(pblk >> 32U);
+    }
+
+    [[nodiscard]] uint16_t max_extents_per_block() const noexcept {
+        return static_cast<uint16_t>((m_block_size - sizeof(Ext4ExtentHeader)) /
+                                     sizeof(Ext4Extent));
+    }
+
+    [[nodiscard]] int32_t extent_lookup(const Ext2DiskInode& disk_inode, uint32_t logical_blk,
+                                        uint64_t& out_phys_blk,
+                                        bool& out_unwritten) const noexcept {
+        out_phys_blk = 0U;
+        out_unwritten = false;
+
+        Ext4ExtentHeader hdr{};
+        std::memcpy(&hdr, disk_inode.i_block, sizeof(hdr));
+        if (hdr.eh_magic != kExt4ExtentMagic || hdr.eh_entries > hdr.eh_max ||
+            hdr.eh_max > kMaxInodeExtents || hdr.eh_depth > kMaxExtentDepth) {
+            return kEio;
+        }
+
+        uint8_t node_buf[kExt2MaxBlockSize]{};
+        const uint8_t* cur_node = reinterpret_cast<const uint8_t*>(disk_inode.i_block);
+        uint16_t depth = hdr.eh_depth;
+
+        while (depth > 0U) {
+            const auto* const idxs =
+                reinterpret_cast<const Ext4ExtentIdx*>(cur_node + sizeof(Ext4ExtentHeader));
+            uint16_t chosen = 0U;
+            bool found = false;
+            for (uint16_t i = 0U; i < hdr.eh_entries; ++i) {
+                Ext4ExtentIdx idx{};
+                std::memcpy(&idx, &idxs[i], sizeof(idx));
+                if (idx.ei_block <= logical_blk) {
+                    chosen = i;
+                    found = true;
+                } else {
+                    break;
+                }
+            }
+            if (!found) {
+                return kOk;
+            }
+
+            Ext4ExtentIdx chosen_idx{};
+            std::memcpy(&chosen_idx, &idxs[chosen], sizeof(chosen_idx));
+            const uint64_t child_blk = idx_leaf(chosen_idx);
+            const int32_t rrc = read_block(child_blk, node_buf);
+            if (rrc != kOk) {
+                return rrc;
+            }
+
+            std::memcpy(&hdr, node_buf, sizeof(hdr));
+            if (hdr.eh_magic != kExt4ExtentMagic || hdr.eh_entries > hdr.eh_max ||
+                hdr.eh_max > max_extents_per_block() || hdr.eh_depth != depth - 1U) {
+                return kEio;
+            }
+            cur_node = node_buf;
+            depth = hdr.eh_depth;
+        }
+
+        const auto* const exts =
+            reinterpret_cast<const Ext4Extent*>(cur_node + sizeof(Ext4ExtentHeader));
+        for (uint16_t i = 0U; i < hdr.eh_entries; ++i) {
+            Ext4Extent ext{};
+            std::memcpy(&ext, &exts[i], sizeof(ext));
+            const uint16_t len = extent_len(ext);
+            if (len == 0U) {
+                continue;
+            }
+            if (logical_blk >= ext.ee_block &&
+                static_cast<uint64_t>(logical_blk) < static_cast<uint64_t>(ext.ee_block) + len) {
+                out_phys_blk = extent_pblk(ext) + (logical_blk - ext.ee_block);
+                out_unwritten = extent_is_unwritten(ext);
+                return kOk;
+            }
+        }
+        return kOk;
+    }
+
+    [[nodiscard]] int32_t extent_insert(uint32_t pref_grp, Ext2DiskInode& disk_inode,
+                                        uint32_t logical_blk, uint64_t phys_blk,
+                                        uint64_t& meta_blocks_added) noexcept {
+        struct PathEntry {
+            uint64_t blk_no{0U}; // 0 == root inside disk_inode.i_block
+            uint16_t chosen_idx{0U};
+        };
+
+        Ext4ExtentHeader root_hdr{};
+        std::memcpy(&root_hdr, disk_inode.i_block, sizeof(root_hdr));
+        if (root_hdr.eh_magic != kExt4ExtentMagic || root_hdr.eh_entries > root_hdr.eh_max ||
+            root_hdr.eh_max > kMaxInodeExtents || root_hdr.eh_depth > kMaxExtentDepth) {
+            return kEio;
+        }
+
+        // Handle empty root or root-at-depth-0 split if full
+        if (root_hdr.eh_depth == 0U && root_hdr.eh_entries == root_hdr.eh_max) {
+            // Check if we can coalesce before splitting
+            auto* const root_exts = reinterpret_cast<Ext4Extent*>(
+                reinterpret_cast<uint8_t*>(disk_inode.i_block) + sizeof(Ext4ExtentHeader));
+            uint16_t pos = 0U;
+            while (pos < root_hdr.eh_entries && root_exts[pos].ee_block < logical_blk) {
+                ++pos;
+            }
+            if (pos > 0U) {
+                Ext4Extent prev{};
+                std::memcpy(&prev, &root_exts[pos - 1U], sizeof(prev));
+                const uint16_t prev_len = extent_len(prev);
+                if (!extent_is_unwritten(prev) && prev.ee_block + prev_len == logical_blk &&
+                    extent_pblk(prev) + prev_len == phys_blk &&
+                    prev_len + 1U < kUnwrittenExtentFlag) {
+                    prev.ee_len = static_cast<uint16_t>(prev_len + 1U);
+                    std::memcpy(&root_exts[pos - 1U], &prev, sizeof(prev));
+                    return kOk;
+                }
+            }
+
+            uint64_t child_blk = 0U;
+            const int32_t arc = alloc_block(pref_grp, child_blk);
+            if (arc != kOk) {
+                return arc;
+            }
+            ++meta_blocks_added;
+
+            uint8_t child_buf[kExt2MaxBlockSize]{};
+            const Ext4ExtentHeader child_hdr{
+                .eh_magic = kExt4ExtentMagic,
+                .eh_entries = root_hdr.eh_entries,
+                .eh_max = max_extents_per_block(),
+                .eh_depth = 0U,
+                .eh_generation = root_hdr.eh_generation,
+            };
+            std::memcpy(child_buf, &child_hdr, sizeof(child_hdr));
+            std::memcpy(child_buf + sizeof(Ext4ExtentHeader), root_exts,
+                        static_cast<size_t>(root_hdr.eh_entries) * sizeof(Ext4Extent));
+            const int32_t wrc = write_block(child_blk, child_buf);
+            if (wrc != kOk) {
+                return wrc;
+            }
+
+            Ext4Extent first_ext{};
+            std::memcpy(&first_ext, &root_exts[0], sizeof(first_ext));
+            std::memset(disk_inode.i_block, 0, sizeof(disk_inode.i_block));
+            const Ext4ExtentHeader new_root{
+                .eh_magic = kExt4ExtentMagic,
+                .eh_entries = 1U,
+                .eh_max = kMaxInodeExtents,
+                .eh_depth = 1U,
+                .eh_generation = root_hdr.eh_generation,
+            };
+            std::memcpy(disk_inode.i_block, &new_root, sizeof(new_root));
+            Ext4ExtentIdx root_idx{
+                .ei_block = first_ext.ee_block,
+                .ei_leaf_lo = 0U,
+                .ei_leaf_hi = 0U,
+                .ei_unused = 0U,
+            };
+            idx_set_leaf(root_idx, child_blk);
+            std::memcpy(reinterpret_cast<uint8_t*>(disk_inode.i_block) + sizeof(Ext4ExtentHeader),
+                        &root_idx, sizeof(root_idx));
+            root_hdr = new_root;
+        }
+
+        // Descend to leaf
+        PathEntry path[kMaxExtentDepth + 1U]{};
+        uint8_t cur_buf[kExt2MaxBlockSize]{};
+        uint64_t cur_blk = 0U;
+        Ext4ExtentHeader cur_hdr = root_hdr;
+        uint16_t level = 0U;
+
+        while (cur_hdr.eh_depth > 0U) {
+            uint8_t* const raw =
+                (cur_blk == 0U) ? reinterpret_cast<uint8_t*>(disk_inode.i_block) : cur_buf;
+            auto* const idxs = reinterpret_cast<Ext4ExtentIdx*>(raw + sizeof(Ext4ExtentHeader));
+            if (cur_hdr.eh_entries == 0U) {
+                return kEio;
+            }
+            uint16_t chosen = 0U;
+            for (uint16_t i = 0U; i < cur_hdr.eh_entries; ++i) {
+                Ext4ExtentIdx idx{};
+                std::memcpy(&idx, &idxs[i], sizeof(idx));
+                if (idx.ei_block <= logical_blk) {
+                    chosen = i;
+                } else {
+                    break;
+                }
+            }
+            Ext4ExtentIdx chosen_idx{};
+            std::memcpy(&chosen_idx, &idxs[chosen], sizeof(chosen_idx));
+            if (logical_blk < chosen_idx.ei_block) {
+                chosen_idx.ei_block = logical_blk;
+                std::memcpy(&idxs[chosen], &chosen_idx, sizeof(chosen_idx));
+                if (cur_blk != 0U) {
+                    const int32_t wrc = write_block(cur_blk, cur_buf);
+                    if (wrc != kOk) {
+                        return wrc;
+                    }
+                }
+            }
+            path[level++] = PathEntry{cur_blk, chosen};
+            cur_blk = idx_leaf(chosen_idx);
+            const int32_t rrc = read_block(cur_blk, cur_buf);
+            if (rrc != kOk) {
+                return rrc;
+            }
+            std::memcpy(&cur_hdr, cur_buf, sizeof(cur_hdr));
+            if (cur_hdr.eh_magic != kExt4ExtentMagic || cur_hdr.eh_entries > cur_hdr.eh_max) {
+                return kEio;
+            }
+        }
+
+        uint8_t* const leaf_raw =
+            (cur_blk == 0U) ? reinterpret_cast<uint8_t*>(disk_inode.i_block) : cur_buf;
+        auto* const leaf_exts = reinterpret_cast<Ext4Extent*>(leaf_raw + sizeof(Ext4ExtentHeader));
+        uint16_t pos = 0U;
+        while (pos < cur_hdr.eh_entries && leaf_exts[pos].ee_block < logical_blk) {
+            ++pos;
+        }
+
+        if (pos > 0U) {
+            Ext4Extent prev{};
+            std::memcpy(&prev, &leaf_exts[pos - 1U], sizeof(prev));
+            const uint16_t prev_len = extent_len(prev);
+            if (!extent_is_unwritten(prev) && prev.ee_block + prev_len == logical_blk &&
+                extent_pblk(prev) + prev_len == phys_blk && prev_len + 1U < kUnwrittenExtentFlag) {
+                prev.ee_len = static_cast<uint16_t>(prev_len + 1U);
+                std::memcpy(&leaf_exts[pos - 1U], &prev, sizeof(prev));
+                return (cur_blk == 0U) ? kOk : write_block(cur_blk, cur_buf);
+            }
+        }
+
+        Ext4Extent new_ext{
+            .ee_block = logical_blk,
+            .ee_len = 1U,
+            .ee_start_hi = 0U,
+            .ee_start_lo = 0U,
+        };
+        extent_set_pblk(new_ext, phys_blk);
+
+        if (cur_hdr.eh_entries < cur_hdr.eh_max) {
+            for (uint16_t j = cur_hdr.eh_entries; j > pos; --j) {
+                leaf_exts[j] = leaf_exts[j - 1U];
+            }
+            leaf_exts[pos] = new_ext;
+            ++cur_hdr.eh_entries;
+            std::memcpy(leaf_raw, &cur_hdr, sizeof(cur_hdr));
+            return (cur_blk == 0U) ? kOk : write_block(cur_blk, cur_buf);
+        }
+
+        // External leaf block is full: split leaf and propagate up
+        uint64_t right_blk = 0U;
+        const int32_t arc = alloc_block(pref_grp, right_blk);
+        if (arc != kOk) {
+            return arc;
+        }
+        ++meta_blocks_added;
+
+        uint8_t right_buf[kExt2MaxBlockSize]{};
+        const uint16_t total = cur_hdr.eh_entries;
+        const uint16_t mid = total / 2U;
+        const uint16_t left_cnt = mid;
+        const uint16_t right_cnt = static_cast<uint16_t>(total - left_cnt);
+
+        auto* const right_exts =
+            reinterpret_cast<Ext4Extent*>(right_buf + sizeof(Ext4ExtentHeader));
+        std::memcpy(right_exts, &leaf_exts[left_cnt],
+                    static_cast<size_t>(right_cnt) * sizeof(Ext4Extent));
+
+        Ext4ExtentHeader right_hdr{
+            .eh_magic = kExt4ExtentMagic,
+            .eh_entries = right_cnt,
+            .eh_max = max_extents_per_block(),
+            .eh_depth = 0U,
+            .eh_generation = cur_hdr.eh_generation,
+        };
+        cur_hdr.eh_entries = left_cnt;
+
+        if (pos <= left_cnt) {
+            for (uint16_t j = cur_hdr.eh_entries; j > pos; --j) {
+                leaf_exts[j] = leaf_exts[j - 1U];
+            }
+            leaf_exts[pos] = new_ext;
+            ++cur_hdr.eh_entries;
+        } else {
+            const auto rpos = static_cast<uint16_t>(pos - left_cnt);
+            for (uint16_t j = right_hdr.eh_entries; j > rpos; --j) {
+                right_exts[j] = right_exts[j - 1U];
+            }
+            right_exts[rpos] = new_ext;
+            ++right_hdr.eh_entries;
+        }
+
+        std::memcpy(cur_buf, &cur_hdr, sizeof(cur_hdr));
+        std::memcpy(right_buf, &right_hdr, sizeof(right_hdr));
+        int32_t wrc = write_block(cur_blk, cur_buf);
+        if (wrc != kOk) {
+            return wrc;
+        }
+        wrc = write_block(right_blk, right_buf);
+        if (wrc != kOk) {
+            return wrc;
+        }
+
+        Ext4ExtentIdx carry_idx{
+            .ei_block = right_exts[0].ee_block,
+            .ei_leaf_lo = 0U,
+            .ei_leaf_hi = 0U,
+            .ei_unused = 0U,
+        };
+        idx_set_leaf(carry_idx, right_blk);
+
+        // Propagate carry_idx up internal levels
+        for (int32_t lvl = static_cast<int32_t>(level) - 1; lvl >= 0; --lvl) {
+            const uint64_t pblk = path[lvl].blk_no;
+            uint8_t pbuf[kExt2MaxBlockSize]{};
+            uint8_t* praw = nullptr;
+            if (pblk == 0U) {
+                praw = reinterpret_cast<uint8_t*>(disk_inode.i_block);
+            } else {
+                const int32_t prc = read_block(pblk, pbuf);
+                if (prc != kOk) {
+                    return prc;
+                }
+                praw = pbuf;
+            }
+            Ext4ExtentHeader phdr{};
+            std::memcpy(&phdr, praw, sizeof(phdr));
+            auto* const pidxs = reinterpret_cast<Ext4ExtentIdx*>(praw + sizeof(Ext4ExtentHeader));
+            uint16_t ipos = 0U;
+            while (ipos < phdr.eh_entries && pidxs[ipos].ei_block < carry_idx.ei_block) {
+                ++ipos;
+            }
+
+            if (phdr.eh_entries < phdr.eh_max) {
+                for (uint16_t j = phdr.eh_entries; j > ipos; --j) {
+                    pidxs[j] = pidxs[j - 1U];
+                }
+                pidxs[ipos] = carry_idx;
+                ++phdr.eh_entries;
+                std::memcpy(praw, &phdr, sizeof(phdr));
+                return (pblk == 0U) ? kOk : write_block(pblk, pbuf);
+            }
+
+            if (pblk == 0U) {
+                // Grow root depth by 1
+                if (phdr.eh_depth >= kMaxExtentDepth) {
+                    return kEnospc;
+                }
+                uint64_t new_child = 0U;
+                const int32_t carc = alloc_block(pref_grp, new_child);
+                if (carc != kOk) {
+                    return carc;
+                }
+                ++meta_blocks_added;
+
+                uint8_t cbuf[kExt2MaxBlockSize]{};
+                Ext4ExtentHeader chdr{
+                    .eh_magic = kExt4ExtentMagic,
+                    .eh_entries = phdr.eh_entries,
+                    .eh_max = max_extents_per_block(),
+                    .eh_depth = phdr.eh_depth,
+                    .eh_generation = phdr.eh_generation,
+                };
+                auto* const cidxs =
+                    reinterpret_cast<Ext4ExtentIdx*>(cbuf + sizeof(Ext4ExtentHeader));
+                std::memcpy(cidxs, pidxs,
+                            static_cast<size_t>(phdr.eh_entries) * sizeof(Ext4ExtentIdx));
+                for (uint16_t j = chdr.eh_entries; j > ipos; --j) {
+                    cidxs[j] = cidxs[j - 1U];
+                }
+                cidxs[ipos] = carry_idx;
+                ++chdr.eh_entries;
+                std::memcpy(cbuf, &chdr, sizeof(chdr));
+                const int32_t cwrc = write_block(new_child, cbuf);
+                if (cwrc != kOk) {
+                    return cwrc;
+                }
+
+                const uint32_t first_b = cidxs[0].ei_block;
+                std::memset(disk_inode.i_block, 0, sizeof(disk_inode.i_block));
+                const Ext4ExtentHeader next_root{
+                    .eh_magic = kExt4ExtentMagic,
+                    .eh_entries = 1U,
+                    .eh_max = kMaxInodeExtents,
+                    .eh_depth = static_cast<uint16_t>(phdr.eh_depth + 1U),
+                    .eh_generation = phdr.eh_generation,
+                };
+                std::memcpy(disk_inode.i_block, &next_root, sizeof(next_root));
+                Ext4ExtentIdx ridx{
+                    .ei_block = first_b,
+                    .ei_leaf_lo = 0U,
+                    .ei_leaf_hi = 0U,
+                    .ei_unused = 0U,
+                };
+                idx_set_leaf(ridx, new_child);
+                std::memcpy(reinterpret_cast<uint8_t*>(disk_inode.i_block) +
+                                sizeof(Ext4ExtentHeader),
+                            &ridx, sizeof(ridx));
+                return kOk;
+            }
+
+            // Split external internal node
+            uint64_t pright_blk = 0U;
+            const int32_t parc = alloc_block(pref_grp, pright_blk);
+            if (parc != kOk) {
+                return parc;
+            }
+            ++meta_blocks_added;
+
+            uint8_t pright_buf[kExt2MaxBlockSize]{};
+            const uint16_t ptotal = phdr.eh_entries;
+            const uint16_t pmid = ptotal / 2U;
+            const uint16_t pright_cnt = static_cast<uint16_t>(ptotal - pmid);
+            auto* const pright_idxs =
+                reinterpret_cast<Ext4ExtentIdx*>(pright_buf + sizeof(Ext4ExtentHeader));
+            std::memcpy(pright_idxs, &pidxs[pmid],
+                        static_cast<size_t>(pright_cnt) * sizeof(Ext4ExtentIdx));
+
+            Ext4ExtentHeader pright_hdr{
+                .eh_magic = kExt4ExtentMagic,
+                .eh_entries = pright_cnt,
+                .eh_max = max_extents_per_block(),
+                .eh_depth = phdr.eh_depth,
+                .eh_generation = phdr.eh_generation,
+            };
+            phdr.eh_entries = pmid;
+
+            if (ipos <= pmid) {
+                for (uint16_t j = phdr.eh_entries; j > ipos; --j) {
+                    pidxs[j] = pidxs[j - 1U];
+                }
+                pidxs[ipos] = carry_idx;
+                ++phdr.eh_entries;
+            } else {
+                const auto rpos = static_cast<uint16_t>(ipos - pmid);
+                for (uint16_t j = pright_hdr.eh_entries; j > rpos; --j) {
+                    pright_idxs[j] = pright_idxs[j - 1U];
+                }
+                pright_idxs[rpos] = carry_idx;
+                ++pright_hdr.eh_entries;
+            }
+
+            std::memcpy(pbuf, &phdr, sizeof(phdr));
+            std::memcpy(pright_buf, &pright_hdr, sizeof(pright_hdr));
+            wrc = write_block(pblk, pbuf);
+            if (wrc != kOk) {
+                return wrc;
+            }
+            wrc = write_block(pright_blk, pright_buf);
+            if (wrc != kOk) {
+                return wrc;
+            }
+
+            carry_idx.ei_block = pright_idxs[0].ei_block;
+            idx_set_leaf(carry_idx, pright_blk);
+        }
+
+        return kOk;
+    }
+
+    void extent_free_node(const uint8_t* node_raw, uint16_t expected_depth) noexcept {
+        Ext4ExtentHeader hdr{};
+        std::memcpy(&hdr, node_raw, sizeof(hdr));
+        if (hdr.eh_magic != kExt4ExtentMagic || hdr.eh_depth != expected_depth ||
+            hdr.eh_entries > hdr.eh_max) {
+            return;
+        }
+        if (hdr.eh_depth == 0U) {
+            const auto* const exts =
+                reinterpret_cast<const Ext4Extent*>(node_raw + sizeof(Ext4ExtentHeader));
+            for (uint16_t i = 0U; i < hdr.eh_entries; ++i) {
+                Ext4Extent ext{};
+                std::memcpy(&ext, &exts[i], sizeof(ext));
+                const uint16_t len = extent_len(ext);
+                const uint64_t start = extent_pblk(ext);
+                for (uint16_t b = 0U; b < len; ++b) {
+                    (void)free_block(start + b);
+                }
+            }
+            return;
+        }
+
+        const auto* const idxs =
+            reinterpret_cast<const Ext4ExtentIdx*>(node_raw + sizeof(Ext4ExtentHeader));
+        uint8_t child_buf[kExt2MaxBlockSize]{};
+        for (uint16_t i = 0U; i < hdr.eh_entries; ++i) {
+            Ext4ExtentIdx idx{};
+            std::memcpy(&idx, &idxs[i], sizeof(idx));
+            const uint64_t child_blk = idx_leaf(idx);
+            if (read_block(child_blk, child_buf) == kOk) {
+                extent_free_node(child_buf, static_cast<uint16_t>(hdr.eh_depth - 1U));
+            }
+            (void)free_block(child_blk);
+        }
+    }
+
+    void extent_free_all(Ext2DiskInode& disk_inode) noexcept {
+        Ext4ExtentHeader hdr{};
+        std::memcpy(&hdr, disk_inode.i_block, sizeof(hdr));
+        if (hdr.eh_magic == kExt4ExtentMagic && hdr.eh_depth <= kMaxExtentDepth &&
+            hdr.eh_entries <= hdr.eh_max) {
+            extent_free_node(reinterpret_cast<const uint8_t*>(disk_inode.i_block), hdr.eh_depth);
+        }
+        init_inode_extents(disk_inode);
+        disk_inode.i_blocks = 0U;
+        uint16_t zero_hi = 0U;
+        std::memcpy(disk_inode.i_osd2, &zero_hi, sizeof(zero_hi));
+    }
+
+    void extent_truncate_node(uint8_t* node_raw, uint16_t expected_depth, uint32_t keep_blocks,
+                              uint64_t& freed_fs_blocks, bool& modified) noexcept {
+        Ext4ExtentHeader hdr{};
+        std::memcpy(&hdr, node_raw, sizeof(hdr));
+        if (hdr.eh_magic != kExt4ExtentMagic || hdr.eh_depth != expected_depth ||
+            hdr.eh_entries > hdr.eh_max) {
+            return;
+        }
+        if (hdr.eh_depth == 0U) {
+            auto* const exts = reinterpret_cast<Ext4Extent*>(node_raw + sizeof(Ext4ExtentHeader));
+            uint16_t write_idx = 0U;
+            for (uint16_t i = 0U; i < hdr.eh_entries; ++i) {
+                Ext4Extent ext{};
+                std::memcpy(&ext, &exts[i], sizeof(ext));
+                const uint16_t len = extent_len(ext);
+                const uint64_t start = extent_pblk(ext);
+                if (ext.ee_block >= keep_blocks) {
+                    for (uint16_t b = 0U; b < len; ++b) {
+                        (void)free_block(start + b);
+                    }
+                    freed_fs_blocks += len;
+                    modified = true;
+                    continue;
+                }
+                if (static_cast<uint64_t>(ext.ee_block) + len > keep_blocks) {
+                    const auto new_len = static_cast<uint16_t>(keep_blocks - ext.ee_block);
+                    for (uint16_t b = new_len; b < len; ++b) {
+                        (void)free_block(start + b);
+                    }
+                    freed_fs_blocks += static_cast<uint64_t>(len - new_len);
+                    ext.ee_len = extent_is_unwritten(ext)
+                                     ? static_cast<uint16_t>(new_len + kUnwrittenExtentFlag)
+                                     : new_len;
+                    modified = true;
+                }
+                exts[write_idx++] = ext;
+            }
+            if (write_idx != hdr.eh_entries) {
+                hdr.eh_entries = write_idx;
+                std::memcpy(node_raw, &hdr, sizeof(hdr));
+            }
+            return;
+        }
+
+        auto* const idxs = reinterpret_cast<Ext4ExtentIdx*>(node_raw + sizeof(Ext4ExtentHeader));
+        uint16_t write_idx = 0U;
+        uint8_t child_buf[kExt2MaxBlockSize]{};
+        for (uint16_t i = 0U; i < hdr.eh_entries; ++i) {
+            Ext4ExtentIdx idx{};
+            std::memcpy(&idx, &idxs[i], sizeof(idx));
+            const uint64_t child_blk = idx_leaf(idx);
+            bool child_mod = false;
+            if (read_block(child_blk, child_buf) == kOk) {
+                extent_truncate_node(child_buf, static_cast<uint16_t>(hdr.eh_depth - 1U),
+                                     keep_blocks, freed_fs_blocks, child_mod);
+                Ext4ExtentHeader chdr{};
+                std::memcpy(&chdr, child_buf, sizeof(chdr));
+                if (chdr.eh_entries == 0U && idx.ei_block >= keep_blocks) {
+                    (void)free_block(child_blk);
+                    ++freed_fs_blocks;
+                    modified = true;
+                    continue;
+                }
+                if (child_mod) {
+                    (void)write_block(child_blk, child_buf);
+                }
+            }
+            idxs[write_idx++] = idx;
+        }
+        if (write_idx != hdr.eh_entries) {
+            hdr.eh_entries = write_idx;
+            std::memcpy(node_raw, &hdr, sizeof(hdr));
+        }
+    }
+
     [[nodiscard]] int32_t get_or_alloc_block(uint32_t ino, Ext2DiskInode& disk_inode,
                                              uint32_t logical_blk, bool allocate,
-                                             uint32_t& out_phys_blk,
+                                             uint64_t& out_phys_blk,
                                              bool& inode_modified) noexcept {
         out_phys_blk = 0U;
         const uint32_t pref_grp = preferred_group_for_ino(ino);
+
+        if ((disk_inode.i_flags & kExt4ExtentsFl) != 0U) {
+            bool unwritten = false;
+            const int32_t lrc = extent_lookup(disk_inode, logical_blk, out_phys_blk, unwritten);
+            if (lrc != kOk) {
+                return lrc;
+            }
+            if (out_phys_blk != 0U) {
+                if (unwritten && allocate) {
+                    // Unwritten extent: zero block is already on disk or treated as zero;
+                    // for read-only/hole reads unwritten is handled by caller if needed.
+                    return kOk;
+                }
+                if (unwritten && !allocate) {
+                    out_phys_blk = 0U;
+                }
+                return kOk;
+            }
+            if (!allocate) {
+                return kOk;
+            }
+
+            uint64_t new_blk = 0U;
+            const int32_t arc = alloc_block(pref_grp, new_blk);
+            if (arc != kOk) {
+                return arc;
+            }
+            uint64_t meta_added = 0U;
+            const int32_t irc =
+                extent_insert(pref_grp, disk_inode, logical_blk, new_blk, meta_added);
+            if (irc != kOk) {
+                (void)free_block(new_blk);
+                return irc;
+            }
+            inode_add_fs_blocks(disk_inode, 1U + meta_added);
+            inode_modified = true;
+            out_phys_blk = new_blk;
+            return kOk;
+        }
+
         const uint32_t ppb = m_ptrs_per_block;
 
         if (logical_blk < kDirectBlocks) {
@@ -369,13 +1239,13 @@ class Ext2Filesystem final {
                 if (!allocate) {
                     return kOk;
                 }
-                uint32_t new_blk = 0U;
+                uint64_t new_blk = 0U;
                 const int32_t rc = alloc_block(pref_grp, new_blk);
                 if (rc != kOk) {
                     return rc;
                 }
-                disk_inode.i_block[logical_blk] = new_blk;
-                disk_inode.i_blocks += sectors_per_block();
+                disk_inode.i_block[logical_blk] = static_cast<uint32_t>(new_blk);
+                inode_add_fs_blocks(disk_inode, 1U);
                 inode_modified = true;
             }
             out_phys_blk = disk_inode.i_block[logical_blk];
@@ -388,13 +1258,13 @@ class Ext2Filesystem final {
                 if (!allocate) {
                     return kOk;
                 }
-                uint32_t ind_blk = 0U;
+                uint64_t ind_blk = 0U;
                 const int32_t rc = alloc_block(pref_grp, ind_blk);
                 if (rc != kOk) {
                     return rc;
                 }
-                disk_inode.i_block[kSinglyIndirectIdx] = ind_blk;
-                disk_inode.i_blocks += sectors_per_block();
+                disk_inode.i_block[kSinglyIndirectIdx] = static_cast<uint32_t>(ind_blk);
+                inode_add_fs_blocks(disk_inode, 1U);
                 inode_modified = true;
             }
 
@@ -408,17 +1278,17 @@ class Ext2Filesystem final {
                 if (!allocate) {
                     return kOk;
                 }
-                uint32_t new_blk = 0U;
+                uint64_t new_blk = 0U;
                 const int32_t rc = alloc_block(pref_grp, new_blk);
                 if (rc != kOk) {
                     return rc;
                 }
-                ind_table[rel] = new_blk;
+                ind_table[rel] = static_cast<uint32_t>(new_blk);
                 const int32_t wrc = write_block(disk_inode.i_block[kSinglyIndirectIdx], ind_table);
                 if (wrc != kOk) {
                     return wrc;
                 }
-                disk_inode.i_blocks += sectors_per_block();
+                inode_add_fs_blocks(disk_inode, 1U);
                 inode_modified = true;
             }
 
@@ -436,13 +1306,13 @@ class Ext2Filesystem final {
                 if (!allocate) {
                     return kOk;
                 }
-                uint32_t dbl_blk = 0U;
+                uint64_t dbl_blk = 0U;
                 const int32_t rc = alloc_block(pref_grp, dbl_blk);
                 if (rc != kOk) {
                     return rc;
                 }
-                disk_inode.i_block[kDoublyIndirectIdx] = dbl_blk;
-                disk_inode.i_blocks += sectors_per_block();
+                disk_inode.i_block[kDoublyIndirectIdx] = static_cast<uint32_t>(dbl_blk);
+                inode_add_fs_blocks(disk_inode, 1U);
                 inode_modified = true;
             }
 
@@ -456,17 +1326,17 @@ class Ext2Filesystem final {
                 if (!allocate) {
                     return kOk;
                 }
-                uint32_t l2_blk = 0U;
+                uint64_t l2_blk = 0U;
                 rc = alloc_block(pref_grp, l2_blk);
                 if (rc != kOk) {
                     return rc;
                 }
-                l1_table[l1_idx] = l2_blk;
+                l1_table[l1_idx] = static_cast<uint32_t>(l2_blk);
                 rc = write_block(disk_inode.i_block[kDoublyIndirectIdx], l1_table);
                 if (rc != kOk) {
                     return rc;
                 }
-                disk_inode.i_blocks += sectors_per_block();
+                inode_add_fs_blocks(disk_inode, 1U);
                 inode_modified = true;
             }
 
@@ -480,17 +1350,17 @@ class Ext2Filesystem final {
                 if (!allocate) {
                     return kOk;
                 }
-                uint32_t new_blk = 0U;
+                uint64_t new_blk = 0U;
                 rc = alloc_block(pref_grp, new_blk);
                 if (rc != kOk) {
                     return rc;
                 }
-                l2_table[l2_idx] = new_blk;
+                l2_table[l2_idx] = static_cast<uint32_t>(new_blk);
                 rc = write_block(l1_table[l1_idx], l2_table);
                 if (rc != kOk) {
                     return rc;
                 }
-                disk_inode.i_blocks += sectors_per_block();
+                inode_add_fs_blocks(disk_inode, 1U);
                 inode_modified = true;
             }
 
@@ -504,6 +1374,10 @@ class Ext2Filesystem final {
     void free_all_inode_blocks(Ext2DiskInode& disk_inode) noexcept {
         if ((disk_inode.i_mode & kModeTypeMask) == kModeLnk && disk_inode.i_blocks == 0U) {
             std::memset(disk_inode.i_block, 0, sizeof(disk_inode.i_block));
+            return;
+        }
+        if ((disk_inode.i_flags & kExt4ExtentsFl) != 0U) {
+            extent_free_all(disk_inode);
             return;
         }
         for (uint32_t i = 0U; i < kDirectBlocks; ++i) {
@@ -548,6 +1422,35 @@ class Ext2Filesystem final {
         }
 
         disk_inode.i_blocks = 0U;
+        uint16_t zero_hi = 0U;
+        std::memcpy(disk_inode.i_osd2, &zero_hi, sizeof(zero_hi));
+    }
+
+    void truncate_inode_blocks(Ext2DiskInode& disk_inode, uint32_t keep_blocks,
+                               uint32_t old_blocks) noexcept {
+        if ((disk_inode.i_flags & kExt4ExtentsFl) != 0U) {
+            Ext4ExtentHeader hdr{};
+            std::memcpy(&hdr, disk_inode.i_block, sizeof(hdr));
+            if (hdr.eh_magic == kExt4ExtentMagic && hdr.eh_depth <= kMaxExtentDepth &&
+                hdr.eh_entries <= hdr.eh_max) {
+                uint64_t freed = 0U;
+                bool mod = false;
+                extent_truncate_node(reinterpret_cast<uint8_t*>(disk_inode.i_block), hdr.eh_depth,
+                                     keep_blocks, freed, mod);
+                if (freed > 0U) {
+                    inode_sub_fs_blocks(disk_inode, freed);
+                }
+            }
+            return;
+        }
+
+        for (uint32_t blk = keep_blocks; blk < old_blocks && blk < kDirectBlocks; ++blk) {
+            if (disk_inode.i_block[blk] != 0U) {
+                (void)free_block(disk_inode.i_block[blk]);
+                disk_inode.i_block[blk] = 0U;
+                inode_sub_fs_blocks(disk_inode, 1U);
+            }
+        }
     }
 
     [[nodiscard]] int32_t dir_find_entry(uint32_t dir_ino, const Ext2DiskInode& dir_disk,
@@ -561,7 +1464,7 @@ class Ext2Filesystem final {
         bool unused_mod = false;
 
         for (uint32_t lblk = 0U; lblk < total_blocks; ++lblk) {
-            uint32_t pblk = 0U;
+            uint64_t pblk = 0U;
             const int32_t brc =
                 get_or_alloc_block(dir_ino, mutable_copy, lblk, false, pblk, unused_mod);
             if (brc != kOk) {
@@ -609,7 +1512,7 @@ class Ext2Filesystem final {
         bool unused_mod = false;
 
         for (uint32_t lblk = 0U; lblk < total_blocks; ++lblk) {
-            uint32_t pblk = 0U;
+            uint64_t pblk = 0U;
             const int32_t brc =
                 get_or_alloc_block(dir_ino, mutable_copy, lblk, false, pblk, unused_mod);
             if (brc != kOk) {
@@ -658,9 +1561,13 @@ class Ext2Filesystem final {
 
         uint8_t block_buf[kExt2MaxBlockSize]{};
         bool inode_mod = false;
+        if ((dir_disk.i_flags & kExt2IndexFl) != 0U) {
+            dir_disk.i_flags &= ~kExt2IndexFl;
+            inode_mod = true;
+        }
 
         for (uint32_t lblk = 0U; lblk < total_blocks; ++lblk) {
-            uint32_t pblk = 0U;
+            uint64_t pblk = 0U;
             const int32_t brc = get_or_alloc_block(dir_ino, dir_disk, lblk, false, pblk, inode_mod);
             if (brc != kOk) {
                 return brc;
@@ -687,7 +1594,11 @@ class Ext2Filesystem final {
                     ent.file_type = file_type;
                     std::memcpy(block_buf + off, &ent, sizeof(ent));
                     std::memcpy(block_buf + off + sizeof(ent), name.data(), name.size());
-                    return write_block(pblk, block_buf);
+                    const int32_t wrc = write_block(pblk, block_buf);
+                    if (wrc != kOk) {
+                        return wrc;
+                    }
+                    return inode_mod ? write_disk_inode(dir_ino, dir_disk) : kOk;
                 }
 
                 const uint16_t actual_len = dirent_min_len(ent.name_len);
@@ -705,14 +1616,18 @@ class Ext2Filesystem final {
                     };
                     std::memcpy(block_buf + new_off, &new_ent, sizeof(new_ent));
                     std::memcpy(block_buf + new_off + sizeof(new_ent), name.data(), name.size());
-                    return write_block(pblk, block_buf);
+                    const int32_t wrc = write_block(pblk, block_buf);
+                    if (wrc != kOk) {
+                        return wrc;
+                    }
+                    return inode_mod ? write_disk_inode(dir_ino, dir_disk) : kOk;
                 }
 
                 off += ent.rec_len;
             }
         }
 
-        uint32_t new_pblk = 0U;
+        uint64_t new_pblk = 0U;
         const int32_t brc =
             get_or_alloc_block(dir_ino, dir_disk, total_blocks, true, new_pblk, inode_mod);
         if (brc != kOk) {
@@ -748,7 +1663,7 @@ class Ext2Filesystem final {
         bool unused_mod = false;
 
         for (uint32_t lblk = 0U; lblk < total_blocks; ++lblk) {
-            uint32_t pblk = 0U;
+            uint64_t pblk = 0U;
             const int32_t brc =
                 get_or_alloc_block(dir_ino, mutable_copy, lblk, false, pblk, unused_mod);
             if (brc != kOk) {
@@ -854,25 +1769,24 @@ class Ext2Filesystem final {
         if (!m_active || m_dev == nullptr) {
             return kEio;
         }
-        const size_t total_bytes = static_cast<size_t>(m_group_count) * sizeof(Ext2BlockGroupDesc);
-        const uint32_t bgdt_blocks =
-            static_cast<uint32_t>((total_bytes + m_block_size - 1U) / m_block_size);
+        const uint32_t descs_per_block = m_block_size / m_desc_size;
+        const size_t copy_sz =
+            (m_desc_size < sizeof(Ext4BlockGroupDesc)) ? m_desc_size : sizeof(Ext4BlockGroupDesc);
 
         uint8_t block_buf[kExt2MaxBlockSize]{};
-        const auto* const raw_bgdt = reinterpret_cast<const uint8_t*>(m_bgdt);
+        const uint32_t bgdt_blocks = (m_group_count + descs_per_block - 1U) / descs_per_block;
 
         for (uint32_t blk_idx = 0U; blk_idx < bgdt_blocks; ++blk_idx) {
-            const size_t offset = static_cast<size_t>(blk_idx) * m_block_size;
-            const size_t rem = total_bytes - offset;
-            const size_t chunk = (rem < m_block_size) ? rem : m_block_size;
-
-            if (chunk < m_block_size) {
-                const int32_t rrc = read_block(m_bgdt_start_block + blk_idx, block_buf);
-                if (rrc != kOk) {
-                    return rrc;
-                }
+            const int32_t rrc = read_block(m_bgdt_start_block + blk_idx, block_buf);
+            if (rrc != kOk) {
+                return rrc;
             }
-            std::memcpy(block_buf, raw_bgdt + offset, chunk);
+            const uint32_t first_grp = blk_idx * descs_per_block;
+            for (uint32_t slot = 0U; slot < descs_per_block && (first_grp + slot) < m_group_count;
+                 ++slot) {
+                std::memcpy(block_buf + (static_cast<size_t>(slot) * m_desc_size),
+                            &m_bgdt[first_grp + slot], copy_sz);
+            }
             const int32_t wrc = write_block(m_bgdt_start_block + blk_idx, block_buf);
             if (wrc != kOk) {
                 return wrc;
@@ -883,31 +1797,34 @@ class Ext2Filesystem final {
         return kOk;
     }
 
-    [[nodiscard]] int32_t alloc_block(uint32_t preferred_group, uint32_t& out_block) noexcept {
+    [[nodiscard]] int32_t alloc_block(uint32_t preferred_group, uint64_t& out_block) noexcept {
         out_block = 0U;
-        if (!m_active || m_sb.s_free_blocks_count == 0U) {
+        if (!m_active || total_free_blocks() == 0U) {
             return kEnospc;
         }
 
         uint8_t bitmap[kExt2MaxBlockSize]{};
         const uint32_t start_group = (preferred_group < m_group_count) ? preferred_group : 0U;
+        const uint64_t blocks_cnt = total_blocks();
 
         for (uint32_t offset = 0U; offset < m_group_count; ++offset) {
             const uint32_t grp = (start_group + offset) % m_group_count;
-            if (m_bgdt[grp].bg_free_blocks_count == 0U) {
+            if (bg_free_blocks(grp) == 0U) {
                 continue;
             }
 
-            const int32_t rrc = read_block(m_bgdt[grp].bg_block_bitmap, bitmap);
+            const uint64_t bbitmap_blk = bg_block_bitmap(grp);
+            const int32_t rrc = read_block(bbitmap_blk, bitmap);
             if (rrc != kOk) {
                 return rrc;
             }
 
-            const uint32_t group_first_block =
-                m_sb.s_first_data_block + (grp * m_sb.s_blocks_per_group);
-            uint32_t blocks_in_group = m_sb.s_blocks_per_group;
-            if (group_first_block + blocks_in_group > m_sb.s_blocks_count) {
-                blocks_in_group = m_sb.s_blocks_count - group_first_block;
+            const uint64_t group_first_block =
+                static_cast<uint64_t>(m_sb.s_first_data_block) +
+                (static_cast<uint64_t>(grp) * m_sb.s_blocks_per_group);
+            uint64_t blocks_in_group = m_sb.s_blocks_per_group;
+            if (group_first_block + blocks_in_group > blocks_cnt) {
+                blocks_in_group = blocks_cnt - group_first_block;
             }
 
             for (uint32_t bit = 0U; bit < blocks_in_group; ++bit) {
@@ -915,17 +1832,17 @@ class Ext2Filesystem final {
                 const uint8_t mask = static_cast<uint8_t>(1U << (bit % 8U));
                 if ((bitmap[byte_idx] & mask) == 0U) {
                     bitmap[byte_idx] |= mask;
-                    const int32_t wrc = write_block(m_bgdt[grp].bg_block_bitmap, bitmap);
+                    const int32_t wrc = write_block(bbitmap_blk, bitmap);
                     if (wrc != kOk) {
                         return wrc;
                     }
 
-                    --m_bgdt[grp].bg_free_blocks_count;
-                    --m_sb.s_free_blocks_count;
+                    bg_add_free_blocks(grp, -1);
+                    add_free_blocks(-1);
                     m_bgdt_dirty = true;
                     m_sb_dirty = true;
 
-                    const uint32_t allocated = group_first_block + bit;
+                    const uint64_t allocated = group_first_block + bit;
 
                     uint8_t zero_buf[kExt2MaxBlockSize]{};
                     const int32_t zrc = write_block(allocated, zero_buf);
@@ -942,20 +1859,22 @@ class Ext2Filesystem final {
         return kEnospc;
     }
 
-    [[nodiscard]] int32_t free_block(uint32_t block_no) noexcept {
-        if (!m_active || block_no < m_sb.s_first_data_block || block_no >= m_sb.s_blocks_count) {
+    [[nodiscard]] int32_t free_block(uint64_t block_no) noexcept {
+        const uint64_t blocks_cnt = total_blocks();
+        if (!m_active || block_no < m_sb.s_first_data_block || block_no >= blocks_cnt) {
             return kEinval;
         }
 
-        const uint32_t rel = block_no - m_sb.s_first_data_block;
-        const uint32_t grp = rel / m_sb.s_blocks_per_group;
-        const uint32_t bit = rel % m_sb.s_blocks_per_group;
+        const uint64_t rel = block_no - m_sb.s_first_data_block;
+        const uint32_t grp = static_cast<uint32_t>(rel / m_sb.s_blocks_per_group);
+        const uint32_t bit = static_cast<uint32_t>(rel % m_sb.s_blocks_per_group);
         if (grp >= m_group_count) {
             return kEinval;
         }
 
         uint8_t bitmap[kExt2MaxBlockSize]{};
-        const int32_t rrc = read_block(m_bgdt[grp].bg_block_bitmap, bitmap);
+        const uint64_t bbitmap_blk = bg_block_bitmap(grp);
+        const int32_t rrc = read_block(bbitmap_blk, bitmap);
         if (rrc != kOk) {
             return rrc;
         }
@@ -967,13 +1886,13 @@ class Ext2Filesystem final {
         }
 
         bitmap[byte_idx] = static_cast<uint8_t>(bitmap[byte_idx] & ~static_cast<uint32_t>(mask));
-        const int32_t wrc = write_block(m_bgdt[grp].bg_block_bitmap, bitmap);
+        const int32_t wrc = write_block(bbitmap_blk, bitmap);
         if (wrc != kOk) {
             return wrc;
         }
 
-        ++m_bgdt[grp].bg_free_blocks_count;
-        ++m_sb.s_free_blocks_count;
+        bg_add_free_blocks(grp, 1);
+        add_free_blocks(1);
         m_bgdt_dirty = true;
         m_sb_dirty = true;
         return kOk;
@@ -981,12 +1900,16 @@ class Ext2Filesystem final {
 
     Kernel::Drivers::Block::BlockDevice* m_dev{nullptr};
     Ext2Superblock m_sb{};
-    Ext2BlockGroupDesc m_bgdt[kMaxBlockGroups]{};
+    Ext4BlockGroupDesc m_bgdt[kMaxBlockGroups]{};
     uint32_t m_block_size{1024U};
     uint32_t m_inode_size{128U};
+    uint32_t m_desc_size{32U};
     uint32_t m_group_count{0U};
     uint32_t m_ptrs_per_block{256U};
     uint32_t m_bgdt_start_block{2U};
+    bool m_is_ext4{false};
+    bool m_has_extents{false};
+    bool m_is_64bit{false};
     bool m_sb_dirty{false};
     bool m_bgdt_dirty{false};
     bool m_active{false};
@@ -1090,7 +2013,7 @@ const FileOperations kExt2FileOps{
     inode->set_mode(disk.i_mode);
     inode->set_uid(disk.i_uid);
     inode->set_gid(disk.i_gid);
-    inode->set_size(disk.i_size);
+    inode->set_size(Ext2Filesystem::inode_get_size(disk));
     inode->set_nlink(disk.i_links_count);
     inode->set_i_ops(&kExt2InodeOps);
     inode->set_f_ops(&kExt2FileOps);
@@ -1111,13 +2034,14 @@ int32_t ext2_statfs(Superblock* sb, VfsStatfs* out) noexcept {
         return kEinval;
     }
     const Ext2Superblock& esb = fs->superblock();
-    const uint64_t bfree = esb.s_free_blocks_count;
-    const uint64_t bavail = (bfree > esb.s_r_blocks_count) ? (bfree - esb.s_r_blocks_count) : 0U;
+    const uint64_t bfree = fs->total_free_blocks();
+    const uint64_t rblocks = fs->total_r_blocks();
+    const uint64_t bavail = (bfree > rblocks) ? (bfree - rblocks) : 0U;
 
     *out = VfsStatfs{};
     out->f_type = Kernel::UAPI::EXT2_SUPER_MAGIC;
     out->f_bsize = static_cast<int64_t>(fs->block_size());
-    out->f_blocks = esb.s_blocks_count;
+    out->f_blocks = fs->total_blocks();
     out->f_bfree = bfree;
     out->f_bavail = bavail;
     out->f_files = esb.s_inodes_count;
@@ -1197,7 +2121,8 @@ int32_t ext2_create(Inode* dir, Dentry* target, uint32_t mode) noexcept {
     Ext2DiskInode new_disk{};
     new_disk.i_mode = static_cast<uint16_t>(kModeReg | (mode & 07777U));
     new_disk.i_links_count = 1U;
-    rc = fs->write_disk_inode(new_ino, new_disk);
+    fs->init_inode_extents(new_disk);
+    rc = fs->write_disk_inode(new_ino, new_disk, true);
     if (rc != kOk) {
         (void)fs->free_inode(new_ino, false);
         return rc;
@@ -1305,7 +2230,8 @@ int32_t ext2_symlink(Inode* dir, Dentry* target, StringView symname) noexcept {
     if (symname.size() <= sizeof(new_disk.i_block)) {
         std::memcpy(new_disk.i_block, symname.data(), symname.size());
     } else {
-        uint32_t phys_blk = 0U;
+        fs->init_inode_extents(new_disk);
+        uint64_t phys_blk = 0U;
         bool mod = false;
         rc = fs->get_or_alloc_block(new_ino, new_disk, 0U, true, phys_blk, mod);
         if (rc != kOk) {
@@ -1322,7 +2248,7 @@ int32_t ext2_symlink(Inode* dir, Dentry* target, StringView symname) noexcept {
         }
     }
 
-    rc = fs->write_disk_inode(new_ino, new_disk);
+    rc = fs->write_disk_inode(new_ino, new_disk, true);
     if (rc != kOk) {
         fs->free_all_inode_blocks(new_disk);
         (void)fs->free_inode(new_ino, false);
@@ -1371,13 +2297,22 @@ int32_t ext2_readlink(Inode* inode, char* buf, size_t buf_size, size_t* out_len)
     const size_t copy_len = (target_len < buf_size) ? target_len : buf_size;
     if (disk.i_blocks == 0U && target_len <= sizeof(disk.i_block)) {
         std::memcpy(buf, disk.i_block, copy_len);
-    } else if (disk.i_block[0] != 0U) {
-        uint8_t blk_buf[kExt2MaxBlockSize]{};
-        const int32_t rrc = fs->read_block(disk.i_block[0], blk_buf);
-        if (rrc != kOk) {
-            return rrc;
+    } else {
+        uint64_t pblk = 0U;
+        bool unused_mod = false;
+        const int32_t brc = fs->get_or_alloc_block(static_cast<uint32_t>(inode->get_ino()), disk,
+                                                   0U, false, pblk, unused_mod);
+        if (brc != kOk) {
+            return brc;
         }
-        std::memcpy(buf, blk_buf, copy_len);
+        if (pblk != 0U) {
+            uint8_t blk_buf[kExt2MaxBlockSize]{};
+            const int32_t rrc = fs->read_block(pblk, blk_buf);
+            if (rrc != kOk) {
+                return rrc;
+            }
+            std::memcpy(buf, blk_buf, copy_len);
+        }
     }
     *out_len = copy_len;
     return kOk;
@@ -1450,16 +2385,21 @@ int32_t ext2_mkdir(Inode* dir, Dentry* target, uint32_t mode) noexcept {
         return rc;
     }
 
-    uint32_t dir_blk = 0U;
+    const uint32_t blk_sz = fs->block_size();
+    Ext2DiskInode new_disk{};
+    new_disk.i_mode = static_cast<uint16_t>(kModeDir | (mode & 07777U));
+    new_disk.i_size = blk_sz;
+    new_disk.i_links_count = 2U;
+    fs->init_inode_extents(new_disk);
+
+    uint64_t dir_blk = 0U;
     bool unused_mod = false;
-    Ext2DiskInode dummy_inode{};
-    rc = fs->get_or_alloc_block(new_ino, dummy_inode, 0U, true, dir_blk, unused_mod);
+    rc = fs->get_or_alloc_block(new_ino, new_disk, 0U, true, dir_blk, unused_mod);
     if (rc != kOk) {
         (void)fs->free_inode(new_ino, true);
         return rc;
     }
 
-    const uint32_t blk_sz = fs->block_size();
     uint8_t block_buf[kExt2MaxBlockSize]{};
     const uint16_t dot_len = dirent_min_len(1U);
     Ext2DirEntry2 dot_ent{
@@ -1483,19 +2423,12 @@ int32_t ext2_mkdir(Inode* dir, Dentry* target, uint32_t mode) noexcept {
 
     rc = fs->write_block(dir_blk, block_buf);
     if (rc != kOk) {
-        fs->free_all_inode_blocks(dummy_inode);
+        fs->free_all_inode_blocks(new_disk);
         (void)fs->free_inode(new_ino, true);
         return rc;
     }
 
-    Ext2DiskInode new_disk{};
-    new_disk.i_mode = static_cast<uint16_t>(kModeDir | (mode & 07777U));
-    new_disk.i_size = blk_sz;
-    new_disk.i_links_count = 2U;
-    new_disk.i_blocks = blk_sz / 512U;
-    new_disk.i_block[0] = dir_blk;
-
-    rc = fs->write_disk_inode(new_ino, new_disk);
+    rc = fs->write_disk_inode(new_ino, new_disk, true);
     if (rc != kOk) {
         fs->free_all_inode_blocks(new_disk);
         (void)fs->free_inode(new_ino, true);
@@ -1748,15 +2681,16 @@ int32_t ext2_truncate(Inode* inode, uint64_t new_size) noexcept {
     }
 
     const uint32_t blk_sz = fs->block_size();
+    const uint64_t old_size = Ext2Filesystem::inode_get_size(disk);
     if (new_size == 0U) {
         fs->free_all_inode_blocks(disk);
-    } else if (new_size < disk.i_size) {
+    } else if (new_size < old_size) {
         const uint32_t keep_blocks = static_cast<uint32_t>((new_size + blk_sz - 1U) / blk_sz);
-        const uint32_t old_blocks = static_cast<uint32_t>((disk.i_size + blk_sz - 1U) / blk_sz);
+        const uint32_t old_blocks = static_cast<uint32_t>((old_size + blk_sz - 1U) / blk_sz);
 
         const size_t tail_off = static_cast<size_t>(new_size % blk_sz);
         if (tail_off != 0U && keep_blocks > 0U) {
-            uint32_t last_pblk = 0U;
+            uint64_t last_pblk = 0U;
             bool unused_mod = false;
             if (fs->get_or_alloc_block(ino, disk, keep_blocks - 1U, false, last_pblk, unused_mod) ==
                     kOk &&
@@ -1769,15 +2703,10 @@ int32_t ext2_truncate(Inode* inode, uint64_t new_size) noexcept {
             }
         }
 
-        for (uint32_t blk = keep_blocks; blk < old_blocks && blk < kDirectBlocks; ++blk) {
-            if (disk.i_block[blk] != 0U) {
-                fs->free_all_inode_blocks(disk);
-                break;
-            }
-        }
+        fs->truncate_inode_blocks(disk, keep_blocks, old_blocks);
     }
 
-    disk.i_size = static_cast<uint32_t>(new_size);
+    Ext2Filesystem::inode_set_size(disk, new_size);
     rc = fs->write_disk_inode(ino, disk);
     if (rc != kOk) {
         return rc;
@@ -1817,7 +2746,7 @@ int32_t ext2_fallocate(Inode* inode, uint32_t mode, uint64_t offset, uint64_t le
     uint8_t zero_blk[kExt2MaxBlockSize]{};
 
     for (uint32_t blk_idx = first_blk; blk_idx <= last_blk; ++blk_idx) {
-        uint32_t pblk = 0U;
+        uint64_t pblk = 0U;
         bool unused_mod = false;
         rc = fs->get_or_alloc_block(ino, disk, blk_idx, false, pblk, unused_mod);
         if (rc != kOk) {
@@ -1834,8 +2763,9 @@ int32_t ext2_fallocate(Inode* inode, uint32_t mode, uint64_t offset, uint64_t le
         }
     }
 
-    if ((mode & Kernel::UAPI::FALLOC_FL_KEEP_SIZE) == 0U && end_size > disk.i_size) {
-        disk.i_size = static_cast<uint32_t>(end_size);
+    if ((mode & Kernel::UAPI::FALLOC_FL_KEEP_SIZE) == 0U &&
+        end_size > Ext2Filesystem::inode_get_size(disk)) {
+        Ext2Filesystem::inode_set_size(disk, end_size);
         inode->set_size(end_size);
         disk_modified = true;
     }
@@ -1871,12 +2801,13 @@ int64_t ext2_read(File* file, void* buf, size_t count, uint64_t* offset) noexcep
         return rrc;
     }
 
-    if (*offset >= disk.i_size) {
+    const uint64_t file_size = Ext2Filesystem::inode_get_size(disk);
+    if (*offset >= file_size) {
         return 0;
     }
 
     const uint32_t blk_sz = fs->block_size();
-    const uint64_t avail = disk.i_size - *offset;
+    const uint64_t avail = file_size - *offset;
     const size_t to_read =
         (static_cast<uint64_t>(count) < avail) ? count : static_cast<size_t>(avail);
 
@@ -1892,7 +2823,7 @@ int64_t ext2_read(File* file, void* buf, size_t count, uint64_t* offset) noexcep
         const size_t rem = to_read - total_read;
         const size_t chunk = (rem < brem) ? rem : brem;
 
-        uint32_t pblk = 0U;
+        uint64_t pblk = 0U;
         const int32_t brc = fs->get_or_alloc_block(ino, disk, lblk, false, pblk, unused_mod);
         if (brc != kOk) {
             return (total_read > 0U) ? static_cast<int64_t>(total_read) : brc;
@@ -1954,7 +2885,7 @@ int64_t ext2_write(File* file, const void* buf, size_t count, uint64_t* offset) 
         const size_t rem = count - total_written;
         const size_t chunk = (rem < brem) ? rem : brem;
 
-        uint32_t pblk = 0U;
+        uint64_t pblk = 0U;
         const int32_t brc = fs->get_or_alloc_block(ino, disk, lblk, true, pblk, inode_mod);
         if (brc != kOk) {
             if (inode_mod) {
@@ -1986,8 +2917,8 @@ int64_t ext2_write(File* file, const void* buf, size_t count, uint64_t* offset) 
         total_written += chunk;
     }
 
-    if (*offset > disk.i_size) {
-        disk.i_size = static_cast<uint32_t>(*offset);
+    if (*offset > Ext2Filesystem::inode_get_size(disk)) {
+        Ext2Filesystem::inode_set_size(disk, *offset);
         inode->set_size(*offset);
         inode_mod = true;
     }
@@ -2038,7 +2969,7 @@ int32_t ext2_readdir(File* file, DirEntryInfo* out_entry) noexcept {
     bool unused_mod = false;
 
     for (uint32_t lblk = 0U; lblk < total_blocks; ++lblk) {
-        uint32_t pblk = 0U;
+        uint64_t pblk = 0U;
         const int32_t brc =
             fs->get_or_alloc_block(dir_ino, dir_disk, lblk, false, pblk, unused_mod);
         if (brc != kOk) {
@@ -2109,7 +3040,8 @@ void ext2_reset() noexcept {
     }
 }
 
-int32_t ext2_create_sb(Kernel::Drivers::Block::BlockDevice* dev, Superblock** out_sb) noexcept {
+int32_t ext2_create_sb(Kernel::Drivers::Block::BlockDevice* dev, Superblock** out_sb,
+                       uint32_t mount_flags) noexcept {
     if (dev == nullptr || out_sb == nullptr) {
         return kEinval;
     }
@@ -2120,7 +3052,7 @@ int32_t ext2_create_sb(Kernel::Drivers::Block::BlockDevice* dev, Superblock** ou
         return kEnomem;
     }
 
-    const int32_t mrc = fs->mount_device(dev);
+    const int32_t mrc = fs->mount_device(dev, mount_flags);
     if (mrc != kOk) {
         free_ext2_fs(fs);
         return mrc;
@@ -2131,9 +3063,9 @@ int32_t ext2_create_sb(Kernel::Drivers::Block::BlockDevice* dev, Superblock** ou
         free_ext2_fs(fs);
         return kEnomem;
     }
-    superblock->set_fs_type("ext2");
+    superblock->set_fs_type(fs->is_ext4() ? "ext4" : "ext2");
     superblock->set_block_size(fs->block_size());
-    superblock->set_flags(0U);
+    superblock->set_flags(mount_flags);
     superblock->set_ops(&kExt2SbOps);
     superblock->set_fs_private(fs);
 
@@ -2144,7 +3076,8 @@ int32_t ext2_create_sb(Kernel::Drivers::Block::BlockDevice* dev, Superblock** ou
         return kEinval;
     }
 
-    auto root_dentry = RefPtr<Dentry>::adopt(vfs_alloc_dentry(superblock, nullptr, "ext2"));
+    auto root_dentry = RefPtr<Dentry>::adopt(
+        vfs_alloc_dentry(superblock, nullptr, fs->is_ext4() ? "ext4" : "ext2"));
     if (!root_dentry) {
         vfs_free_superblock(superblock);
         free_ext2_fs(fs);
@@ -2157,10 +3090,15 @@ int32_t ext2_create_sb(Kernel::Drivers::Block::BlockDevice* dev, Superblock** ou
     return kOk;
 }
 
+int32_t ext4_create_sb(Kernel::Drivers::Block::BlockDevice* dev, Superblock** out_sb,
+                       uint32_t mount_flags) noexcept {
+    return ext2_create_sb(dev, out_sb, mount_flags);
+}
+
 int32_t ext2_mount(Kernel::Drivers::Block::BlockDevice* dev, StringView mount_path,
-                   Superblock** out_sb) noexcept {
+                   Superblock** out_sb, uint32_t mount_flags) noexcept {
     Superblock* sb = nullptr;
-    const int32_t crc = ext2_create_sb(dev, &sb);
+    const int32_t crc = ext2_create_sb(dev, &sb, mount_flags);
     if (crc != kOk) {
         return crc;
     }
@@ -2177,6 +3115,11 @@ int32_t ext2_mount(Kernel::Drivers::Block::BlockDevice* dev, StringView mount_pa
         *out_sb = sb;
     }
     return kOk;
+}
+
+int32_t ext4_mount(Kernel::Drivers::Block::BlockDevice* dev, StringView mount_path,
+                   Superblock** out_sb, uint32_t mount_flags) noexcept {
+    return ext2_mount(dev, mount_path, out_sb, mount_flags);
 }
 
 int32_t ext2_umount(StringView mount_path, Superblock* sb) noexcept {
