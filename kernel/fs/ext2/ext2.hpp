@@ -12,9 +12,51 @@
 namespace Kernel::FS {
 
 inline constexpr uint16_t kExt2SuperMagic = 0xEF53U;
+inline constexpr uint16_t kExt4ExtentMagic = 0xF30AU;
 inline constexpr uint32_t kExt2RootIno = 2U;
 inline constexpr size_t kExt2SuperblockOffset = 1024U;
 inline constexpr size_t kExt2MaxBlockSize = 4096U;
+
+// Superblock compat feature flags
+inline constexpr uint32_t kExt2FeatCompatDirPrealloc = 0x0001U;
+inline constexpr uint32_t kExt2FeatCompatImagicInodes = 0x0002U;
+inline constexpr uint32_t kExt3FeatCompatHasJournal = 0x0004U;
+inline constexpr uint32_t kExt2FeatCompatExtAttr = 0x0008U;
+inline constexpr uint32_t kExt2FeatCompatResizeInode = 0x0010U;
+inline constexpr uint32_t kExt2FeatCompatDirIndex = 0x0020U;
+inline constexpr uint32_t kExt4FeatCompatSparseSuper2 = 0x0200U;
+
+// Superblock incompat feature flags
+inline constexpr uint32_t kExt2FeatIncompatCompression = 0x0001U;
+inline constexpr uint32_t kExt2FeatIncompatFiletype = 0x0002U;
+inline constexpr uint32_t kExt3FeatIncompatRecover = 0x0004U;
+inline constexpr uint32_t kExt3FeatIncompatJournalDev = 0x0008U;
+inline constexpr uint32_t kExt2FeatIncompatMetaBg = 0x0010U;
+inline constexpr uint32_t kExt4FeatIncompatExtents = 0x0040U;
+inline constexpr uint32_t kExt4FeatIncompat64Bit = 0x0080U;
+inline constexpr uint32_t kExt4FeatIncompatMmp = 0x0100U;
+inline constexpr uint32_t kExt4FeatIncompatFlexBg = 0x0200U;
+inline constexpr uint32_t kExt4FeatIncompatEaInode = 0x0400U;
+inline constexpr uint32_t kExt4FeatIncompatDirdata = 0x1000U;
+inline constexpr uint32_t kExt4FeatIncompatCsumSeed = 0x2000U;
+inline constexpr uint32_t kExt4FeatIncompatLargedir = 0x4000U;
+inline constexpr uint32_t kExt4FeatIncompatInlineData = 0x8000U;
+inline constexpr uint32_t kExt4FeatIncompatEncrypt = 0x10000U;
+
+// Superblock ro_compat feature flags
+inline constexpr uint32_t kExt2FeatRoCompatSparseSuper = 0x0001U;
+inline constexpr uint32_t kExt2FeatRoCompatLargeFile = 0x0002U;
+inline constexpr uint32_t kExt2FeatRoCompatBtreeDir = 0x0004U;
+inline constexpr uint32_t kExt4FeatRoCompatHugeFile = 0x0008U;
+inline constexpr uint32_t kExt4FeatRoCompatGdtCsum = 0x0010U;
+inline constexpr uint32_t kExt4FeatRoCompatDirNlink = 0x0020U;
+inline constexpr uint32_t kExt4FeatRoCompatExtraIsize = 0x0040U;
+inline constexpr uint32_t kExt4FeatRoCompatMetadataCsum = 0x0400U;
+
+// Inode flags (i_flags)
+inline constexpr uint32_t kExt2IndexFl = 0x00001000U;
+inline constexpr uint32_t kExt4HugeFileFl = 0x00040000U;
+inline constexpr uint32_t kExt4ExtentsFl = 0x00080000U;
 
 // File type constants stored in ext2_dir_entry_2::file_type
 inline constexpr uint8_t kExt2FtUnknown = 0U;
@@ -64,7 +106,28 @@ struct [[gnu::packed]] Ext2Superblock {
     char s_volume_name[16];
     char s_last_mounted[64];
     uint32_t s_algo_bitmap;
-    uint8_t s_reserved[820];
+    uint8_t s_reserved_pre[50];
+    uint16_t s_desc_size;
+    uint32_t s_default_mount_opts;
+    uint32_t s_first_meta_bg;
+    uint32_t s_mkfs_time;
+    uint32_t s_jnl_blocks[17];
+    uint32_t s_blocks_count_hi;
+    uint32_t s_r_blocks_count_hi;
+    uint32_t s_free_blocks_count_hi;
+    uint16_t s_min_extra_isize;
+    uint16_t s_want_extra_isize;
+    uint32_t s_flags;
+    uint16_t s_raid_stride;
+    uint16_t s_mmp_update_interval;
+    uint64_t s_mmp_block;
+    uint32_t s_raid_stripe_width;
+    uint8_t s_log_groups_per_flex;
+    uint8_t s_checksum_type;
+    uint16_t s_reserved_pad;
+    uint64_t s_kbytes_written;
+    uint8_t s_reserved[636];
+    uint32_t s_checksum;
 };
 static_assert(sizeof(Ext2Superblock) == 1024U, "Ext2Superblock must be 1024 bytes");
 
@@ -80,6 +143,62 @@ struct [[gnu::packed]] Ext2BlockGroupDesc {
     uint8_t bg_reserved[12];
 };
 static_assert(sizeof(Ext2BlockGroupDesc) == 32U, "Ext2BlockGroupDesc must be 32 bytes");
+
+// On-disk 64-bit ext4 Block Group Descriptor (64 bytes when s_desc_size >= 64)
+struct [[gnu::packed]] Ext4BlockGroupDesc {
+    uint32_t bg_block_bitmap_lo;
+    uint32_t bg_inode_bitmap_lo;
+    uint32_t bg_inode_table_lo;
+    uint16_t bg_free_blocks_count_lo;
+    uint16_t bg_free_inodes_count_lo;
+    uint16_t bg_used_dirs_count_lo;
+    uint16_t bg_flags;
+    uint32_t bg_exclude_bitmap_lo;
+    uint16_t bg_block_bitmap_csum_lo;
+    uint16_t bg_inode_bitmap_csum_lo;
+    uint16_t bg_itable_unused_lo;
+    uint16_t bg_checksum;
+    uint32_t bg_block_bitmap_hi;
+    uint32_t bg_inode_bitmap_hi;
+    uint32_t bg_inode_table_hi;
+    uint16_t bg_free_blocks_count_hi;
+    uint16_t bg_free_inodes_count_hi;
+    uint16_t bg_used_dirs_count_hi;
+    uint16_t bg_itable_unused_hi;
+    uint32_t bg_exclude_bitmap_hi;
+    uint16_t bg_block_bitmap_csum_hi;
+    uint16_t bg_inode_bitmap_csum_hi;
+    uint32_t bg_reserved;
+};
+static_assert(sizeof(Ext4BlockGroupDesc) == 64U, "Ext4BlockGroupDesc must be 64 bytes");
+
+// On-disk ext4 extent tree header (12 bytes)
+struct [[gnu::packed]] Ext4ExtentHeader {
+    uint16_t eh_magic;
+    uint16_t eh_entries;
+    uint16_t eh_max;
+    uint16_t eh_depth;
+    uint32_t eh_generation;
+};
+static_assert(sizeof(Ext4ExtentHeader) == 12U, "Ext4ExtentHeader must be 12 bytes");
+
+// On-disk ext4 leaf extent (12 bytes)
+struct [[gnu::packed]] Ext4Extent {
+    uint32_t ee_block;
+    uint16_t ee_len;
+    uint16_t ee_start_hi;
+    uint32_t ee_start_lo;
+};
+static_assert(sizeof(Ext4Extent) == 12U, "Ext4Extent must be 12 bytes");
+
+// On-disk ext4 internal index node (12 bytes)
+struct [[gnu::packed]] Ext4ExtentIdx {
+    uint32_t ei_block;
+    uint32_t ei_leaf_lo;
+    uint16_t ei_leaf_hi;
+    uint16_t ei_unused;
+};
+static_assert(sizeof(Ext4ExtentIdx) == 12U, "Ext4ExtentIdx must be 12 bytes");
 
 // On-disk ext2 Inode (128 bytes base)
 struct [[gnu::packed]] Ext2DiskInode {
@@ -116,15 +235,23 @@ static_assert(sizeof(Ext2DirEntry2) == 8U, "Ext2DirEntry2 header must be 8 bytes
 // Resets internal ext2 driver state (for host unit tests).
 void ext2_reset() noexcept;
 
-// Creates a VFS Superblock backed by an ext2 filesystem on `dev`.
-[[nodiscard]] int32_t ext2_create_sb(Kernel::Drivers::Block::BlockDevice* dev,
-                                     Superblock** out_sb) noexcept;
+// Creates a VFS Superblock backed by an ext2/ext4 filesystem on `dev`.
+[[nodiscard]] int32_t ext2_create_sb(Kernel::Drivers::Block::BlockDevice* dev, Superblock** out_sb,
+                                     uint32_t mount_flags = 0U) noexcept;
 
-// Mounts an ext2 filesystem from `dev` at `mount_path` (e.g., "/mnt/disk").
+// Creates a VFS Superblock backed by an ext4 filesystem on `dev`.
+[[nodiscard]] int32_t ext4_create_sb(Kernel::Drivers::Block::BlockDevice* dev, Superblock** out_sb,
+                                     uint32_t mount_flags = 0U) noexcept;
+
+// Mounts an ext2/ext4 filesystem from `dev` at `mount_path` (e.g., "/mnt/disk").
 [[nodiscard]] int32_t ext2_mount(Kernel::Drivers::Block::BlockDevice* dev, StringView mount_path,
-                                 Superblock** out_sb = nullptr) noexcept;
+                                 Superblock** out_sb = nullptr, uint32_t mount_flags = 0U) noexcept;
 
-// Flushes, unmounts `mount_path`, and releases ext2 superblock resources.
+// Mounts an ext4 filesystem from `dev` at `mount_path`.
+[[nodiscard]] int32_t ext4_mount(Kernel::Drivers::Block::BlockDevice* dev, StringView mount_path,
+                                 Superblock** out_sb = nullptr, uint32_t mount_flags = 0U) noexcept;
+
+// Flushes, unmounts `mount_path`, and releases ext2/ext4 superblock resources.
 [[nodiscard]] int32_t ext2_umount(StringView mount_path, Superblock* sb) noexcept;
 
 } // namespace Kernel::FS

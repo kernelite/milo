@@ -1833,13 +1833,14 @@ int64_t sys_mount(uintptr_t /*user_source*/, uintptr_t user_target, uintptr_t us
 #else
         return ERR_ENODEV;
 #endif
-    } else if (fs_sv == "ext2") {
+    } else if (fs_sv == "ext2" || fs_sv == "ext4") {
 #if MILO_ENABLE_EXT2
         auto* const blk = HAL::Platform::primary_block_device();
         if (blk == nullptr) {
             return ERR_ENODEV;
         }
-        create_rc = Kernel::FS::ext2_create_sb(blk, &sb);
+        create_rc = (fs_sv == "ext4") ? Kernel::FS::ext4_create_sb(blk, &sb, flags_u32)
+                                      : Kernel::FS::ext2_create_sb(blk, &sb, flags_u32);
 #else
         return ERR_ENODEV;
 #endif
