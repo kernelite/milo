@@ -1048,9 +1048,6 @@ int32_t vfat_readdir(File* file, DirEntryInfo* out_entry) noexcept {
     const uint64_t idx = file->get_offset();
     const int32_t rc =
         scan_dir_entry(fs, dir_node->first_cluster, static_cast<size_t>(idx), {}, false, found);
-    if (rc == kEnoent) {
-        return 0;
-    }
     if (rc != kOk) {
         return rc;
     }
@@ -1060,7 +1057,7 @@ int32_t vfat_readdir(File* file, DirEntryInfo* out_entry) noexcept {
     out_entry->type = ((found.de.attr & kFatAttrDirectory) != 0U) ? kModeDir : kModeReg;
     std::memcpy(out_entry->name, found.name, sizeof(out_entry->name));
     file->set_offset(idx + 1U);
-    return 1;
+    return kOk;
 }
 
 int32_t vfat_fsync(File* /*file*/, int32_t /*datasync*/) noexcept {

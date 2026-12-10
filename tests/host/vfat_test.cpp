@@ -142,9 +142,9 @@ TEST_CASE("vfat supports LFN create, multi-cluster read/write, mkdir, rename, an
         REQUIRE(Kernel::FS::vfs_open("/mnt/usb", Kernel::FS::kOpenReadOnly, 0U, &dir) ==
                 Kernel::FS::kOk);
         Kernel::FS::DirEntryInfo entry{};
-        REQUIRE(Kernel::FS::vfs_readdir(dir, &entry) == 1);
+        REQUIRE(Kernel::FS::vfs_readdir(dir, &entry) == Kernel::FS::kOk);
         REQUIRE(std::strcmp(entry.name, "VacationPhoto_2026.jpg") == 0);
-        REQUIRE(Kernel::FS::vfs_readdir(dir, &entry) == 0);
+        REQUIRE(Kernel::FS::vfs_readdir(dir, &entry) == Kernel::FS::kEnoent);
         dir->release();
     }
 

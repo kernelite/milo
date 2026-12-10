@@ -184,8 +184,11 @@ void verify_primary_block_device() noexcept {
         return;
     }
 
+    alignas(16) uint8_t saved_lba0[512]{};
     alignas(16) uint8_t tx_buf[512]{};
     alignas(16) uint8_t rx_buf[512]{};
+
+    const bool had_lba0 = (blk->read_sectors(0ULL, 1U, saved_lba0) == 0);
 
     for (size_t i = 0U; i < sizeof(tx_buf); ++i) {
         tx_buf[i] = static_cast<uint8_t>((i * 3U) ^ 0xA5U);
@@ -199,8 +202,15 @@ void verify_primary_block_device() noexcept {
 
     const int read_rc = blk->read_sectors(0ULL, 1U, rx_buf);
     if (read_rc != 0) {
+        if (had_lba0) {
+            (void)blk->write_sectors(0ULL, 1U, saved_lba0);
+        }
         Kernel::Log::warn("block", "Sector read failed");
         return;
+    }
+
+    if (had_lba0) {
+        (void)blk->write_sectors(0ULL, 1U, saved_lba0);
     }
 
     if (std::memcmp(tx_buf, rx_buf, sizeof(tx_buf)) == 0) {

@@ -264,7 +264,7 @@ bool validate_user_range(uintptr_t root_paddr, uintptr_t user_buf, size_t count,
                          root_paddr)
                         ? Kernel::Process::Process::current()->address_space().find_vma(page_vaddr)
                         : nullptr;
-                if (vma == nullptr || !vma->is_file_backed() || vma->backing_obj == nullptr) {
+                if (vma == nullptr || (vma->is_file_backed() && vma->backing_obj == nullptr)) {
                     return false;
                 }
                 flags = vma->page_flags;
