@@ -56,6 +56,28 @@
 #define WL_SURFACE_DAMAGE 2U
 #define WL_SURFACE_FRAME 3U
 #define WL_SURFACE_COMMIT 6U
+#define WL_SURFACE_DAMAGE_BUFFER 9U
+
+/* xdg_wm_base requests / events */
+#define XDG_WM_BASE_DESTROY 0U
+#define XDG_WM_BASE_CREATE_POSITIONER 1U
+#define XDG_WM_BASE_GET_XDG_SURFACE 2U
+#define XDG_WM_BASE_PONG 3U
+#define XDG_WM_BASE_EVENT_PING 0U
+
+/* xdg_surface requests / events */
+#define XDG_SURFACE_DESTROY 0U
+#define XDG_SURFACE_GET_TOPLEVEL 1U
+#define XDG_SURFACE_SET_WINDOW_GEOMETRY 3U
+#define XDG_SURFACE_ACK_CONFIGURE 4U
+#define XDG_SURFACE_EVENT_CONFIGURE 0U
+
+/* xdg_toplevel requests / events */
+#define XDG_TOPLEVEL_DESTROY 0U
+#define XDG_TOPLEVEL_SET_TITLE 2U
+#define XDG_TOPLEVEL_SET_APP_ID 3U
+#define XDG_TOPLEVEL_EVENT_CONFIGURE 0U
+#define XDG_TOPLEVEL_EVENT_CLOSE 1U
 
 /* wl_seat requests / events & capability flags */
 #define WL_SEAT_GET_POINTER 0U
@@ -81,6 +103,7 @@
 #define WL_GLOBAL_COMPOSITOR 1U
 #define WL_GLOBAL_SHM 2U
 #define WL_GLOBAL_SEAT 3U
+#define WL_GLOBAL_XDG_WM_BASE 4U
 
 #define WL_MSG_HEADER_BYTES 8U
 #define WL_MAX_MSG_BYTES 512U

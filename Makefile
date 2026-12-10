@@ -18,11 +18,13 @@ MODULES_DIR        := $(BUILD_DIR)/modules
 INITRDS_DIR        := initrds
 BUSYBOX_ROOTFS_DIR     := $(BUILD_DIR)/rootfs-busybox
 BASH_ROOTFS_DIR        := $(BUILD_DIR)/rootfs-bash
-DEBIAN_BASH_ROOTFS_DIR := $(BUILD_DIR)/rootfs-debian-bash
-DEBIAN_BASH_DEBS_DIR   := $(BUILD_DIR)/debian-bash-debs
-BUSYBOX_CPIO           := $(INITRDS_DIR)/busybox.cpio
-BASH_CPIO              := $(INITRDS_DIR)/bash.cpio
-DEBIAN_BASH_CPIO       := $(INITRDS_DIR)/debian-bash.cpio
+DEBIAN_BASH_ROOTFS_DIR    := $(BUILD_DIR)/rootfs-debian-bash
+DEBIAN_BASH_DEBS_DIR      := $(BUILD_DIR)/debian-bash-debs
+DEBIAN_WAYLAND_ROOTFS_DIR := $(BUILD_DIR)/rootfs-debian-wayland
+BUSYBOX_CPIO              := $(INITRDS_DIR)/busybox.cpio
+BASH_CPIO                 := $(INITRDS_DIR)/bash.cpio
+DEBIAN_BASH_CPIO          := $(INITRDS_DIR)/debian-bash.cpio
+DEBIAN_WAYLAND_CPIO       := $(INITRDS_DIR)/debian-wayland.cpio
 INITRD                 ?= $(BUSYBOX_CPIO)
 
 # Freestanding C++ flags
@@ -90,8 +92,8 @@ HOST_COV_OBJS := $(patsubst %.cpp, $(HOST_COV_DIR)/%.o, $(HOST_TEST_SRCS))
 HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
-.PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu check modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
-        test-host test-scripts compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-hooks loc export-ddk
+.PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu verify-wayland-abi check modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
+        test-host test-scripts compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-debian-wayland setup-hooks loc export-ddk
 
 all: kernel $(INITRD)
 
@@ -115,7 +117,10 @@ kernel-slim-desktop:
 verify-qemu: all kernel-minimal kernel-slim-desktop $(DEBIAN_BASH_CPIO)
 	@python3 scripts/verify_qemu_microkernel.py --qemu "$(QEMU)"
 
-check: quality verify-qemu
+verify-wayland-abi: kernel $(DEBIAN_WAYLAND_CPIO)
+	@python3 scripts/verify_wayland_abi.py --qemu "$(QEMU)"
+
+check: quality verify-qemu verify-wayland-abi
 
 modules: export-ddk
 	@$(MAKE) -C drivers/dummy \
@@ -464,6 +469,27 @@ $(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(
 	@cd $(DEBIAN_BASH_ROOTFS_DIR) && find . | cpio -o -H newc > ../../$(DEBIAN_BASH_CPIO) 2>/dev/null
 
 setup-debian-bash: $(DEBIAN_BASH_CPIO)
+
+# --- Precompiled Debian arm64 Wayland Clients Initrd (initrds/debian-wayland.cpio) ---
+$(DEBIAN_WAYLAND_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/setup_debian_bash.sh scripts/setup_debian_wayland.sh | $(DEBIAN_BASH_CPIO)
+	@rm -rf $(DEBIAN_WAYLAND_ROOTFS_DIR)
+	@mkdir -p $(INITRDS_DIR) $(DEBIAN_WAYLAND_ROOTFS_DIR)/bin $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib $(DEBIAN_WAYLAND_ROOTFS_DIR)/dev $(DEBIAN_WAYLAND_ROOTFS_DIR)/proc $(DEBIAN_WAYLAND_ROOTFS_DIR)/tmp
+	@echo "milo-initrd-v1" > $(DEBIAN_WAYLAND_ROOTFS_DIR)/init.txt
+	@install -m 0755 $(BUILD_DIR)/user/hello $(DEBIAN_WAYLAND_ROOTFS_DIR)/bin/hello
+	@for bin in hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo stress_milo wl_compositor wl_client; do \
+		if [ -f "$(BUILD_DIR)/user/$$bin" ]; then \
+			install -m 0755 "$(BUILD_DIR)/user/$$bin" "$(DEBIAN_WAYLAND_ROOTFS_DIR)/bin/$$bin"; \
+		fi; \
+	done
+	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
+		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib/libc.so && \
+		ln -sf libc.so $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib/ld-musl-aarch64.so.1 && \
+		ln -sf ld-musl-aarch64.so.1 $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib/ld.so; \
+	fi
+	@bash scripts/setup_debian_wayland.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_WAYLAND_ROOTFS_DIR)
+	@cd $(DEBIAN_WAYLAND_ROOTFS_DIR) && find . | cpio -o -H newc > ../../$(DEBIAN_WAYLAND_CPIO) 2>/dev/null
+
+setup-debian-wayland: $(DEBIAN_WAYLAND_CPIO)
 
 -include $(DEPS)
 -include $(HOST_TEST_DEPS)

@@ -68,6 +68,16 @@ struct wl_surface_state {
     uint32_t frame_cb_id;
 };
 
+struct xdg_surface_state {
+    int in_use;
+    uint32_t id;
+    uint32_t wl_surface_id;
+    uint32_t toplevel_id;
+    uint32_t pending_serial;
+    int configured;
+    int acked;
+};
+
 struct wl_client {
     int active;
     int fd;
@@ -80,6 +90,7 @@ struct wl_client {
     uint32_t compositor_id;
     uint32_t shm_id;
     uint32_t seat_id;
+    uint32_t xdg_wm_base_id;
     uint32_t pointer_id;
     uint32_t keyboard_id;
     int pointer_entered;
@@ -88,6 +99,7 @@ struct wl_client {
     struct shm_pool pools[MAX_POOLS];
     struct shm_buffer buffers[MAX_BUFFERS];
     struct wl_surface_state surfaces[MAX_SURFACES];
+    struct xdg_surface_state xdg_surfaces[MAX_SURFACES];
 };
 
 struct fb_backend {
@@ -223,6 +235,52 @@ static struct wl_surface_state* find_surface(struct wl_client* c, uint32_t id) {
         }
     }
     return NULL;
+}
+
+static struct xdg_surface_state* find_xdg_surface(struct wl_client* c, uint32_t id) {
+    for (int i = 0; i < MAX_SURFACES; ++i) {
+        if (c->xdg_surfaces[i].in_use && c->xdg_surfaces[i].id == id) {
+            return &c->xdg_surfaces[i];
+        }
+    }
+    return NULL;
+}
+
+static struct xdg_surface_state* find_xdg_surface_by_wl(struct wl_client* c, uint32_t wl_surf_id) {
+    for (int i = 0; i < MAX_SURFACES; ++i) {
+        if (c->xdg_surfaces[i].in_use && c->xdg_surfaces[i].wl_surface_id == wl_surf_id) {
+            return &c->xdg_surfaces[i];
+        }
+    }
+    return NULL;
+}
+
+static struct xdg_surface_state* find_xdg_surface_by_toplevel(struct wl_client* c,
+                                                              uint32_t toplevel_id) {
+    for (int i = 0; i < MAX_SURFACES; ++i) {
+        if (c->xdg_surfaces[i].in_use && c->xdg_surfaces[i].toplevel_id == toplevel_id) {
+            return &c->xdg_surfaces[i];
+        }
+    }
+    return NULL;
+}
+
+static void send_xdg_configure(struct compositor* comp, struct wl_client* c,
+                               struct xdg_surface_state* xdg) {
+    if (xdg->toplevel_id != 0U) {
+        struct wl_writer w;
+        wl_w_begin(&w, xdg->toplevel_id, XDG_TOPLEVEL_EVENT_CONFIGURE);
+        wl_w_i32(&w, 0);
+        wl_w_i32(&w, 0);
+        wl_w_u32(&w, 0U); /* empty states wl_array */
+        (void)wl_send_msg(c->fd, &w, -1);
+    }
+    xdg->pending_serial = ++comp->serial;
+    xdg->configured = 1;
+    struct wl_writer w;
+    wl_w_begin(&w, xdg->id, XDG_SURFACE_EVENT_CONFIGURE);
+    wl_w_u32(&w, xdg->pending_serial);
+    (void)wl_send_msg(c->fd, &w, -1);
 }
 
 static void composite_all(struct compositor* comp) {
@@ -377,6 +435,7 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                 send_global(c, reg_id, WL_GLOBAL_COMPOSITOR, "wl_compositor", 4U);
                 send_global(c, reg_id, WL_GLOBAL_SHM, "wl_shm", 1U);
                 send_global(c, reg_id, WL_GLOBAL_SEAT, "wl_seat", 5U);
+                send_global(c, reg_id, WL_GLOBAL_XDG_WM_BASE, "xdg_wm_base", 2U);
             }
         }
         return;
@@ -413,6 +472,8 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                     wl_w_begin(&w, new_id, WL_SEAT_EVENT_NAME);
                     wl_w_str(&w, "seat0");
                     (void)wl_send_msg(c->fd, &w, -1);
+                } else if (name == WL_GLOBAL_XDG_WM_BASE || strcmp(iface, "xdg_wm_base") == 0) {
+                    c->xdg_wm_base_id = new_id;
                 }
             }
         }
@@ -490,6 +551,53 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
         return;
     }
 
+    if (obj_id == c->xdg_wm_base_id && c->xdg_wm_base_id != 0U) {
+        if (opcode == XDG_WM_BASE_GET_XDG_SURFACE) {
+            uint32_t xdg_id = 0U;
+            uint32_t wl_surf_id = 0U;
+            if (wl_r_u32(&r, &xdg_id) == 0 && wl_r_u32(&r, &wl_surf_id) == 0) {
+                for (int i = 0; i < MAX_SURFACES; ++i) {
+                    if (!c->xdg_surfaces[i].in_use) {
+                        memset(&c->xdg_surfaces[i], 0, sizeof(c->xdg_surfaces[i]));
+                        c->xdg_surfaces[i].in_use = 1;
+                        c->xdg_surfaces[i].id = xdg_id;
+                        c->xdg_surfaces[i].wl_surface_id = wl_surf_id;
+                        break;
+                    }
+                }
+            }
+        } else if (opcode == XDG_WM_BASE_DESTROY) {
+            c->xdg_wm_base_id = 0U;
+        }
+        return;
+    }
+
+    struct xdg_surface_state* xdg_surf = find_xdg_surface(c, obj_id);
+    if (xdg_surf != NULL) {
+        if (opcode == XDG_SURFACE_GET_TOPLEVEL) {
+            uint32_t toplevel_id = 0U;
+            if (wl_r_u32(&r, &toplevel_id) == 0) {
+                xdg_surf->toplevel_id = toplevel_id;
+            }
+        } else if (opcode == XDG_SURFACE_ACK_CONFIGURE) {
+            uint32_t serial = 0U;
+            if (wl_r_u32(&r, &serial) == 0 && serial == xdg_surf->pending_serial) {
+                xdg_surf->acked = 1;
+            }
+        } else if (opcode == XDG_SURFACE_DESTROY) {
+            memset(xdg_surf, 0, sizeof(*xdg_surf));
+        }
+        return;
+    }
+
+    struct xdg_surface_state* xdg_top = find_xdg_surface_by_toplevel(c, obj_id);
+    if (xdg_top != NULL) {
+        if (opcode == XDG_TOPLEVEL_DESTROY) {
+            xdg_top->toplevel_id = 0U;
+        }
+        return;
+    }
+
     struct shm_pool* pool = find_pool(c, obj_id);
     if (pool != NULL) {
         if (opcode == WL_SHM_POOL_CREATE_BUFFER) {
@@ -543,7 +651,7 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                 surf->pending_buffer_id = buf_id;
                 surf->has_pending_buffer = 1;
             }
-        } else if (opcode == WL_SURFACE_DAMAGE) {
+        } else if (opcode == WL_SURFACE_DAMAGE || opcode == WL_SURFACE_DAMAGE_BUFFER) {
             /* Full surface composite on commit */
         } else if (opcode == WL_SURFACE_FRAME) {
             uint32_t cb_id = 0U;
@@ -555,8 +663,15 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                 surf->active_buffer_id = surf->pending_buffer_id;
                 surf->has_pending_buffer = 0;
             }
+            struct xdg_surface_state* xdg_for_wl = find_xdg_surface_by_wl(c, surf->id);
+            if (xdg_for_wl != NULL && !xdg_for_wl->configured && surf->active_buffer_id == 0U) {
+                send_xdg_configure(comp, c, xdg_for_wl);
+                return;
+            }
             composite_all(comp);
-            comp->frames_committed++;
+            if (surf->active_buffer_id != 0U) {
+                comp->frames_committed++;
+            }
 
             /* Ensure pointer/keyboard enter sent once a surface is live */
             if (c->pointer_id != 0U && !c->pointer_entered) {
