@@ -24,3 +24,7 @@ dump-for-ai*.txt
 dump-index.txt
 compile_commands.json
 arch/memory_config.hpp
+
+# Python bytecode
+__pycache__/
+*.py[cod]
