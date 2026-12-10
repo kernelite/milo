@@ -92,7 +92,7 @@ HOST_COV_OBJS := $(patsubst %.cpp, $(HOST_COV_DIR)/%.o, $(HOST_TEST_SRCS))
 HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
-.PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu check modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
+.PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu verify-wayland-abi check modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
         test-host test-scripts compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-debian-wayland setup-hooks loc export-ddk
 
 all: kernel $(INITRD)
@@ -117,7 +117,10 @@ kernel-slim-desktop:
 verify-qemu: all kernel-minimal kernel-slim-desktop $(DEBIAN_BASH_CPIO)
 	@python3 scripts/verify_qemu_microkernel.py --qemu "$(QEMU)"
 
-check: quality verify-qemu
+verify-wayland-abi: kernel $(DEBIAN_WAYLAND_CPIO)
+	@python3 scripts/verify_wayland_abi.py --qemu "$(QEMU)"
+
+check: quality verify-qemu verify-wayland-abi
 
 modules: export-ddk
 	@$(MAKE) -C drivers/dummy \

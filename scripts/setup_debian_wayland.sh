@@ -70,6 +70,7 @@ mkdir -p "${ROOTFS_DIR}/usr/bin" "${ROOTFS_DIR}/usr/lib/aarch64-linux-gnu" "${RO
 
 install -m 0755 "${EXTRACT_DIR}/usr/bin/wayland-info" "${ROOTFS_DIR}/usr/bin/wayland-info"
 install -m 0755 "${EXTRACT_DIR}/usr/bin/weston-simple-shm" "${ROOTFS_DIR}/usr/bin/weston-simple-shm"
+install -m 0755 "${EXTRACT_DIR}/usr/bin/weston-simple-damage" "${ROOTFS_DIR}/usr/bin/weston-simple-damage"
 
 # Copy glibc companion libraries (libpthread, libm, libdl, librt) needed by Wayland libs
 for lib_glob in "libpthread.so.0*" "libm.so.6*" "libdl.so.2*" "librt.so.1*"; do
