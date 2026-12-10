@@ -91,7 +91,7 @@ HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
 .PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu check modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
-        test-host compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-hooks loc export-ddk
+        test-host test-scripts compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-hooks loc export-ddk
 
 all: kernel $(INITRD)
 
@@ -565,8 +565,12 @@ license-check:
 	@echo "[LICENSE-CHECK] Verifying SPDX and copyright headers..."
 	@python3 scripts/check_license_headers.py --check
 
+test-scripts:
+	@echo "[TEST-SCRIPTS] Running Python script unit tests..."
+	@python3 -m unittest discover -s scripts -p "test_*.py" -v
+
 quality:
-	@$(MAKE) $(if $(findstring -j,$(MAKEFLAGS)),,-j$(NPROC)) format-check license-check
+	@$(MAKE) $(if $(findstring -j,$(MAKEFLAGS)),,-j$(NPROC)) format-check license-check test-scripts
 	@$(MAKE) $(if $(findstring -j,$(MAKEFLAGS)),,-j$(NPROC)) test-host
 	@$(MAKE) lint-report LINT_REPORT_FLAGS="--skip-format $(LINT_REPORT_FLAGS)" LINT_FILES="$(LINT_FILES)"
 
