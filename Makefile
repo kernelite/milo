@@ -471,7 +471,7 @@ $(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(
 setup-debian-bash: $(DEBIAN_BASH_CPIO)
 
 # --- Precompiled Debian arm64 Wayland Clients Initrd (initrds/debian-wayland.cpio) ---
-$(DEBIAN_WAYLAND_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/setup_debian_bash.sh scripts/setup_debian_wayland.sh
+$(DEBIAN_WAYLAND_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/setup_debian_bash.sh scripts/setup_debian_wayland.sh | $(DEBIAN_BASH_CPIO)
 	@rm -rf $(DEBIAN_WAYLAND_ROOTFS_DIR)
 	@mkdir -p $(INITRDS_DIR) $(DEBIAN_WAYLAND_ROOTFS_DIR)/bin $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib $(DEBIAN_WAYLAND_ROOTFS_DIR)/dev $(DEBIAN_WAYLAND_ROOTFS_DIR)/proc $(DEBIAN_WAYLAND_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(DEBIAN_WAYLAND_ROOTFS_DIR)/init.txt

@@ -123,4 +123,6 @@ jobs:
           fetch-depth: 1
 
       - name: Build and verify all QEMU profiles (minimal, slim-desktop, debian-bash, test all, wayland-abi)
-        run: make -j"$(nproc)" verify-qemu verify-wayland-abi
+        run: |
+          make -j"$(nproc)" verify-qemu
+          make -j"$(nproc)" verify-wayland-abi
