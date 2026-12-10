@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
+# ==========================================================================
+# File: .github/workflows/subissue-hierarchy-guard.yml
+# ==========================================================================
+
+name: Sub-issue Hierarchy Guard
+
+on:
+  create:
+  push:
+    branches-ignore:
+      - main
+      - master
+      - develop
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  hierarchy-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Check sub-issue hierarchy and PR base branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/subissue_hierarchy_guard.py
