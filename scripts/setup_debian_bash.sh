@@ -102,3 +102,6 @@ root:x:0:
 EOF
 
 echo "[DEBIAN-BASH] Staged precompiled arm64 bash and runtime libraries in ${ROOTFS_DIR}"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bash "${SCRIPT_DIR}/setup_debian_coreutils.sh" "${DEBS_DIR}" "${ROOTFS_DIR}"

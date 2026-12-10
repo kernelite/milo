@@ -490,6 +490,214 @@ static void check_filesystems_and_devices(void) {
     }
 }
 
+#ifndef SYS_getdents64
+#define SYS_getdents64 61L
+#endif
+#ifndef SYS_mount
+#define SYS_mount 40L
+#endif
+#ifndef SYS_umount2
+#define SYS_umount2 39L
+#endif
+#ifndef SYS_statx
+#define SYS_statx 291L
+#endif
+
+struct milo_linux_dirent64 {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    uint8_t d_type;
+    char d_name[];
+};
+
+struct milo_statx_timestamp {
+    int64_t tv_sec;
+    uint32_t tv_nsec;
+    int32_t reserved;
+};
+
+struct milo_statx {
+    uint32_t stx_mask;
+    uint32_t stx_blksize;
+    uint64_t stx_attributes;
+    uint32_t stx_nlink;
+    uint32_t stx_uid;
+    uint32_t stx_gid;
+    uint16_t stx_mode;
+    uint16_t spare0[1];
+    uint64_t stx_ino;
+    uint64_t stx_size;
+    uint64_t stx_blocks;
+    uint64_t stx_attributes_mask;
+    struct milo_statx_timestamp stx_atime;
+    struct milo_statx_timestamp stx_btime;
+    struct milo_statx_timestamp stx_ctime;
+    struct milo_statx_timestamp stx_mtime;
+    uint32_t stx_rdev_major;
+    uint32_t stx_rdev_minor;
+    uint32_t stx_dev_major;
+    uint32_t stx_dev_minor;
+    uint64_t spare2[14];
+};
+
+static void check_fs_abi_parity(void) {
+    char base_dir[64];
+    char file_path[96];
+    char nested_path[112];
+    char sub_dir[96];
+    snprintf(base_dir, sizeof(base_dir), "/tmp/fs_abi_%d", (int)getpid());
+    snprintf(file_path, sizeof(file_path), "%s/file.bin", base_dir);
+    snprintf(nested_path, sizeof(nested_path), "%s/file.bin/child", base_dir);
+    snprintf(sub_dir, sizeof(sub_dir), "%s/sub", base_dir);
+
+    (void)unlink(file_path);
+    (void)rmdir(sub_dir);
+    (void)rmdir(base_dir);
+
+    if (mkdir(base_dir, 0755) != 0) {
+        record_fail("fs abi parity setup", "mkdir base_dir failed");
+        return;
+    }
+
+    // 1. ENOENT / EEXIST / ENOTDIR / EISDIR / EROFS checks
+    int errno_ok = 1;
+    errno = 0;
+    if (openat(AT_FDCWD, file_path, O_RDONLY) != -1 || errno != ENOENT) {
+        errno_ok = 0;
+    }
+
+    const int fd = openat(AT_FDCWD, file_path, O_CREAT | O_EXCL | O_RDWR, 0644);
+    if (fd < 0) {
+        errno_ok = 0;
+    } else {
+        if (write(fd, "0123456789", 10U) != 10 || fsync(fd) != 0 || ftruncate(fd, 6) != 0) {
+            errno_ok = 0;
+        }
+        struct stat st;
+        struct milo_statx stx;
+        memset(&st, 0, sizeof(st));
+        memset(&stx, 0, sizeof(stx));
+        if (fstat(fd, &st) != 0 || st.st_size != 6) {
+            errno_ok = 0;
+        }
+        if (syscall(SYS_statx, AT_FDCWD, file_path, 0L, 0x7FFUL, &stx) != 0 || stx.stx_size != 6U ||
+            !S_ISREG(stx.stx_mode)) {
+            errno_ok = 0;
+        }
+        void* const map = mmap(NULL, 4096U, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (map == MAP_FAILED) {
+            errno_ok = 0;
+        } else {
+            if (memcmp(map, "012345", 6U) != 0) {
+                errno_ok = 0;
+            }
+            (void)munmap(map, 4096U);
+        }
+        close(fd);
+    }
+
+    errno = 0;
+    if (openat(AT_FDCWD, file_path, O_CREAT | O_EXCL | O_RDWR, 0644) != -1 || errno != EEXIST) {
+        errno_ok = 0;
+    }
+    errno = 0;
+    if (openat(AT_FDCWD, nested_path, O_RDONLY) != -1 || errno != ENOTDIR) {
+        errno_ok = 0;
+    }
+    if (mkdir(sub_dir, 0755) != 0) {
+        errno_ok = 0;
+    }
+    errno = 0;
+    if (mkdir(sub_dir, 0755) != -1 || errno != EEXIST) {
+        errno_ok = 0;
+    }
+    errno = 0;
+    if (openat(AT_FDCWD, sub_dir, O_WRONLY) != -1 || errno != EISDIR) {
+        errno_ok = 0;
+    }
+    errno = 0;
+    if (unlink(sub_dir) != -1 || errno != EISDIR) {
+        errno_ok = 0;
+    }
+
+    // EROFS on procfs and sysfs
+    const int pfd = open("/proc/uptime", O_RDONLY);
+    if (pfd >= 0) {
+        close(pfd);
+        errno = 0;
+        if (open("/proc/uptime", O_WRONLY) != -1 || errno != EROFS) {
+            errno_ok = 0;
+        }
+    }
+    struct stat sys_st;
+    if (stat("/sys/class/drm", &sys_st) == 0) {
+        errno = 0;
+        if (mkdir("/sys/class/milo_ro_test", 0755) != -1 || errno != EROFS) {
+            errno_ok = 0;
+        }
+    }
+
+    // getdents64 on base_dir
+    const int dfd = open(base_dir, O_RDONLY | O_DIRECTORY);
+    int saw_file = 0;
+    int saw_sub = 0;
+    if (dfd >= 0) {
+        char dbuf[512];
+        const long nread = syscall(SYS_getdents64, dfd, dbuf, sizeof(dbuf));
+        if (nread > 0) {
+            long pos = 0;
+            while (pos < nread) {
+                const struct milo_linux_dirent64* const d =
+                    (const struct milo_linux_dirent64*)(dbuf + pos);
+                if (d->d_reclen == 0U) {
+                    break;
+                }
+                if (strcmp(d->d_name, "file.bin") == 0) {
+                    saw_file = 1;
+                } else if (strcmp(d->d_name, "sub") == 0) {
+                    saw_sub = 1;
+                }
+                pos += d->d_reclen;
+            }
+        }
+        close(dfd);
+    }
+
+    // mount / umount2 tmpfs lifecycle
+    int mnt_ok = 1;
+    if (syscall(SYS_mount, "tmpfs", sub_dir, "tmpfs", 0UL, NULL) == 0) {
+        char mfile[128];
+        snprintf(mfile, sizeof(mfile), "%s/mnt_ok", sub_dir);
+        const int mf = open(mfile, O_CREAT | O_RDWR, 0644);
+        if (mf < 0) {
+            mnt_ok = 0;
+        } else {
+            if (write(mf, "ok", 2U) != 2) {
+                mnt_ok = 0;
+            }
+            close(mf);
+        }
+        if (syscall(SYS_umount2, sub_dir, 0L) != 0) {
+            mnt_ok = 0;
+        }
+    } else {
+        mnt_ok = 0;
+    }
+
+    (void)unlink(file_path);
+    (void)rmdir(sub_dir);
+    (void)rmdir(base_dir);
+
+    if (errno_ok && saw_file && saw_sub && mnt_ok) {
+        record_pass(
+            "EL0 FS ABI parity (errnos, statx, ftruncate, mmap, getdents64, mount/umount2)");
+    } else {
+        record_fail("EL0 FS ABI parity (errnos, statx, ftruncate, mmap, getdents64, mount/umount2)",
+                    "FS ABI parity assertion failed");
+    }
+}
+
 static void check_enosys_boundaries(void) {
     struct enosys_case {
         long nr;
@@ -541,6 +749,7 @@ int main(int argc, char** argv) {
     check_time_and_memory();
     check_ipc_and_poll();
     check_filesystems_and_devices();
+    check_fs_abi_parity();
     check_enosys_boundaries();
 
     printf("test_milo summary: passed=%d skipped=%d failed=%d\n", g_passed, g_skipped, g_failed);

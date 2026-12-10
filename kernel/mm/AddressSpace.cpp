@@ -437,7 +437,7 @@ bool AddressSpace::resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vadd
     }
 
     const Vma* const vma = find_vma_for_root(root_paddr, vaddr);
-    if (vma == nullptr || !vma->is_file_backed() || vma->backing_obj == nullptr) {
+    if (vma == nullptr || (vma->is_file_backed() && vma->backing_obj == nullptr)) {
         return false;
     }
 
@@ -456,6 +456,13 @@ bool AddressSpace::resolve_file_backed_page(uintptr_t root_paddr, uintptr_t vadd
     const size_t page_size = HAL::get_platform_info().page_size;
     const uintptr_t page_mask = page_size - 1U;
     const uintptr_t aligned_vaddr = vaddr & ~page_mask;
+    if (!vma->is_file_backed()) {
+        if (!HAL::AddressSpaceBackend::map_demand_zero(root_paddr, aligned_vaddr, intended_flags)) {
+            return false;
+        }
+        return HAL::AddressSpaceBackend::resolve_demand_zero_page(root_paddr, vaddr, require_write,
+                                                                  out_paddr);
+    }
     const uintptr_t page_offset_in_page = vaddr & page_mask;
     const uint64_t page_offset =
         vma->file_offset + static_cast<uint64_t>(aligned_vaddr - vma->start_vaddr);
