@@ -87,7 +87,9 @@ KERNEL_MOD_FS_SRCS := \
     kernel/fs/Vfs.cpp \
     kernel/fs/cpio.cpp \
     kernel/fs/devfs/devfs.cpp \
+    kernel/fs/procfs/procfs.cpp \
     kernel/fs/rootfs/rootfs.cpp \
+    kernel/fs/sysfs/sysfs.cpp \
     kernel/fs/tmpfs/tmpfs.cpp \
     kernel/syscalls/FileSyscalls.cpp
 

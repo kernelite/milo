@@ -768,6 +768,10 @@ void default_virtio_mmio_layout(size_t& out_slot_count, uintptr_t& out_base_padd
     out_first_spi_irq = 0U;
 }
 
+Kernel::Drivers::Block::BlockDevice* primary_block_device() noexcept {
+    return nullptr;
+}
+
 } // namespace HAL::Platform
 
 namespace HAL::QemuVirt {

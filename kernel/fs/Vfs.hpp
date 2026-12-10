@@ -138,5 +138,6 @@ int32_t vfs_mknod(StringView path, uint32_t mode, uint64_t rdev) noexcept;
                                     uint64_t len) noexcept;
 [[nodiscard]] int32_t vfs_sync_sb(Superblock* sb) noexcept;
 void vfs_sync_all() noexcept;
+[[nodiscard]] size_t vfs_format_mounts(char* buf, size_t cap) noexcept;
 
 } // namespace Kernel::FS

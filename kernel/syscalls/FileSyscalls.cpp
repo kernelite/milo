@@ -5,6 +5,8 @@
 #if MILO_ENABLE_EXT2
 #include "fs/ext2/ext2.hpp"
 #endif
+#include "fs/procfs/procfs.hpp"
+#include "fs/sysfs/sysfs.hpp"
 #include "fs/tmpfs/tmpfs.hpp"
 #include "hal/platform.hpp"
 #include "ipc/Pipe.hpp"
@@ -1816,6 +1818,10 @@ int64_t sys_mount(uintptr_t /*user_source*/, uintptr_t user_target, uintptr_t us
     int32_t create_rc = ERR_ENODEV;
     if (fs_sv == "tmpfs") {
         create_rc = Kernel::FS::tmpfs_create_sb(&sb);
+    } else if (fs_sv == "proc" || fs_sv == "procfs") {
+        create_rc = Kernel::FS::procfs_create_sb(&sb);
+    } else if (fs_sv == "sysfs") {
+        create_rc = Kernel::FS::sysfs_create_sb(&sb);
     } else if (fs_sv == "ext2") {
 #if MILO_ENABLE_EXT2
         auto* const blk = HAL::Platform::primary_block_device();

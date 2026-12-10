@@ -311,7 +311,7 @@ $(BUSYBOX_BIN):
 
 $(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(ROOT_VFS_SRV_BIN) $(NET_TCPIP_SRV_BIN) $(wildcard $(BUSYBOX_BIN))
 	@rm -rf $(BUSYBOX_ROOTFS_DIR)
-	@mkdir -p $(INITRDS_DIR) $(BUSYBOX_ROOTFS_DIR)/bin $(BUSYBOX_ROOTFS_DIR)/lib $(BUSYBOX_ROOTFS_DIR)/dev $(BUSYBOX_ROOTFS_DIR)/proc $(BUSYBOX_ROOTFS_DIR)/tmp
+	@mkdir -p $(INITRDS_DIR) $(BUSYBOX_ROOTFS_DIR)/bin $(BUSYBOX_ROOTFS_DIR)/lib $(BUSYBOX_ROOTFS_DIR)/dev $(BUSYBOX_ROOTFS_DIR)/proc $(BUSYBOX_ROOTFS_DIR)/sys $(BUSYBOX_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BUSYBOX_ROOTFS_DIR)/init.txt
 	@install -m 0755 $(BUILD_DIR)/user/hello $(BUSYBOX_ROOTFS_DIR)/bin/hello
 	@if [ -f "$(BUILD_DIR)/user/hello_musl" ]; then \
@@ -397,7 +397,7 @@ $(BASH_BIN):
 
 $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(ROOT_VFS_SRV_BIN) $(NET_TCPIP_SRV_BIN) $(BASH_BIN)
 	@rm -rf $(BASH_ROOTFS_DIR)
-	@mkdir -p $(INITRDS_DIR) $(BASH_ROOTFS_DIR)/bin $(BASH_ROOTFS_DIR)/lib $(BASH_ROOTFS_DIR)/dev $(BASH_ROOTFS_DIR)/proc $(BASH_ROOTFS_DIR)/tmp
+	@mkdir -p $(INITRDS_DIR) $(BASH_ROOTFS_DIR)/bin $(BASH_ROOTFS_DIR)/lib $(BASH_ROOTFS_DIR)/dev $(BASH_ROOTFS_DIR)/proc $(BASH_ROOTFS_DIR)/sys $(BASH_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(BASH_ROOTFS_DIR)/init.txt
 	@install -m 0755 $(BUILD_DIR)/user/hello $(BASH_ROOTFS_DIR)/bin/hello
 	@if [ -f "$(BUILD_DIR)/user/hello_musl" ]; then \
@@ -452,7 +452,7 @@ setup-bash: $(BASH_CPIO)
 # --- Precompiled Debian arm64 GNU Bash Initrd (initrds/debian-bash.cpio) ---
 $(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/setup_debian_bash.sh
 	@rm -rf $(DEBIAN_BASH_ROOTFS_DIR)
-	@mkdir -p $(INITRDS_DIR) $(DEBIAN_BASH_ROOTFS_DIR)/bin $(DEBIAN_BASH_ROOTFS_DIR)/lib $(DEBIAN_BASH_ROOTFS_DIR)/dev $(DEBIAN_BASH_ROOTFS_DIR)/proc $(DEBIAN_BASH_ROOTFS_DIR)/tmp
+	@mkdir -p $(INITRDS_DIR) $(DEBIAN_BASH_ROOTFS_DIR)/bin $(DEBIAN_BASH_ROOTFS_DIR)/lib $(DEBIAN_BASH_ROOTFS_DIR)/dev $(DEBIAN_BASH_ROOTFS_DIR)/proc $(DEBIAN_BASH_ROOTFS_DIR)/sys $(DEBIAN_BASH_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(DEBIAN_BASH_ROOTFS_DIR)/init.txt
 	@install -m 0755 $(BUILD_DIR)/user/hello $(DEBIAN_BASH_ROOTFS_DIR)/bin/hello
 	@for bin in hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo stress_milo wl_compositor wl_client; do \
@@ -473,7 +473,7 @@ setup-debian-bash: $(DEBIAN_BASH_CPIO)
 # --- Precompiled Debian arm64 Wayland Clients Initrd (initrds/debian-wayland.cpio) ---
 $(DEBIAN_WAYLAND_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/setup_debian_bash.sh scripts/setup_debian_wayland.sh | $(DEBIAN_BASH_CPIO)
 	@rm -rf $(DEBIAN_WAYLAND_ROOTFS_DIR)
-	@mkdir -p $(INITRDS_DIR) $(DEBIAN_WAYLAND_ROOTFS_DIR)/bin $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib $(DEBIAN_WAYLAND_ROOTFS_DIR)/dev $(DEBIAN_WAYLAND_ROOTFS_DIR)/proc $(DEBIAN_WAYLAND_ROOTFS_DIR)/tmp
+	@mkdir -p $(INITRDS_DIR) $(DEBIAN_WAYLAND_ROOTFS_DIR)/bin $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib $(DEBIAN_WAYLAND_ROOTFS_DIR)/dev $(DEBIAN_WAYLAND_ROOTFS_DIR)/proc $(DEBIAN_WAYLAND_ROOTFS_DIR)/sys $(DEBIAN_WAYLAND_ROOTFS_DIR)/tmp
 	@echo "milo-initrd-v1" > $(DEBIAN_WAYLAND_ROOTFS_DIR)/init.txt
 	@install -m 0755 $(BUILD_DIR)/user/hello $(DEBIAN_WAYLAND_ROOTFS_DIR)/bin/hello
 	@for bin in hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo stress_milo wl_compositor wl_client; do \

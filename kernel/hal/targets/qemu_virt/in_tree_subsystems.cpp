@@ -50,7 +50,9 @@
 #if MILO_ENABLE_EXT2
 #include "fs/ext2/ext2.hpp"
 #endif
+#include "fs/procfs/procfs.hpp"
 #include "fs/rootfs/rootfs.hpp"
+#include "fs/sysfs/sysfs.hpp"
 #include "fs/tmpfs/tmpfs.hpp"
 #include "hal/cpu.hpp"
 #include "hal/platform.hpp"
@@ -225,8 +227,10 @@ void init_early_vfs_hook(const Kernel::Core::BootContext& ctx) noexcept {
                 Kernel::FS::vfs_free_superblock(shm_sb);
             }
         }
-        Kernel::Log::info("kernel",
-                          "VFS rootfs (/), devfs (/dev), tmpfs (/tmp, /dev/shm) mounted.");
+        (void)Kernel::FS::procfs_init_and_mount();
+        (void)Kernel::FS::sysfs_init_and_mount();
+        Kernel::Log::info("kernel", "VFS rootfs (/), devfs (/dev), tmpfs (/tmp, /dev/shm), procfs "
+                                    "(/proc), sysfs (/sys) mounted.");
     } else {
         Kernel::Log::warn("kernel", "VFS initialization failed.");
     }
