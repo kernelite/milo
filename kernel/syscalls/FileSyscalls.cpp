@@ -8,6 +8,7 @@
 #include "fs/procfs/procfs.hpp"
 #include "fs/sysfs/sysfs.hpp"
 #include "fs/tmpfs/tmpfs.hpp"
+#include "fs/vfat/vfat.hpp"
 #include "hal/platform.hpp"
 #include "ipc/Pipe.hpp"
 #include "syscalls/SyscallInternal.hpp"
@@ -1822,6 +1823,16 @@ int64_t sys_mount(uintptr_t /*user_source*/, uintptr_t user_target, uintptr_t us
         create_rc = Kernel::FS::procfs_create_sb(&sb);
     } else if (fs_sv == "sysfs") {
         create_rc = Kernel::FS::sysfs_create_sb(&sb);
+    } else if (fs_sv == "vfat" || fs_sv == "msdos") {
+#if MILO_ENABLE_VIRTIO_BLK
+        auto* const blk = HAL::Platform::primary_block_device();
+        if (blk == nullptr) {
+            return ERR_ENODEV;
+        }
+        create_rc = Kernel::FS::vfat_create_sb(blk, &sb);
+#else
+        return ERR_ENODEV;
+#endif
     } else if (fs_sv == "ext2") {
 #if MILO_ENABLE_EXT2
         auto* const blk = HAL::Platform::primary_block_device();
