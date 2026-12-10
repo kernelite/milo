@@ -91,6 +91,7 @@ KERNEL_MOD_FS_SRCS := \
     kernel/fs/rootfs/rootfs.cpp \
     kernel/fs/sysfs/sysfs.cpp \
     kernel/fs/tmpfs/tmpfs.cpp \
+    kernel/fs/vfat/vfat.cpp \
     kernel/syscalls/FileSyscalls.cpp
 
 KERNEL_MOD_SOCKET_SRCS := \
