@@ -227,6 +227,32 @@ class AArch64CpuControl : public HAL::CpuControl {
         return pstate & ~0x1FULL; // Enforce EL0t mode
     }
 
+    void save_fp_state(const HAL::CpuContext& ctx, uint64_t& out_fpcr, uint64_t& out_fpsr,
+                       uint64_t* out_q64) const noexcept override {
+        const auto* const arch_ctx = reinterpret_cast<const AArch64CpuContext*>(&ctx);
+        out_fpcr = arch_ctx->fpcr;
+        out_fpsr = arch_ctx->fpsr;
+        if (out_q64 != nullptr) {
+            for (size_t idx = 0U; idx < 32U; ++idx) {
+                out_q64[idx * 2U] = arch_ctx->q[idx][0];
+                out_q64[(idx * 2U) + 1U] = arch_ctx->q[idx][1];
+            }
+        }
+    }
+
+    void restore_fp_state(HAL::CpuContext& ctx, uint64_t fpcr, uint64_t fpsr,
+                          const uint64_t* in_q64) const noexcept override {
+        auto* const arch_ctx = reinterpret_cast<AArch64CpuContext*>(&ctx);
+        arch_ctx->fpcr = fpcr;
+        arch_ctx->fpsr = fpsr;
+        if (in_q64 != nullptr) {
+            for (size_t idx = 0U; idx < 32U; ++idx) {
+                arch_ctx->q[idx][0] = in_q64[idx * 2U];
+                arch_ctx->q[idx][1] = in_q64[(idx * 2U) + 1U];
+            }
+        }
+    }
+
     void set_single_step(HAL::CpuContext& ctx, bool enable) const noexcept override {
         constexpr uint64_t kSpsrSsBit = 1ULL << 21U;
         constexpr uint64_t kMdscrSsBit = 1ULL << 0U;

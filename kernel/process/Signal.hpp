@@ -54,6 +54,7 @@ class SignalTable final {
     void pend_info(uint32_t sig, const linux_siginfo_t& info) noexcept;
     void clear_stop_signals() noexcept;
     [[nodiscard]] bool dequeue_next(uint32_t& out_sig) noexcept;
+    [[nodiscard]] bool dequeue_next_info(uint32_t& out_sig, linux_siginfo_t& out_info) noexcept;
     [[nodiscard]] bool dequeue_matching(uint64_t mask, uint32_t& out_sig,
                                         linux_siginfo_t& out_info) noexcept;
 

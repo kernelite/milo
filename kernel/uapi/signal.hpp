@@ -92,8 +92,9 @@ inline constexpr uint64_t SIG_UNMASKABLE_MASK =
 inline constexpr uint64_t SIG_STOP_MASK = (1ULL << (SIG_STOP - 1U)) | (1ULL << (SIG_TSTP - 1U)) |
                                           (1ULL << (SIG_TTIN - 1U)) | (1ULL << (SIG_TTOU - 1U));
 
-// EL0 signal return frame magic ("SIGFRAME")
+// EL0 signal return frame & AArch64 fpsimd magic values
 inline constexpr uint64_t RT_SIGFRAME_MAGIC = 0x5349474652414D45ULL;
+inline constexpr uint32_t AARCH64_FPSIMD_MAGIC = 0x46508001U;
 
 } // namespace Kernel::UAPI
 
@@ -112,44 +113,6 @@ static_assert(offsetof(linux_sigaction, sa_flags) == 8U);
 static_assert(offsetof(linux_sigaction, sa_restorer) == 16U);
 static_assert(offsetof(linux_sigaction, sa_mask) == 24U);
 
-extern "C" struct linux_sigset_argpack {
-    uint64_t ss;
-    uint64_t ss_len;
-};
-static_assert(std::is_standard_layout_v<linux_sigset_argpack>,
-              "linux_sigset_argpack must be standard layout");
-static_assert(std::is_trivial_v<linux_sigset_argpack>, "linux_sigset_argpack must be trivial");
-static_assert(sizeof(linux_sigset_argpack) == 16U, "linux_sigset_argpack must be 16 bytes");
-static_assert(offsetof(linux_sigset_argpack, ss) == 0U);
-static_assert(offsetof(linux_sigset_argpack, ss_len) == 8U);
-
-// Linux AArch64 rt_sigframe layout pushed onto EL0 user stack
-extern "C" struct alignas(16) linux_rt_sigframe {
-    uint64_t magic;
-    uint64_t saved_mask;
-    uint64_t regs[31];
-    uint64_t sp_el0;
-    uint64_t elr_el1;
-    uint64_t spsr_el1;
-    uint64_t tpidr_el0;
-    // 2-instruction return trampoline: mov x8, #139 (SYS_RT_SIGRETURN); svc #0
-    uint32_t trampoline[2];
-    uint64_t pad;
-};
-static_assert(std::is_standard_layout_v<linux_rt_sigframe>,
-              "linux_rt_sigframe must be standard layout");
-static_assert(std::is_trivial_v<linux_rt_sigframe>, "linux_rt_sigframe must be trivial");
-static_assert(sizeof(linux_rt_sigframe) == 320U, "linux_rt_sigframe must be 320 bytes");
-static_assert((sizeof(linux_rt_sigframe) % 16U) == 0U, "linux_rt_sigframe must be 16-byte aligned");
-static_assert(offsetof(linux_rt_sigframe, magic) == 0U);
-static_assert(offsetof(linux_rt_sigframe, saved_mask) == 8U);
-static_assert(offsetof(linux_rt_sigframe, regs) == 16U);
-static_assert(offsetof(linux_rt_sigframe, sp_el0) == 264U);
-static_assert(offsetof(linux_rt_sigframe, elr_el1) == 272U);
-static_assert(offsetof(linux_rt_sigframe, spsr_el1) == 280U);
-static_assert(offsetof(linux_rt_sigframe, tpidr_el0) == 288U);
-static_assert(offsetof(linux_rt_sigframe, trampoline) == 296U);
-
 extern "C" struct linux_stack_t {
     uint64_t ss_sp;
     int32_t ss_flags;
@@ -162,6 +125,17 @@ static_assert(sizeof(linux_stack_t) == 24U, "linux_stack_t must be 24 bytes");
 static_assert(offsetof(linux_stack_t, ss_sp) == 0U);
 static_assert(offsetof(linux_stack_t, ss_flags) == 8U);
 static_assert(offsetof(linux_stack_t, ss_size) == 16U);
+
+extern "C" struct linux_sigset_argpack {
+    uint64_t ss;
+    uint64_t ss_len;
+};
+static_assert(std::is_standard_layout_v<linux_sigset_argpack>,
+              "linux_sigset_argpack must be standard layout");
+static_assert(std::is_trivial_v<linux_sigset_argpack>, "linux_sigset_argpack must be trivial");
+static_assert(sizeof(linux_sigset_argpack) == 16U, "linux_sigset_argpack must be 16 bytes");
+static_assert(offsetof(linux_sigset_argpack, ss) == 0U);
+static_assert(offsetof(linux_sigset_argpack, ss_len) == 8U);
 
 extern "C" struct linux_siginfo_t {
     int32_t si_signo;
@@ -183,3 +157,87 @@ static_assert(offsetof(linux_siginfo_t, si_code) == 8U);
 static_assert(offsetof(linux_siginfo_t, si_pid) == 16U);
 static_assert(offsetof(linux_siginfo_t, si_uid) == 20U);
 static_assert(offsetof(linux_siginfo_t, si_value) == 24U);
+
+// Linux AArch64 struct fpsimd_context (528 bytes, 16-byte aligned)
+extern "C" struct alignas(16) linux_fpsimd_context {
+    uint32_t magic;
+    uint32_t size;
+    uint32_t fpsr;
+    uint32_t fpcr;
+    uint64_t vregs[64];
+};
+static_assert(std::is_standard_layout_v<linux_fpsimd_context>,
+              "linux_fpsimd_context must be standard layout");
+static_assert(std::is_trivial_v<linux_fpsimd_context>, "linux_fpsimd_context must be trivial");
+static_assert(sizeof(linux_fpsimd_context) == 528U, "linux_fpsimd_context must be 528 bytes");
+static_assert(offsetof(linux_fpsimd_context, vregs) == 16U);
+
+// Linux AArch64 _aarch64_ctx terminator record (8 bytes + 8 bytes pad = 16 bytes for frame
+// alignment)
+extern "C" struct linux_aarch64_ctx_end {
+    uint32_t magic;
+    uint32_t size;
+    uint64_t pad;
+};
+static_assert(sizeof(linux_aarch64_ctx_end) == 16U, "linux_aarch64_ctx_end must be 16 bytes");
+
+// Linux AArch64 struct sigcontext prefix matching ucontext_t::uc_mcontext layout
+extern "C" struct alignas(16) linux_sigcontext {
+    uint64_t fault_address;
+    uint64_t regs[31];
+    uint64_t sp;
+    uint64_t pc;
+    uint64_t pstate;
+    uint64_t _pad_resv;
+    linux_fpsimd_context fpsimd;
+    linux_aarch64_ctx_end end;
+};
+static_assert(std::is_standard_layout_v<linux_sigcontext>,
+              "linux_sigcontext must be standard layout");
+static_assert(std::is_trivial_v<linux_sigcontext>, "linux_sigcontext must be trivial");
+static_assert(offsetof(linux_sigcontext, fault_address) == 0U);
+static_assert(offsetof(linux_sigcontext, regs) == 8U);
+static_assert(offsetof(linux_sigcontext, sp) == 256U);
+static_assert(offsetof(linux_sigcontext, pc) == 264U);
+static_assert(offsetof(linux_sigcontext, pstate) == 272U);
+static_assert(offsetof(linux_sigcontext, fpsimd) == 288U);
+
+// Linux AArch64 ucontext_t layout (field offsets up to uc_mcontext.__reserved match glibc LP64 ABI)
+extern "C" struct alignas(16) linux_ucontext_frame {
+    uint64_t uc_flags;
+    uint64_t uc_link;
+    linux_stack_t uc_stack;
+    uint64_t uc_sigmask;
+    uint64_t uc_sigmask_pad[15];
+    uint64_t _pad_mcontext;
+    linux_sigcontext uc_mcontext;
+};
+static_assert(std::is_standard_layout_v<linux_ucontext_frame>,
+              "linux_ucontext_frame must be standard layout");
+static_assert(std::is_trivial_v<linux_ucontext_frame>, "linux_ucontext_frame must be trivial");
+static_assert(offsetof(linux_ucontext_frame, uc_stack) == 16U);
+static_assert(offsetof(linux_ucontext_frame, uc_sigmask) == 40U);
+static_assert(offsetof(linux_ucontext_frame, uc_mcontext) == 176U);
+static_assert(offsetof(linux_ucontext_frame, uc_mcontext) + offsetof(linux_sigcontext, sp) == 432U);
+static_assert(offsetof(linux_ucontext_frame, uc_mcontext) + offsetof(linux_sigcontext, pc) == 440U);
+static_assert(offsetof(linux_ucontext_frame, uc_mcontext) + offsetof(linux_sigcontext, pstate) ==
+              448U);
+static_assert(offsetof(linux_ucontext_frame, uc_mcontext) + offsetof(linux_sigcontext, fpsimd) ==
+              464U);
+
+// Linux AArch64 rt_sigframe layout pushed onto EL0 user stack (< MINSIGSTKSZ)
+extern "C" struct alignas(16) linux_rt_sigframe {
+    linux_siginfo_t info;
+    linux_ucontext_frame uc;
+    uint64_t magic;
+    uint64_t tpidr_el0;
+    // 2-instruction return trampoline: mov x8, #139 (SYS_RT_SIGRETURN); svc #0
+    uint32_t trampoline[2];
+    uint64_t pad;
+};
+static_assert(std::is_standard_layout_v<linux_rt_sigframe>,
+              "linux_rt_sigframe must be standard layout");
+static_assert(std::is_trivial_v<linux_rt_sigframe>, "linux_rt_sigframe must be trivial");
+static_assert((sizeof(linux_rt_sigframe) % 16U) == 0U, "linux_rt_sigframe must be 16-byte aligned");
+static_assert(sizeof(linux_rt_sigframe) < Kernel::UAPI::MINSIGSTKSZ,
+              "linux_rt_sigframe must fit within MINSIGSTKSZ");

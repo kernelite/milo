@@ -5,6 +5,7 @@
 
 #include "mm/heap.hpp"
 
+#include <atomic>
 #include <new>
 
 namespace Kernel::Process {
@@ -12,6 +13,11 @@ namespace Kernel::Process {
 namespace {
 
 constexpr int ERR_EMFILE = -24;
+std::atomic<uint64_t> g_next_fd_generation{1ULL};
+
+[[nodiscard]] uint64_t next_fd_generation() noexcept {
+    return g_next_fd_generation.fetch_add(1ULL, std::memory_order_relaxed);
+}
 
 } // namespace
 
@@ -131,7 +137,7 @@ bool FdTable::install(size_t fd_idx, Kernel::Core::KernelHandle* handle,
     if (m_entries[fd_idx].is_open()) {
         close(fd_idx);
     }
-    m_entries[fd_idx] = FileDescriptor(handle, fd_flags);
+    m_entries[fd_idx] = FileDescriptor(handle, fd_flags, next_fd_generation());
     return true;
 }
 
@@ -157,6 +163,14 @@ Kernel::Core::KernelHandle* FdTable::get_handle(uint64_t raw_fd) const noexcept 
     return desc.is_open() ? desc.handle() : nullptr;
 }
 
+uint64_t FdTable::get_generation(uint64_t raw_fd) const noexcept {
+    if (m_entries == nullptr || raw_fd >= m_capacity) {
+        return 0ULL;
+    }
+    const auto& desc = m_entries[static_cast<size_t>(raw_fd)];
+    return desc.is_open() ? desc.generation() : 0ULL;
+}
+
 bool FdTable::dup_slot(size_t dst_idx, size_t src_idx, bool clear_cloexec) noexcept {
     if (m_entries == nullptr || dst_idx >= m_capacity || src_idx >= m_capacity) {
         return false;
@@ -168,14 +182,16 @@ bool FdTable::dup_slot(size_t dst_idx, size_t src_idx, bool clear_cloexec) noexc
         close(dst_idx);
     }
 
-    FileDescriptor copied = m_entries[src_idx];
+    const FileDescriptor& src_desc = m_entries[src_idx];
+    uint32_t new_flags = src_desc.flags();
     if (clear_cloexec) {
-        copied.set_cloexec(false);
+        new_flags &= ~FD_FLAG_CLOEXEC;
     }
-    if (copied.is_open()) {
-        copied.handle()->retain();
+    if (src_desc.is_open()) {
+        src_desc.handle()->retain();
     }
-    m_entries[dst_idx] = copied;
+    m_entries[dst_idx] = FileDescriptor(src_desc.handle(), new_flags,
+                                        src_desc.is_open() ? next_fd_generation() : 0ULL);
     return true;
 }
 

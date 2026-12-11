@@ -286,3 +286,51 @@ TEST_CASE(
     CHECK(Kernel::MM::pfa_free_pages_count() == base_free);
     CHECK(Process::active_count() == base_procs);
 }
+
+TEST_CASE("epoll_ctl evicts stale watches when a closed FD number is reused",
+          "[ipc][eventloop][epoll]") {
+    init_event_p2_env();
+    ScopedEventProc sp;
+    REQUIRE(sp.proc != nullptr);
+    Process::set_current(sp.proc);
+
+    const uintptr_t frame = Kernel::MM::alloc_frame();
+    REQUIRE(frame != 0U);
+    REQUIRE(sp.proc->address_space().map_user_page(
+        kUserPage, frame, HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+
+    const uintptr_t mask_uaddr = kUserPage;
+    const uintptr_t ev_uaddr = kUserPage + 64U;
+    const uint64_t usr1_bit = 1ULL << (10U - 1U);
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), mask_uaddr, &usr1_bit,
+                                     sizeof(usr1_bit)) == 0);
+
+    const int64_t epfd = sys_epoll_create1(EPOLL_CLOEXEC);
+    REQUIRE(epfd >= 0);
+
+    const int64_t sfd1 = sys_signalfd4(-1, mask_uaddr, sizeof(uint64_t), SFD_NONBLOCK);
+    REQUIRE(sfd1 >= 0);
+
+    linux_epoll_event ev{.events = EPOLLIN, ._pad = 0U, .data = 0x1111ULL};
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), ev_uaddr, &ev, sizeof(ev)) == 0);
+    REQUIRE(sys_epoll_ctl(static_cast<int32_t>(epfd), EPOLL_CTL_ADD, static_cast<int32_t>(sfd1),
+                          ev_uaddr) == 0);
+    // Duplicate ADD on live FD -> -EEXIST
+    CHECK(sys_epoll_ctl(static_cast<int32_t>(epfd), EPOLL_CTL_ADD, static_cast<int32_t>(sfd1),
+                        ev_uaddr) == ERR_EEXIST);
+
+    // Close sfd1 without EPOLL_CTL_DEL, then allocate a new handle at the same FD slot
+    REQUIRE(sys_close(static_cast<uint64_t>(sfd1)) == 0);
+    const int64_t sfd2 = sys_signalfd4(-1, mask_uaddr, sizeof(uint64_t), SFD_NONBLOCK);
+    REQUIRE(sfd2 == sfd1);
+
+    ev.data = 0x2222ULL;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), ev_uaddr, &ev, sizeof(ev)) == 0);
+    CHECK(sys_epoll_ctl(static_cast<int32_t>(epfd), EPOLL_CTL_ADD, static_cast<int32_t>(sfd2),
+                        ev_uaddr) == 0);
+
+    CHECK(sys_close(static_cast<uint64_t>(sfd2)) == 0);
+    CHECK(sys_close(static_cast<uint64_t>(epfd)) == 0);
+    sp.proc->address_space().unmap_user_page(kUserPage);
+    Kernel::MM::free_frame(frame);
+}
