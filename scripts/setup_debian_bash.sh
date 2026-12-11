@@ -34,10 +34,12 @@ mkdir -p "${ROOTFS_DIR}/bin" \
          "${ROOTFS_DIR}/etc" \
          "${ROOTFS_DIR}/lib/aarch64-linux-gnu" \
          "${ROOTFS_DIR}/proc" \
+         "${ROOTFS_DIR}/run" \
          "${ROOTFS_DIR}/sys" \
          "${ROOTFS_DIR}/tmp" \
          "${ROOTFS_DIR}/usr/bin" \
-         "${ROOTFS_DIR}/usr/lib/aarch64-linux-gnu"
+         "${ROOTFS_DIR}/usr/lib/aarch64-linux-gnu" \
+         "${ROOTFS_DIR}/var"
 
 # Install unmodified Debian arm64 bash binary and /bin/sh symlink
 install -m 0755 "${EXTRACT_DIR}/bin/bash" "${ROOTFS_DIR}/bin/bash"
@@ -55,13 +57,44 @@ install -m 0755 "${EXTRACT_DIR}/lib/aarch64-linux-gnu/libc.so.6" \
 debian_copy_lib_pattern "${EXTRACT_DIR}/lib/aarch64-linux-gnu" \
     "${ROOTFS_DIR}/lib/aarch64-linux-gnu" "libtinfo.so.6*"
 
-# Minimal /etc/passwd and /etc/group for glibc/bash user lookups
+# Minimal /etc configuration for glibc NSS, mount/libmount, and non-blocking shell startup
 cat > "${ROOTFS_DIR}/etc/passwd" << 'EOF'
 root:x:0:0:root:/:/bin/bash
 EOF
 
 cat > "${ROOTFS_DIR}/etc/group" << 'EOF'
 root:x:0:
+EOF
+
+ln -sf /proc/mounts "${ROOTFS_DIR}/etc/mtab"
+
+cat > "${ROOTFS_DIR}/etc/shells" << 'EOF'
+/bin/sh
+/bin/bash
+EOF
+
+cat > "${ROOTFS_DIR}/etc/hostname" << 'EOF'
+milo
+EOF
+
+cat > "${ROOTFS_DIR}/etc/hosts" << 'EOF'
+127.0.0.1 localhost milo
+EOF
+
+cat > "${ROOTFS_DIR}/etc/nsswitch.conf" << 'EOF'
+passwd: files
+group: files
+shadow: files
+hosts: files
+networks: files
+protocols: files
+services: files
+EOF
+
+cat > "${ROOTFS_DIR}/etc/profile" << 'EOF'
+export PATH="${PATH:-/bin:/usr/bin}"
+export TMPDIR="${TMPDIR:-/tmp}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/0}"
 EOF
 
 echo "[DEBIAN-BASH] Staged precompiled arm64 bash and runtime libraries in ${ROOTFS_DIR}"

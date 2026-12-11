@@ -221,6 +221,21 @@ void verify_primary_block_device() noexcept {
 }
 #endif
 
+bool mount_tmpfs_at(const char* path) noexcept {
+    Kernel::FS::Superblock* sb = nullptr;
+    if (Kernel::FS::tmpfs_create_sb(&sb) != Kernel::FS::kOk || sb == nullptr) {
+        return false;
+    }
+    if (Kernel::FS::vfs_mount(path, sb) != Kernel::FS::kOk) {
+        if (Kernel::FS::Dentry* const root = sb->get_root(); root != nullptr) {
+            root->release();
+        }
+        Kernel::FS::vfs_free_superblock(sb);
+        return false;
+    }
+    return true;
+}
+
 void init_early_vfs_hook(const Kernel::Core::BootContext& ctx) noexcept {
     if (ctx.initrd == nullptr) {
         return;
@@ -228,19 +243,24 @@ void init_early_vfs_hook(const Kernel::Core::BootContext& ctx) noexcept {
     if (Kernel::FS::rootfs_mount_from_initrd(*ctx.initrd) == Kernel::FS::kOk &&
         Kernel::FS::devfs_init_and_mount() == Kernel::FS::kOk &&
         Kernel::FS::tmpfs_init_and_mount() == Kernel::FS::kOk) {
-        Kernel::FS::Superblock* shm_sb = nullptr;
-        if (Kernel::FS::tmpfs_create_sb(&shm_sb) == Kernel::FS::kOk && shm_sb != nullptr) {
-            if (Kernel::FS::vfs_mount("/dev/shm", shm_sb) != Kernel::FS::kOk) {
-                if (Kernel::FS::Dentry* const root = shm_sb->get_root(); root != nullptr) {
-                    root->release();
-                }
-                Kernel::FS::vfs_free_superblock(shm_sb);
-            }
+        (void)mount_tmpfs_at("/dev/shm");
+        if (mount_tmpfs_at("/run")) {
+            (void)Kernel::FS::vfs_mkdir("/run/lock", 01777U);
+            (void)Kernel::FS::vfs_mkdir("/run/user", 0755U);
+            (void)Kernel::FS::vfs_mkdir("/run/user/0", 0700U);
+        }
+        if (mount_tmpfs_at("/var")) {
+            (void)Kernel::FS::vfs_mkdir("/var/tmp", 01777U);
+            (void)Kernel::FS::vfs_mkdir("/var/log", 0755U);
+            (void)Kernel::FS::vfs_mkdir("/var/lib", 0755U);
+            (void)Kernel::FS::vfs_mkdir("/var/cache", 0755U);
+            (void)Kernel::FS::vfs_symlink("/run", "/var/run");
+            (void)Kernel::FS::vfs_symlink("/run/lock", "/var/lock");
         }
         (void)Kernel::FS::procfs_init_and_mount();
         (void)Kernel::FS::sysfs_init_and_mount();
-        Kernel::Log::info("kernel", "VFS rootfs (/), devfs (/dev), tmpfs (/tmp, /dev/shm), procfs "
-                                    "(/proc), sysfs (/sys) mounted.");
+        Kernel::Log::info("kernel", "VFS rootfs (/), devfs (/dev), tmpfs (/tmp, /dev/shm, /run, "
+                                    "/var), procfs (/proc), sysfs (/sys) mounted.");
     } else {
         Kernel::Log::warn("kernel", "VFS initialization failed.");
     }

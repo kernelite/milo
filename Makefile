@@ -335,7 +335,7 @@ FULL_INITRD_USER_BINS   := $(DEBIAN_COMMON_USER_BINS) root_vfs_server net_tcpip_
 
 define stage_initrd_base
 	@rm -rf $(1)
-	@mkdir -p $(INITRDS_DIR) $(1)/bin $(1)/lib $(1)/dev $(1)/proc $(1)/sys $(1)/tmp
+	@mkdir -p $(INITRDS_DIR) $(1)/bin $(1)/lib $(1)/dev $(1)/etc $(1)/proc $(1)/run $(1)/sys $(1)/tmp $(1)/var
 	@echo "milo-initrd-v1" > $(1)/init.txt
 	@install -m 0755 $(BUILD_DIR)/user/hello $(1)/bin/hello
 	@for bin in $(2); do \
@@ -351,7 +351,7 @@ define stage_initrd_base
 endef
 
 define pack_initrd_cpio
-	@cd $(1) && find . | LC_ALL=C sort | cpio -o -H newc --quiet > $(abspath $(2))
+	@cd $(1) && find . | LC_ALL=C sort | cpio -o -H newc --quiet > $(abspath $(2)).tmp && mv -f $(abspath $(2)).tmp $(abspath $(2))
 endef
 
 $(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(ROOT_VFS_SRV_BIN) $(NET_TCPIP_SRV_BIN) $(wildcard $(BUSYBOX_BIN))

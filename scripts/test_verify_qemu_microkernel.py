@@ -70,8 +70,10 @@ def _minimal_debian_entries() -> list[Tuple[str, int, bytes]]:
         ("etc", d, b""),
         ("dev", d, b""),
         ("proc", d, b""),
+        ("run", d, b""),
         ("sys", d, b""),
         ("tmp", d, b""),
+        ("var", d, b""),
         ("bin/bash", f, b"bash"),
         ("bin/sh", l, b"bash"),
         ("bin/ls", f, b"ls"),
@@ -91,6 +93,12 @@ def _minimal_debian_entries() -> list[Tuple[str, int, bytes]]:
         ("lib/aarch64-linux-gnu/libtinfo.so.6", l, b"libtinfo.so.6.4"),
         ("etc/passwd", stat.S_IFREG | 0o644, b"root:x:0:0:root:/:/bin/bash\n"),
         ("etc/group", stat.S_IFREG | 0o644, b"root:x:0:\n"),
+        ("etc/mtab", l, b"/proc/mounts"),
+        ("etc/shells", stat.S_IFREG | 0o644, b"/bin/sh\n/bin/bash\n"),
+        ("etc/hostname", stat.S_IFREG | 0o644, b"milo\n"),
+        ("etc/hosts", stat.S_IFREG | 0o644, b"127.0.0.1 localhost milo\n"),
+        ("etc/nsswitch.conf", stat.S_IFREG | 0o644, b"passwd: files\n"),
+        ("etc/profile", stat.S_IFREG | 0o644, b"export TMPDIR=/tmp\n"),
     ]
 
 
@@ -100,7 +108,7 @@ class VerifyQemuMicrokernelTest(unittest.TestCase):
             cpio_path = Path(tmpdir) / "debian-bash.cpio"
             cpio_path.write_bytes(_build_cpio_newc(_minimal_debian_entries()))
             res = vqm.verify_debian_cpio(cpio_path, require_wayland=False)
-            self.assertEqual(res.symlink_count, 4)
+            self.assertEqual(res.symlink_count, 5)
             self.assertEqual(res.elf_count, 0)
 
     def test_verify_debian_cpio_detects_broken_symlink(self) -> None:
