@@ -93,7 +93,7 @@ HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
 .PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu verify-wayland-abi check modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
-        test-host test-scripts compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-debian-wayland setup-hooks loc export-ddk
+        test-host test-host-slice test-scripts compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-debian-wayland setup-hooks loc export-ddk
 
 all: kernel $(INITRD)
 
@@ -177,13 +177,34 @@ endef
 $(eval $(call define_host_variant,HOST_BUILD_DIR,HOST_TEST_BIN,HOST_TEST_OBJS,HOST_CXXFLAGS,HOST_LDFLAGS))
 $(eval $(call define_host_variant,HOST_COV_DIR,HOST_COV_BIN,HOST_COV_OBJS,HOST_COV_CXXFLAGS,HOST_COV_LDFLAGS))
 
+HOST_TEST_FILTER ?=
+
 # --- Unified Test Execution & Reporting ---
 test-host: $(HOST_TEST_BIN) $(HOST_COV_BIN)
 	@mkdir -p $(REPORTS_DIR)
 	@echo "[TEST-HOST] Running ASan/UBSan test suite..."
-	./$(HOST_TEST_BIN)
+	./$(HOST_TEST_BIN) $(if $(HOST_TEST_FILTER),"$(HOST_TEST_FILTER)",)
 	@echo "[COVERAGE] Capturing gcov traces and XML test report..."
 	@find $(HOST_COV_DIR) -name '*.gcda' -delete
+
+# Run a focused host test slice by subsystem name (e.g. `make test-host-slice SUBSYSTEM=fs`)
+test-host-slice: $(HOST_TEST_BIN)
+	@filter="$(HOST_TEST_FILTER)"; \
+	if [ -z "$$filter" ]; then \
+		case "$(SUBSYSTEM)" in \
+			fs) filter="*[fs]*" ;; \
+			ipc) filter="*[ipc]*" ;; \
+			net) filter="*[net]*" ;; \
+			mm) filter="*[mm]*" ;; \
+			process) filter="*[process]*" ;; \
+			syscalls) filter="*[syscalls]*" ;; \
+			drivers) filter="*[virtio]*" ;; \
+			"") echo "Usage: make test-host-slice SUBSYSTEM=<fs|ipc|net|mm|process|syscalls|drivers> (or HOST_TEST_FILTER=...)"; exit 1 ;; \
+			*) filter="*[$(SUBSYSTEM)]*" ;; \
+		esac; \
+	fi; \
+	echo "[TEST-HOST-SLICE] Running $$filter..."; \
+	./$(HOST_TEST_BIN) "$$filter"
 	./$(HOST_COV_BIN) -r xml -o $(REPORTS_DIR)/test_report.xml
 	@echo "[GCOVR] Generating terminal summary, HTML dashboard, and CI XML artifacts..."
 	gcovr -j $(NPROC) -r . --object-directory $(HOST_COV_DIR) --filter 'kernel/' \
@@ -629,7 +650,7 @@ commit:
 	MILO_MAKE_COMMIT=1 git commit $(if $(filter 1,$(ALLOW_EMPTY)),--allow-empty,)
 
 ai-dump:
-	@python3 scripts/ai_dump.py
+	@python3 scripts/ai_dump.py $(foreach s,$(SUBSYSTEM),--subsystem $(s)) $(AI_DUMP_PATHS)
 
 loc:
 	@python3 scripts/count_loc.py

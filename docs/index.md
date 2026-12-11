@@ -27,6 +27,7 @@
 | [11 — Linux AArch64 Syscall ABI Matrix](11-syscall-abi-matrix.md) | Verified Linux AArch64 (`asm-generic/unistd.h`) compatibility matrix (`169` Linux + `25` Milo + `15` routed socket syscalls) and intentional `-ENOSYS` microkernel boundaries. |
 | [12 — Staged Stress-Testing Harness](12-stress-testing-harness.md) | Staged EL0 VM/IPC/signal/VFS/proc stressors (`stress_milo`), optional Debian `stress-ng` staging, parallel `make -j` build stress, and `bash` soak/triage runner. |
 | [13 — QEMU Wayland ABI Validation](13-wayland-abi-validation.md) | Automated QEMU validation of precompiled Debian `arm64` Wayland clients (`wayland-info`, `weston-simple-shm`, `weston-simple-damage`) and syscall-gap triage. |
+| [Subsystem Ownership & Interface Map](SUBSYSTEMS.md) | Subsystem boundaries, public headers, compile-time feature toggles, dependencies, and scoped `ai-dump` / `test-host-slice` workflows. |
 
 ## Reference & Architecture Decision Records
 
