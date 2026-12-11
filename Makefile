@@ -92,7 +92,7 @@ HOST_COV_OBJS := $(patsubst %.cpp, $(HOST_COV_DIR)/%.o, $(HOST_TEST_SRCS))
 HOST_COV_DEPS := $(HOST_COV_OBJS:.o=.d)
 HOST_COV_BIN  := $(HOST_COV_DIR)/kernel_host_coverage
 
-.PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu verify-wayland-abi check modules servers userspace clean distclean clean-tests run run-vnc debug gdb lint format format-check lint-report license-check quality \
+.PHONY: all kernel kernel-minimal kernel-slim-desktop verify-qemu verify-wayland-abi check modules servers userspace clean distclean clean-tests run run-vnc run-debian run-debian-wayland debug gdb lint format format-check lint-report license-check quality \
         test-host test-host-slice test-scripts compile_commands.json ai-dump setup-musl setup-busybox setup-bash setup-debian-bash setup-debian-wayland setup-hooks loc export-ddk
 
 all: kernel $(INITRD)
@@ -330,55 +330,32 @@ $(BUSYBOX_BIN):
 		sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config && \
 		$(MAKE) -j$$(nproc) CROSS_COMPILE=aarch64-linux-musl- CC="$(MUSL_CC)"
 
-$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(ROOT_VFS_SRV_BIN) $(NET_TCPIP_SRV_BIN) $(wildcard $(BUSYBOX_BIN))
-	@rm -rf $(BUSYBOX_ROOTFS_DIR)
-	@mkdir -p $(INITRDS_DIR) $(BUSYBOX_ROOTFS_DIR)/bin $(BUSYBOX_ROOTFS_DIR)/lib $(BUSYBOX_ROOTFS_DIR)/dev $(BUSYBOX_ROOTFS_DIR)/proc $(BUSYBOX_ROOTFS_DIR)/sys $(BUSYBOX_ROOTFS_DIR)/tmp
-	@echo "milo-initrd-v1" > $(BUSYBOX_ROOTFS_DIR)/init.txt
-	@install -m 0755 $(BUILD_DIR)/user/hello $(BUSYBOX_ROOTFS_DIR)/bin/hello
-	@if [ -f "$(BUILD_DIR)/user/hello_musl" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/hello_musl $(BUSYBOX_ROOTFS_DIR)/bin/hello_musl; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/hello_dyn" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/hello_dyn $(BUSYBOX_ROOTFS_DIR)/bin/hello_dyn; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/fb_test" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/fb_test $(BUSYBOX_ROOTFS_DIR)/bin/fb_test; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/evdev_smoke" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/evdev_smoke $(BUSYBOX_ROOTFS_DIR)/bin/evdev_smoke; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/unix_echo_server" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/unix_echo_server $(BUSYBOX_ROOTFS_DIR)/bin/unix_echo_server; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/unix_echo_client" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/unix_echo_client $(BUSYBOX_ROOTFS_DIR)/bin/unix_echo_client; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/unix_sock_smoke" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/unix_sock_smoke $(BUSYBOX_ROOTFS_DIR)/bin/unix_sock_smoke; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/test_milo" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/test_milo $(BUSYBOX_ROOTFS_DIR)/bin/test_milo; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/stress_milo" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/stress_milo $(BUSYBOX_ROOTFS_DIR)/bin/stress_milo; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/wl_compositor" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/wl_compositor $(BUSYBOX_ROOTFS_DIR)/bin/wl_compositor; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/wl_client" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/wl_client $(BUSYBOX_ROOTFS_DIR)/bin/wl_client; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/root_vfs_server" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/root_vfs_server $(BUSYBOX_ROOTFS_DIR)/bin/root_vfs_server; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/net_tcpip_server" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/net_tcpip_server $(BUSYBOX_ROOTFS_DIR)/bin/net_tcpip_server; \
-	fi
+DEBIAN_COMMON_USER_BINS := hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo stress_milo wl_compositor wl_client
+FULL_INITRD_USER_BINS   := $(DEBIAN_COMMON_USER_BINS) root_vfs_server net_tcpip_server
+
+define stage_initrd_base
+	@rm -rf $(1)
+	@mkdir -p $(INITRDS_DIR) $(1)/bin $(1)/lib $(1)/dev $(1)/etc $(1)/proc $(1)/run $(1)/sys $(1)/tmp $(1)/var
+	@echo "milo-initrd-v1" > $(1)/init.txt
+	@install -m 0755 $(BUILD_DIR)/user/hello $(1)/bin/hello
+	@for bin in $(2); do \
+		if [ -f "$(BUILD_DIR)/user/$$bin" ]; then \
+			install -m 0755 "$(BUILD_DIR)/user/$$bin" "$(1)/bin/$$bin"; \
+		fi; \
+	done
 	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
-		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BUSYBOX_ROOTFS_DIR)/lib/libc.so && \
-		ln -sf libc.so $(BUSYBOX_ROOTFS_DIR)/lib/ld-musl-aarch64.so.1 && \
-		ln -sf ld-musl-aarch64.so.1 $(BUSYBOX_ROOTFS_DIR)/lib/ld.so; \
+		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(1)/lib/libc.so && \
+		ln -sf libc.so $(1)/lib/ld-musl-aarch64.so.1 && \
+		ln -sf ld-musl-aarch64.so.1 $(1)/lib/ld.so; \
 	fi
+endef
+
+define pack_initrd_cpio
+	@cd $(1) && find . | LC_ALL=C sort | cpio -o -H newc --quiet > $(abspath $(2)).tmp && mv -f $(abspath $(2)).tmp $(abspath $(2))
+endef
+
+$(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(ROOT_VFS_SRV_BIN) $(NET_TCPIP_SRV_BIN) $(wildcard $(BUSYBOX_BIN))
+	$(call stage_initrd_base,$(BUSYBOX_ROOTFS_DIR),$(FULL_INITRD_USER_BINS))
 	@if [ -f "$(BUSYBOX_BIN)" ]; then \
 		install -m 0755 $(BUSYBOX_BIN) $(BUSYBOX_ROOTFS_DIR)/bin/busybox && \
 		ln -sf busybox $(BUSYBOX_ROOTFS_DIR)/bin/sh && \
@@ -386,7 +363,7 @@ $(BUSYBOX_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_U
 			ln -sf busybox $(BUSYBOX_ROOTFS_DIR)/bin/$$app; \
 		done; \
 	fi
-	@cd $(BUSYBOX_ROOTFS_DIR) && find . | cpio -o -H newc > ../../$(BUSYBOX_CPIO) 2>/dev/null
+	$(call pack_initrd_cpio,$(BUSYBOX_ROOTFS_DIR),$(BUSYBOX_CPIO))
 
 setup-busybox: $(BUSYBOX_BIN)
 	@$(MAKE) $(BUSYBOX_CPIO)
@@ -417,98 +394,25 @@ $(BASH_BIN):
 		aarch64-linux-musl-strip bash
 
 $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(ROOT_VFS_SRV_BIN) $(NET_TCPIP_SRV_BIN) $(BASH_BIN)
-	@rm -rf $(BASH_ROOTFS_DIR)
-	@mkdir -p $(INITRDS_DIR) $(BASH_ROOTFS_DIR)/bin $(BASH_ROOTFS_DIR)/lib $(BASH_ROOTFS_DIR)/dev $(BASH_ROOTFS_DIR)/proc $(BASH_ROOTFS_DIR)/sys $(BASH_ROOTFS_DIR)/tmp
-	@echo "milo-initrd-v1" > $(BASH_ROOTFS_DIR)/init.txt
-	@install -m 0755 $(BUILD_DIR)/user/hello $(BASH_ROOTFS_DIR)/bin/hello
-	@if [ -f "$(BUILD_DIR)/user/hello_musl" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/hello_musl $(BASH_ROOTFS_DIR)/bin/hello_musl; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/hello_dyn" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/hello_dyn $(BASH_ROOTFS_DIR)/bin/hello_dyn; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/fb_test" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/fb_test $(BASH_ROOTFS_DIR)/bin/fb_test; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/evdev_smoke" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/evdev_smoke $(BASH_ROOTFS_DIR)/bin/evdev_smoke; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/unix_echo_server" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/unix_echo_server $(BASH_ROOTFS_DIR)/bin/unix_echo_server; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/unix_echo_client" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/unix_echo_client $(BASH_ROOTFS_DIR)/bin/unix_echo_client; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/unix_sock_smoke" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/unix_sock_smoke $(BASH_ROOTFS_DIR)/bin/unix_sock_smoke; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/test_milo" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/test_milo $(BASH_ROOTFS_DIR)/bin/test_milo; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/stress_milo" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/stress_milo $(BASH_ROOTFS_DIR)/bin/stress_milo; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/wl_compositor" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/wl_compositor $(BASH_ROOTFS_DIR)/bin/wl_compositor; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/wl_client" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/wl_client $(BASH_ROOTFS_DIR)/bin/wl_client; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/root_vfs_server" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/root_vfs_server $(BASH_ROOTFS_DIR)/bin/root_vfs_server; \
-	fi
-	@if [ -f "$(BUILD_DIR)/user/net_tcpip_server" ]; then \
-		install -m 0755 $(BUILD_DIR)/user/net_tcpip_server $(BASH_ROOTFS_DIR)/bin/net_tcpip_server; \
-	fi
-	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
-		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(BASH_ROOTFS_DIR)/lib/libc.so && \
-		ln -sf libc.so $(BASH_ROOTFS_DIR)/lib/ld-musl-aarch64.so.1 && \
-		ln -sf ld-musl-aarch64.so.1 $(BASH_ROOTFS_DIR)/lib/ld.so; \
-	fi
+	$(call stage_initrd_base,$(BASH_ROOTFS_DIR),$(FULL_INITRD_USER_BINS))
 	@install -m 0755 $(BASH_BIN) $(BASH_ROOTFS_DIR)/bin/bash
 	@ln -sf bash $(BASH_ROOTFS_DIR)/bin/sh
-	@cd $(BASH_ROOTFS_DIR) && find . | cpio -o -H newc > ../../$(BASH_CPIO) 2>/dev/null
+	$(call pack_initrd_cpio,$(BASH_ROOTFS_DIR),$(BASH_CPIO))
 setup-bash: $(BASH_CPIO)
 
 # --- Precompiled Debian arm64 GNU Bash Initrd (initrds/debian-bash.cpio) ---
-$(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh
-	@rm -rf $(DEBIAN_BASH_ROOTFS_DIR)
-	@mkdir -p $(INITRDS_DIR) $(DEBIAN_BASH_ROOTFS_DIR)/bin $(DEBIAN_BASH_ROOTFS_DIR)/lib $(DEBIAN_BASH_ROOTFS_DIR)/dev $(DEBIAN_BASH_ROOTFS_DIR)/proc $(DEBIAN_BASH_ROOTFS_DIR)/sys $(DEBIAN_BASH_ROOTFS_DIR)/tmp
-	@echo "milo-initrd-v1" > $(DEBIAN_BASH_ROOTFS_DIR)/init.txt
-	@install -m 0755 $(BUILD_DIR)/user/hello $(DEBIAN_BASH_ROOTFS_DIR)/bin/hello
-	@for bin in hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo stress_milo wl_compositor wl_client; do \
-		if [ -f "$(BUILD_DIR)/user/$$bin" ]; then \
-			install -m 0755 "$(BUILD_DIR)/user/$$bin" "$(DEBIAN_BASH_ROOTFS_DIR)/bin/$$bin"; \
-		fi; \
-	done
-	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
-		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(DEBIAN_BASH_ROOTFS_DIR)/lib/libc.so && \
-		ln -sf libc.so $(DEBIAN_BASH_ROOTFS_DIR)/lib/ld-musl-aarch64.so.1 && \
-		ln -sf ld-musl-aarch64.so.1 $(DEBIAN_BASH_ROOTFS_DIR)/lib/ld.so; \
-	fi
+$(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/lib/debian_stage.sh scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh
+	$(call stage_initrd_base,$(DEBIAN_BASH_ROOTFS_DIR),$(DEBIAN_COMMON_USER_BINS))
 	@bash scripts/setup_debian_bash.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_BASH_ROOTFS_DIR)
-	@cd $(DEBIAN_BASH_ROOTFS_DIR) && find . | cpio -o -H newc > ../../$(DEBIAN_BASH_CPIO) 2>/dev/null
+	$(call pack_initrd_cpio,$(DEBIAN_BASH_ROOTFS_DIR),$(DEBIAN_BASH_CPIO))
 
 setup-debian-bash: $(DEBIAN_BASH_CPIO)
 
 # --- Precompiled Debian arm64 Wayland Clients Initrd (initrds/debian-wayland.cpio) ---
-$(DEBIAN_WAYLAND_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/setup_debian_bash.sh scripts/setup_debian_wayland.sh | $(DEBIAN_BASH_CPIO)
-	@rm -rf $(DEBIAN_WAYLAND_ROOTFS_DIR)
-	@mkdir -p $(INITRDS_DIR) $(DEBIAN_WAYLAND_ROOTFS_DIR)/bin $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib $(DEBIAN_WAYLAND_ROOTFS_DIR)/dev $(DEBIAN_WAYLAND_ROOTFS_DIR)/proc $(DEBIAN_WAYLAND_ROOTFS_DIR)/sys $(DEBIAN_WAYLAND_ROOTFS_DIR)/tmp
-	@echo "milo-initrd-v1" > $(DEBIAN_WAYLAND_ROOTFS_DIR)/init.txt
-	@install -m 0755 $(BUILD_DIR)/user/hello $(DEBIAN_WAYLAND_ROOTFS_DIR)/bin/hello
-	@for bin in hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo stress_milo wl_compositor wl_client; do \
-		if [ -f "$(BUILD_DIR)/user/$$bin" ]; then \
-			install -m 0755 "$(BUILD_DIR)/user/$$bin" "$(DEBIAN_WAYLAND_ROOTFS_DIR)/bin/$$bin"; \
-		fi; \
-	done
-	@if [ -f "$(MUSL_SYSROOT)/lib/libc.so" ]; then \
-		install -m 0755 $(MUSL_SYSROOT)/lib/libc.so $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib/libc.so && \
-		ln -sf libc.so $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib/ld-musl-aarch64.so.1 && \
-		ln -sf ld-musl-aarch64.so.1 $(DEBIAN_WAYLAND_ROOTFS_DIR)/lib/ld.so; \
-	fi
+$(DEBIAN_WAYLAND_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/lib/debian_stage.sh scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh scripts/setup_debian_wayland.sh | $(DEBIAN_BASH_CPIO)
+	$(call stage_initrd_base,$(DEBIAN_WAYLAND_ROOTFS_DIR),$(DEBIAN_COMMON_USER_BINS))
 	@bash scripts/setup_debian_wayland.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_WAYLAND_ROOTFS_DIR)
-	@cd $(DEBIAN_WAYLAND_ROOTFS_DIR) && find . | cpio -o -H newc > ../../$(DEBIAN_WAYLAND_CPIO) 2>/dev/null
+	$(call pack_initrd_cpio,$(DEBIAN_WAYLAND_ROOTFS_DIR),$(DEBIAN_WAYLAND_CPIO))
 
 setup-debian-wayland: $(DEBIAN_WAYLAND_CPIO)
 
@@ -521,7 +425,7 @@ clean:
 	       $(MODULES_DIR) $(DDK_EXPORT_DIR) \
 	       $(BUILD_DIR)/$(TARGET) $(BUILD_DIR)/kernel.elf \
 	       $(HOST_BUILD_DIR) $(HOST_COV_DIR) $(REPORTS_DIR) \
-	       $(BUSYBOX_ROOTFS_DIR) $(BASH_ROOTFS_DIR) $(DEBIAN_BASH_ROOTFS_DIR) arch/memory_config.hpp
+	       $(BUSYBOX_ROOTFS_DIR) $(BASH_ROOTFS_DIR) $(DEBIAN_BASH_ROOTFS_DIR) $(DEBIAN_WAYLAND_ROOTFS_DIR) arch/memory_config.hpp
 
 distclean:
 	rm -rf $(BUILD_DIR) arch/memory_config.hpp compile_commands.json $(DISK_IMG) \
@@ -559,6 +463,12 @@ disk: $(DISK_IMG)
 
 run: $(BUILD_DIR)/$(TARGET) $(INITRD) $(DISK_IMG)
 	$(QEMU) $(QEMUFLAGS)
+
+run-debian: $(BUILD_DIR)/$(TARGET) $(DEBIAN_BASH_CPIO) $(DISK_IMG)
+	@$(MAKE) run INITRD=$(DEBIAN_BASH_CPIO)
+
+run-debian-wayland: $(BUILD_DIR)/$(TARGET) $(DEBIAN_WAYLAND_CPIO) $(DISK_IMG)
+	@$(MAKE) run INITRD=$(DEBIAN_WAYLAND_CPIO)
 
 run-vnc: $(BUILD_DIR)/$(TARGET) $(INITRD) $(DISK_IMG)
 	@echo "Starting QEMU with VNC on $(QEMU_VNC_DISPLAY) (connect VNC viewer to localhost:5900; press Ctrl-A X to exit)"

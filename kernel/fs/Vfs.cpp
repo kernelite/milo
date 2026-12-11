@@ -1851,14 +1851,19 @@ size_t vfs_format_mounts(char* buf, size_t cap) noexcept {
         }
         const StringView fs_sv(fs_type);
 
-        // Reconstruct mountpoint path by walking Dentry::get_parent()
+        // Reconstruct mountpoint path by walking Dentry::get_parent() across enclosing mounts.
         const Dentry* stack[16]{};
         size_t depth = 0U;
-        const Dentry* cur = mnt.get_mountpoint();
-        while (cur != nullptr && cur->get_parent() != nullptr && cur->get_parent() != cur &&
-               depth < 16U) {
-            stack[depth++] = cur;
-            cur = cur->get_parent();
+        const Mount* walk_mnt = &mnt;
+        const Dentry* cur = walk_mnt->get_mountpoint();
+        while (walk_mnt != nullptr && cur != nullptr && depth < 16U) {
+            while (cur != nullptr && cur->get_parent() != nullptr && cur->get_parent() != cur &&
+                   depth < 16U) {
+                stack[depth++] = cur;
+                cur = cur->get_parent();
+            }
+            walk_mnt = walk_mnt->get_parent_mount();
+            cur = (walk_mnt != nullptr) ? walk_mnt->get_mountpoint() : nullptr;
         }
 
         append_sv(fs_sv);
