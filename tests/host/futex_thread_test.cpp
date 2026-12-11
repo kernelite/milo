@@ -372,5 +372,20 @@ TEST_CASE("clone3 argument decoding validates sizes, flags, stacks, and leaks ze
                                           sizeof(linux_clone_args) + 8U, legacy_flags, child_stack,
                                           parent_tid, tls, child_tid) == ERR_E2BIG);
 
+    // Exited Zombie threads are reaped automatically on create_thread() so sequential waves do not
+    // exhaust rlim_nproc or leak kernel stack frames.
+    const size_t baseline_procs = Process::active_count();
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+    Process* t1 = Process::create_thread(*sp.proc);
+    REQUIRE(t1 != nullptr);
+    t1->set_state(ProcessState::Zombie);
+    Process* t2 = Process::create_thread(*sp.proc);
+    REQUIRE(t2 != nullptr);
+    CHECK(Process::active_count() == baseline_procs + 1U);
+    t2->set_state(ProcessState::Zombie);
+    Process::reap_zombie_threads();
+    CHECK(Process::active_count() == baseline_procs);
+    CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
+
     CHECK(Kernel::MM::pfa_free_pages_count() == base_free);
 }

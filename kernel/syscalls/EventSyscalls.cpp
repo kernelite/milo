@@ -105,6 +105,7 @@ int64_t sys_epoll_ctl(int32_t epfd, int32_t op, int32_t target_fd, uintptr_t use
     if (target_handle == nullptr) {
         return ERR_EBADF;
     }
+    const uint64_t target_generation = proc->fds().get_generation(static_cast<uint64_t>(target_fd));
 
     linux_epoll_event ev{};
     const linux_epoll_event* ev_ptr = nullptr;
@@ -118,7 +119,7 @@ int64_t sys_epoll_ctl(int32_t epfd, int32_t op, int32_t target_fd, uintptr_t use
         ev_ptr = &ev;
     }
 
-    return ep->ctl(op, target_fd, target_handle, ev_ptr);
+    return ep->ctl(op, target_fd, target_handle, target_generation, ev_ptr);
 }
 
 namespace {

@@ -20,14 +20,14 @@ source "${SCRIPT_DIR}/lib/debian_stage.sh"
 DEBS_DIR="$1"
 ROOTFS_DIR="$2"
 
-for pkg in bash libc6 libtinfo6; do
+for pkg in bash libc6 libtinfo6 libgcc-s1; do
     debian_fetch_deb "${DEBS_DIR}" "${pkg}" "DEBIAN-BASH"
 done
 
 EXTRACT_DIR="$(mktemp -d)"
 trap 'rm -rf "${EXTRACT_DIR}"' EXIT
 
-debian_extract_debs "${DEBS_DIR}" "${EXTRACT_DIR}" bash libc6 libtinfo6
+debian_extract_debs "${DEBS_DIR}" "${EXTRACT_DIR}" bash libc6 libtinfo6 libgcc-s1
 
 mkdir -p "${ROOTFS_DIR}/bin" \
          "${ROOTFS_DIR}/dev" \
@@ -53,9 +53,14 @@ ln -sf aarch64-linux-gnu/ld-linux-aarch64.so.1 "${ROOTFS_DIR}/lib/ld-linux-aarch
 install -m 0755 "${EXTRACT_DIR}/lib/aarch64-linux-gnu/libc.so.6" \
     "${ROOTFS_DIR}/lib/aarch64-linux-gnu/libc.so.6"
 
-# Install libtinfo.so.6 and its versioned soname target without resolving host paths
+# Install libtinfo.so.6 and libgcc_s.so.1 (needed by glibc pthread_exit/unwind)
 debian_copy_lib_pattern "${EXTRACT_DIR}/lib/aarch64-linux-gnu" \
     "${ROOTFS_DIR}/lib/aarch64-linux-gnu" "libtinfo.so.6*"
+for lib_dir in "${EXTRACT_DIR}/lib/aarch64-linux-gnu" "${EXTRACT_DIR}/usr/lib/aarch64-linux-gnu"; do
+    if [ -d "${lib_dir}" ]; then
+        debian_copy_lib_pattern "${lib_dir}" "${ROOTFS_DIR}/lib/aarch64-linux-gnu" "libgcc_s.so.1*"
+    fi
+done
 
 # Minimal /etc configuration for glibc NSS, mount/libmount, and non-blocking shell startup
 cat > "${ROOTFS_DIR}/etc/passwd" << 'EOF'

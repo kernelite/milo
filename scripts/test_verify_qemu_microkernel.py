@@ -89,6 +89,7 @@ def _minimal_debian_entries() -> list[Tuple[str, int, bytes]]:
         ("lib/aarch64-linux-gnu/ld-linux-aarch64.so.1", f, b"ldso"),
         ("lib/ld-linux-aarch64.so.1", l, b"aarch64-linux-gnu/ld-linux-aarch64.so.1"),
         ("lib/aarch64-linux-gnu/libc.so.6", f, b"libc"),
+        ("lib/aarch64-linux-gnu/libgcc_s.so.1", f, b"libgcc_s"),
         ("lib/aarch64-linux-gnu/libtinfo.so.6.4", f, b"libtinfo"),
         ("lib/aarch64-linux-gnu/libtinfo.so.6", l, b"libtinfo.so.6.4"),
         ("etc/passwd", stat.S_IFREG | 0o644, b"root:x:0:0:root:/:/bin/bash\n"),

@@ -81,6 +81,10 @@ class CpuControl {
     virtual uint64_t get_user_pstate(const CpuContext& ctx) const noexcept = 0;
     virtual void set_user_pstate(CpuContext& ctx, uint64_t pstate) const noexcept = 0;
     virtual uint64_t sanitize_user_pstate(uint64_t pstate) const noexcept = 0;
+    virtual void save_fp_state(const CpuContext& ctx, uint64_t& out_fpcr, uint64_t& out_fpsr,
+                               uint64_t* out_q64) const noexcept = 0;
+    virtual void restore_fp_state(CpuContext& ctx, uint64_t fpcr, uint64_t fpsr,
+                                  const uint64_t* in_q64) const noexcept = 0;
     virtual void set_single_step(CpuContext& ctx, bool enable) const noexcept = 0;
     virtual void write_sigreturn_trampoline(uint32_t* dst_words,
                                             size_t max_words) const noexcept = 0;

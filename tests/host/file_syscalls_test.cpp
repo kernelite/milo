@@ -368,29 +368,40 @@ TEST_CASE("FileSyscalls extended fcntl, stat, utimensat, access, renameat2, ioct
     CHECK(sys_write(static_cast<uint64_t>(fa), kDataArea, 0U) == 0);
     CHECK(sys_read(static_cast<uint64_t>(fa), kDataArea, 0U) == 0);
 
-    // /dev/console ioctl TCGETS & TIOCGWINSZ
+    // /dev/console ioctl TCGETS, TIOCGWINSZ & FIONREAD (32-bit + sign-extended command width)
     ctx.write_str(kStrArea, "/dev/console");
     const int64_t con_fd = sys_openat(AT_FDCWD, kStrArea, O_RDWR, 0U);
     REQUIRE(con_fd >= 0);
     CHECK(sys_ioctl(static_cast<uint64_t>(con_fd), 0x5401ULL /*TCGETS*/, kStructArea) == 0);
     CHECK(sys_ioctl(static_cast<uint64_t>(con_fd), 0x5413ULL /*TIOCGWINSZ*/, kStructArea) == 0);
+    int32_t fionread_bytes = -1;
+    CHECK(sys_ioctl(static_cast<uint64_t>(con_fd), 0x541BULL /*FIONREAD*/, kStructArea) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(ctx.root(), &fionread_bytes, kStructArea,
+                                       sizeof(fionread_bytes)) == 0);
+    CHECK(fionread_bytes == 0);
+    CHECK(sys_ioctl(static_cast<uint64_t>(con_fd), 0xFFFFFFFF0000541BULL, kStructArea) == 0);
     CHECK(sys_ioctl(static_cast<uint64_t>(con_fd), 0x5401ULL, kBadUserAddr) == ERR_EFAULT);
     REQUIRE(sys_close(static_cast<uint64_t>(con_fd)) == 0);
 
-    // pipe nonblocking EAGAIN, ppoll POLLOUT + POLLNVAL, pselect6 wfds/efds
+    // pipe nonblocking EAGAIN, ppoll POLLOUT + POLLNVAL + ignored negative fd, pselect6 wfds/efds
     REQUIRE(sys_pipe2(kStructArea, O_NONBLOCK) == 0);
     int32_t pfds[2]{-1, -1};
     REQUIRE(Kernel::MM::copy_from_user(ctx.root(), pfds, kStructArea, sizeof(pfds)) == 0);
     CHECK(sys_read(static_cast<uint64_t>(pfds[0]), kDataArea, 8U) == ERR_EAGAIN);
 
-    const linux_pollfd poll_arr[2] = {
+    const linux_pollfd poll_arr[3] = {
         {.fd = pfds[1], .events = 0x0004 /*POLLOUT*/, .revents = 0},
         {.fd = 99, .events = 0x0001, .revents = 0},
+        {.fd = -1, .events = 0x0001, .revents = 0x0020},
     };
     REQUIRE(Kernel::MM::copy_to_user(ctx.root(), kStructArea, poll_arr, sizeof(poll_arr)) == 0);
     const uint64_t zero_ts[2] = {0ULL, 0ULL};
     REQUIRE(Kernel::MM::copy_to_user(ctx.root(), kStructArea + 64U, zero_ts, sizeof(zero_ts)) == 0);
-    CHECK(sys_ppoll(kStructArea, 2U, kStructArea + 64U, 0U, 0U) == 2);
+    CHECK(sys_ppoll(kStructArea, 3U, kStructArea + 64U, 0U, 0U) == 2);
+    linux_pollfd poll_out[3]{};
+    REQUIRE(Kernel::MM::copy_from_user(ctx.root(), poll_out, kStructArea, sizeof(poll_out)) == 0);
+    CHECK((static_cast<uint16_t>(poll_out[1].revents) & 0x0020U) != 0U);
+    CHECK(poll_out[2].revents == 0);
 
     uint64_t wfds = (1ULL << static_cast<uint32_t>(pfds[1]));
     uint64_t efds = 0ULL;
