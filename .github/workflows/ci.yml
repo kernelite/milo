@@ -64,7 +64,7 @@ jobs:
         with:
           name: coverage-cobertura
           path: build/reports/cobertura.xml
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   upload-coverage:
     needs: build-and-quality
@@ -88,6 +88,9 @@ jobs:
         with:
           name: coverage-cobertura
           path: build/reports
+
+      - name: Verify coverage artifact is non-empty
+        run: test -s build/reports/cobertura.xml && ls -lh build/reports/cobertura.xml
 
       - name: Upload coverage to Coveralls
         uses: coverallsapp/github-action@v2
