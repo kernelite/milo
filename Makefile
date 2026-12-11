@@ -39,7 +39,8 @@ SRCS_CXX :=
 SRCS_ASM :=
 SRCS_C   := user/hello_musl.c user/hello_dyn.c user/fb_test.c user/evdev_smoke.c \
             user/unix_echo_server.c user/unix_echo_client.c user/unix_sock_smoke.c \
-            user/test_milo.c user/stress_milo.c user/wl_compositor.c user/wl_client.c
+            user/test_milo.c user/stress_milo.c user/wl_compositor.c user/wl_client.c \
+            user/glibc_abi_test.c
 
 # Include architecture, core modules, and modular DDK drivers
 MILO_DDK_DIR := .
@@ -233,10 +234,14 @@ WL_COMPOSITOR_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/wl_compositor)
 WL_CLIENT_BIN      := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/wl_client)
 ROOT_VFS_SRV_BIN   := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/root_vfs_server)
 NET_TCPIP_SRV_BIN  := $(if $(HAS_MUSL_CC),$(BUILD_DIR)/user/net_tcpip_server)
+GLIBC_CC           ?= $(shell command -v aarch64-linux-gnu-gcc 2>/dev/null)
+HAS_GLIBC_CC       := $(wildcard $(GLIBC_CC))
+GLIBC_ABI_TEST_BIN := $(if $(HAS_GLIBC_CC),$(BUILD_DIR)/user/glibc_abi_test)
 USERSPACE_SERVER_BINS := $(UNIX_SRV_BIN) $(WL_COMPOSITOR_BIN) $(ROOT_VFS_SRV_BIN) $(NET_TCPIP_SRV_BIN)
 USERSPACE_APP_BINS    := $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) \
                          $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_CLI_BIN) \
-                         $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_CLIENT_BIN)
+                         $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_CLIENT_BIN) \
+                         $(GLIBC_ABI_TEST_BIN)
 MUSL_LDSO_LIB := $(wildcard $(MUSL_SYSROOT)/lib/libc.so)
 LINUX_VER := 6.6.63
 
@@ -315,6 +320,10 @@ $(BUILD_DIR)/user/net_tcpip_server: user/net_tcpip_server.c
 	@mkdir -p $(dir $@)
 	$(MUSL_CC) -static -O2 -Wall -Wextra -Werror $< -o $@
 
+$(BUILD_DIR)/user/glibc_abi_test: user/glibc_abi_test.c
+	@mkdir -p $(dir $@)
+	$(GLIBC_CC) -O2 -Wall -Wextra -Werror -pthread $< -ldl -o $@
+
 # --- BusyBox Initrd (initrds/busybox.cpio) ---
 BUSYBOX_VER := 1.36.1
 BUSYBOX_BIN := $(BUILD_DIR)/busybox-$(BUSYBOX_VER)/busybox
@@ -330,7 +339,7 @@ $(BUSYBOX_BIN):
 		sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config && \
 		$(MAKE) -j$$(nproc) CROSS_COMPILE=aarch64-linux-musl- CC="$(MUSL_CC)"
 
-DEBIAN_COMMON_USER_BINS := hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo stress_milo wl_compositor wl_client
+DEBIAN_COMMON_USER_BINS := hello_musl hello_dyn fb_test evdev_smoke unix_echo_server unix_echo_client unix_sock_smoke test_milo stress_milo wl_compositor wl_client glibc_abi_test
 FULL_INITRD_USER_BINS   := $(DEBIAN_COMMON_USER_BINS) root_vfs_server net_tcpip_server
 
 define stage_initrd_base
@@ -401,7 +410,7 @@ $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER
 setup-bash: $(BASH_CPIO)
 
 # --- Precompiled Debian arm64 GNU Bash Initrd (initrds/debian-bash.cpio) ---
-$(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/lib/debian_stage.sh scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh
+$(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(GLIBC_ABI_TEST_BIN) scripts/lib/debian_stage.sh scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh
 	$(call stage_initrd_base,$(DEBIAN_BASH_ROOTFS_DIR),$(DEBIAN_COMMON_USER_BINS))
 	@bash scripts/setup_debian_bash.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_BASH_ROOTFS_DIR)
 	$(call pack_initrd_cpio,$(DEBIAN_BASH_ROOTFS_DIR),$(DEBIAN_BASH_CPIO))
@@ -409,7 +418,7 @@ $(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(
 setup-debian-bash: $(DEBIAN_BASH_CPIO)
 
 # --- Precompiled Debian arm64 Wayland Clients Initrd (initrds/debian-wayland.cpio) ---
-$(DEBIAN_WAYLAND_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) scripts/lib/debian_stage.sh scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh scripts/setup_debian_wayland.sh | $(DEBIAN_BASH_CPIO)
+$(DEBIAN_WAYLAND_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(GLIBC_ABI_TEST_BIN) scripts/lib/debian_stage.sh scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh scripts/setup_debian_wayland.sh | $(DEBIAN_BASH_CPIO)
 	$(call stage_initrd_base,$(DEBIAN_WAYLAND_ROOTFS_DIR),$(DEBIAN_COMMON_USER_BINS))
 	@bash scripts/setup_debian_wayland.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_WAYLAND_ROOTFS_DIR)
 	$(call pack_initrd_cpio,$(DEBIAN_WAYLAND_ROOTFS_DIR),$(DEBIAN_WAYLAND_CPIO))
