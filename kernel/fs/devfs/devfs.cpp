@@ -255,8 +255,9 @@ class ConsoleTty final {
                                          ? proc->address_space().root_paddr()
                                          : Kernel::MM::AddressSpace::current_root_paddr();
         const auto user_arg = static_cast<uintptr_t>(arg);
+        const uint64_t cmd = static_cast<uint64_t>(static_cast<uint32_t>(request));
 
-        switch (request) {
+        switch (cmd) {
         case Kernel::UAPI::TCGETS: {
             const int64_t res =
                 Kernel::MM::copy_to_user(root_paddr, user_arg, &m_termios, sizeof(m_termios));
@@ -275,7 +276,7 @@ class ConsoleTty final {
             {
                 const Kernel::Sync::IrqGuard irq_guard{};
                 m_termios = updated;
-                if (request == Kernel::UAPI::TCSETSF) {
+                if (cmd == Kernel::UAPI::TCSETSF) {
                     flush_rx_unlocked();
                 }
             }
@@ -312,6 +313,13 @@ class ConsoleTty final {
             }
             Kernel::Process::set_foreground_pgid(static_cast<uint32_t>(new_pgrp));
             return kOk;
+        }
+
+        case Kernel::UAPI::FIONREAD: {
+            const auto avail = static_cast<int32_t>(rx_available());
+            const int64_t res =
+                Kernel::MM::copy_to_user(root_paddr, user_arg, &avail, sizeof(avail));
+            return (res < 0) ? kEfault : kOk;
         }
 
         default:
@@ -572,8 +580,9 @@ int32_t fb0_ioctl(File* /*file*/, uint64_t request, uint64_t arg) noexcept {
     const uintptr_t root_paddr = (proc != nullptr) ? proc->address_space().root_paddr()
                                                    : Kernel::MM::AddressSpace::current_root_paddr();
     const auto user_arg = static_cast<uintptr_t>(arg);
+    const uint64_t cmd = static_cast<uint64_t>(static_cast<uint32_t>(request));
 
-    switch (request) {
+    switch (cmd) {
     case Kernel::UAPI::FBIOGET_VSCREENINFO: {
         const linux_fb_var_screeninfo var = build_var_screeninfo(*fb);
         const int64_t res = Kernel::MM::copy_to_user(root_paddr, user_arg, &var, sizeof(var));

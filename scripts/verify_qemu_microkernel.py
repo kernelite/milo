@@ -669,6 +669,8 @@ def verify_debian_bash(
             Interaction(b"PASS: futex FUTEX_WAIT_BITSET timedwait ETIMEDOUT"),
             Interaction(b"PASS: set_robust_list/get_robust_list & contended EOWNERDEAD recovery"),
             Interaction(b"PASS: ld-linux dlopen/dlsym"),
+            Interaction(b"PASS: SA_SIGINFO, sigaltstack SS_ONSTACK, ucontext & NEON rt_sigreturn"),
+            Interaction(b"PASS: poll, ppoll, epoll_pwait, ioctl FIONREAD/ENOTTY & errno parity"),
             Interaction(b"GLIBC_ABI_1_OK"),
             Interaction(b"milo-bash# ", b"/bin/hello_dyn\r"),
             Interaction(b"Dynamic linked C binary OK"),

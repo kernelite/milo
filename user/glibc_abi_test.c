@@ -4,16 +4,49 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/futex.h>
+#include <poll.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/epoll.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
+#include <termios.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
+
+/* Compile-time Linux AArch64 ABI parity assertions against kernel::UAPI assumptions */
+_Static_assert(sizeof(struct stat) == 128, "aarch64 struct stat size");
+_Static_assert(offsetof(struct stat, st_size) == 48, "aarch64 struct stat st_size offset");
+_Static_assert(offsetof(struct stat, st_blksize) == 56, "aarch64 struct stat st_blksize offset");
+_Static_assert(offsetof(struct stat, st_blocks) == 64, "aarch64 struct stat st_blocks offset");
+_Static_assert(sizeof(struct statfs) == 120, "aarch64 struct statfs size");
+_Static_assert(sizeof(struct epoll_event) == 16, "aarch64 struct epoll_event size");
+_Static_assert(offsetof(struct epoll_event, data) == 8, "aarch64 epoll_event data offset");
+_Static_assert(sizeof(stack_t) == 24, "aarch64 stack_t size");
+_Static_assert(sizeof(siginfo_t) == 128, "aarch64 siginfo_t size");
+_Static_assert(offsetof(ucontext_t, uc_stack) == 16, "aarch64 ucontext_t uc_stack offset");
+_Static_assert(offsetof(ucontext_t, uc_sigmask) == 40, "aarch64 ucontext_t uc_sigmask offset");
+_Static_assert(offsetof(ucontext_t, uc_mcontext) == 176, "aarch64 ucontext_t uc_mcontext offset");
+_Static_assert(O_DIRECTORY == 0x4000, "aarch64 O_DIRECTORY");
+_Static_assert(O_CLOEXEC == 0x80000, "aarch64 O_CLOEXEC");
+_Static_assert(O_NONBLOCK == 0x800, "aarch64 O_NONBLOCK");
+_Static_assert(TCGETS == 0x5401, "TCGETS ioctl");
+_Static_assert(TIOCGPGRP == 0x540F, "TIOCGPGRP ioctl");
+_Static_assert(TIOCGWINSZ == 0x5413, "TIOCGWINSZ ioctl");
+_Static_assert(FIONREAD == 0x541B, "FIONREAD ioctl");
+_Static_assert(EAGAIN == 11 && EINTR == 4 && ENOTTY == 25 && ENOSYS == 38 && EAFNOSUPPORT == 97,
+               "Linux AArch64 errno constants");
 
 static __thread uint64_t g_tls_counter = 0xAA000000ULL;
 static int g_ctor_ran = 0;
@@ -127,6 +160,72 @@ static void* key_worker(void* p) {
     (void)p;
     pthread_setspecific(g_key, (void*)0x1234);
     return pthread_getspecific(g_key);
+}
+
+static volatile sig_atomic_t g_sig_ran = 0;
+static volatile int g_sig_ok = 0;
+static volatile int g_dbg_code = 0;
+static volatile int g_dbg_val = 0;
+static volatile int g_dbg_cur_flags = 0;
+static volatile int g_dbg_uc_flags = 0;
+static volatile int g_dbg_had_usr2 = 0;
+static uint8_t g_alt_stack[16384] __attribute__((aligned(16)));
+
+static void sigusr1_sa_handler(int sig, siginfo_t* info, void* uctx) {
+    const ucontext_t* uc = (const ucontext_t*)uctx;
+    stack_t cur_ss;
+    memset(&cur_ss, 0, sizeof(cur_ss));
+    const int ss_rc = sigaltstack(NULL, &cur_ss);
+
+    /* Clobber caller-saved & callee-saved NEON vectors inside handler */
+    __asm__ volatile("movi v16.16b, #0x5a\n\t"
+                     "movi v17.16b, #0x3c\n\t"
+                     :
+                     :
+                     : "v16", "v17");
+
+    sigset_t expected_usr2;
+    sigemptyset(&expected_usr2);
+    sigaddset(&expected_usr2, SIGUSR2);
+    const int had_usr2_in_uc = uc && sigismember(&uc->uc_sigmask, SIGUSR2) == 1;
+
+    g_dbg_code = info ? info->si_code : -999;
+    g_dbg_val = info ? info->si_value.sival_int : 0;
+    g_dbg_cur_flags = cur_ss.ss_flags;
+    g_dbg_uc_flags = uc ? uc->uc_stack.ss_flags : -999;
+    g_dbg_had_usr2 = had_usr2_in_uc;
+
+    g_sig_ok = (sig == SIGUSR1) && info != NULL && (info->si_signo == SIGUSR1) &&
+               (info->si_code == SI_QUEUE) && (info->si_value.sival_int == 0x13572468) &&
+               (ss_rc == 0) && ((cur_ss.ss_flags & SS_ONSTACK) != 0) && uc != NULL &&
+               (uc->uc_stack.ss_sp == g_alt_stack) &&
+               (uc->uc_stack.ss_size == sizeof(g_alt_stack)) && (uc->uc_stack.ss_flags == 0) &&
+               had_usr2_in_uc;
+    g_sig_ran = 1;
+}
+
+__attribute__((noinline)) static int fire_tkill_and_check_simd(int tid) {
+    uint64_t out_q16[2] = {0, 0};
+    uint64_t out_q17[2] = {0, 0};
+    const uint64_t in_q16[2] = {0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL};
+    const uint64_t in_q17[2] = {0xCAFEBABEDEADBEEFULL, 0x0123456789ABCDEFULL};
+
+    register long x0 __asm__("x0") = tid;
+    register long x1 __asm__("x1") = SIGUSR1;
+    register long x8 __asm__("x8") = SYS_tkill;
+    __asm__ volatile("ldr q16, [%3]\n\t"
+                     "ldr q17, [%4]\n\t"
+                     "svc #0\n\t"
+                     "str q16, [%5]\n\t"
+                     "str q17, [%6]\n\t"
+                     : "+r"(x0)
+                     : "r"(x1), "r"(x8), "r"(in_q16), "r"(in_q17), "r"(out_q16), "r"(out_q17)
+                     : "memory", "cc", "q16", "q17");
+    if (x0 != 0) {
+        return 0;
+    }
+    return out_q16[0] == in_q16[0] && out_q16[1] == in_q16[1] && out_q17[0] == in_q17[0] &&
+           out_q17[1] == in_q17[1];
 }
 
 int main(void) {
@@ -284,5 +383,137 @@ int main(void) {
     }
     dlclose(handle);
     printf("PASS: ld-linux dlopen/dlsym\n");
+
+    /* 7. Signals: SA_SIGINFO | SA_ONSTACK, sigaltstack, sigqueue, ucontext & NEON rt_sigreturn */
+    stack_t alt_ss = {.ss_sp = g_alt_stack, .ss_flags = 0, .ss_size = sizeof(g_alt_stack)};
+    if (sigaltstack(&alt_ss, NULL) != 0) {
+        printf("FAIL: sigaltstack setup errno=%d\n", errno);
+        return 1;
+    }
+    sigset_t blk_set;
+    sigset_t old_blk;
+    sigemptyset(&blk_set);
+    sigaddset(&blk_set, SIGUSR2);
+    if (sigprocmask(SIG_SETMASK, &blk_set, &old_blk) != 0) {
+        printf("FAIL: sigprocmask setup errno=%d\n", errno);
+        return 1;
+    }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = sigusr1_sa_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGUSR1, &sa, NULL) != 0) {
+        printf("FAIL: sigaction SIGUSR1 errno=%d\n", errno);
+        return 1;
+    }
+    union sigval sv;
+    sv.sival_int = 0x13572468;
+    if (sigqueue(getpid(), SIGUSR1, sv) != 0 || !g_sig_ran || !g_sig_ok) {
+        printf("FAIL: sigqueue ran=%d ok=%d code=%d val=0x%x cur_f=%d uc_f=%d usr2=%d errno=%d\n",
+               (int)g_sig_ran, g_sig_ok, g_dbg_code, (unsigned)g_dbg_val, g_dbg_cur_flags,
+               g_dbg_uc_flags, g_dbg_had_usr2, errno);
+        return 1;
+    }
+    g_sig_ran = 0;
+    if (!fire_tkill_and_check_simd((int)syscall(SYS_gettid))) {
+        printf("FAIL: NEON q16/q17 not preserved across signal rt_sigreturn\n");
+        return 1;
+    }
+    sigset_t after_blk;
+    sigemptyset(&after_blk);
+    if (sigprocmask(SIG_SETMASK, NULL, &after_blk) != 0 || sigismember(&after_blk, SIGUSR2) != 1 ||
+        sigismember(&after_blk, SIGUSR1) != 0) {
+        printf("FAIL: signal mask corrupted across rt_sigreturn\n");
+        return 1;
+    }
+    sigprocmask(SIG_SETMASK, &old_blk, NULL);
+    printf("PASS: SA_SIGINFO, sigaltstack SS_ONSTACK, ucontext & NEON rt_sigreturn\n");
+
+    /* 8. poll / ppoll / epoll / ioctl & errno ABI parity */
+    int pfd[2] = {-1, -1};
+    if (pipe2(pfd, O_NONBLOCK | O_CLOEXEC) != 0) {
+        printf("FAIL: pipe2 errno=%d\n", errno);
+        return 1;
+    }
+    struct termios tio;
+    errno = 0;
+    if (ioctl(pfd[0], TCGETS, &tio) != -1 || errno != ENOTTY) {
+        printf("FAIL: ioctl(pipe, TCGETS) expected ENOTTY got errno=%d\n", errno);
+        return 1;
+    }
+    errno = 0;
+    if (ioctl(-1, TCGETS, &tio) != -1 || errno != EBADF) {
+        printf("FAIL: ioctl(-1, TCGETS) expected EBADF got errno=%d\n", errno);
+        return 1;
+    }
+    int fionread_avail = -1;
+    if (ioctl(STDIN_FILENO, FIONREAD, &fionread_avail) != 0 || fionread_avail < 0) {
+        printf("FAIL: ioctl(stdin, FIONREAD) errno=%d avail=%d\n", errno, fionread_avail);
+        return 1;
+    }
+
+    struct pollfd pfds[3] = {
+        {.fd = pfd[0], .events = POLLIN, .revents = 0},
+        {.fd = pfd[1], .events = POLLOUT, .revents = 0},
+        {.fd = -1, .events = POLLIN, .revents = POLLERR},
+    };
+    if (poll(pfds, 3, 0) != 1 || (pfds[1].revents & POLLOUT) == 0 || pfds[2].revents != 0) {
+        printf("FAIL: poll initial revents\n");
+        return 1;
+    }
+    const char ping[4] = "abi";
+    if (write(pfd[1], ping, 4) != 4) {
+        printf("FAIL: pipe write errno=%d\n", errno);
+        return 1;
+    }
+    struct timespec zero_ts = {0, 0};
+    if (ppoll(pfds, 2, &zero_ts, NULL) != 2 || (pfds[0].revents & POLLIN) == 0) {
+        printf("FAIL: ppoll ready revents=%d\n", pfds[0].revents);
+        return 1;
+    }
+
+    const int epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (epfd < 0) {
+        printf("FAIL: epoll_create1 errno=%d\n", errno);
+        return 1;
+    }
+    struct epoll_event eev;
+    memset(&eev, 0, sizeof(eev));
+    eev.events = EPOLLIN;
+    eev.data.u64 = 0xABCD1234ULL;
+    if (epoll_ctl(epfd, EPOLL_CTL_ADD, pfd[0], &eev) != 0) {
+        printf("FAIL: epoll_ctl ADD errno=%d\n", errno);
+        return 1;
+    }
+    errno = 0;
+    if (epoll_ctl(epfd, EPOLL_CTL_ADD, pfd[0], &eev) != -1 || errno != EEXIST) {
+        printf("FAIL: epoll_ctl dup ADD expected EEXIST got errno=%d\n", errno);
+        return 1;
+    }
+    struct epoll_event out_eev;
+    memset(&out_eev, 0, sizeof(out_eev));
+    if (epoll_pwait(epfd, &out_eev, 1, 0, NULL) != 1 || out_eev.data.u64 != 0xABCD1234ULL ||
+        (out_eev.events & EPOLLIN) == 0) {
+        printf("FAIL: epoll_pwait ready check\n");
+        return 1;
+    }
+    /* Reuse closed FD number and verify epoll_ctl ADD evicts stale watch cleanly */
+    const int saved_rd_fd = pfd[0];
+    close(pfd[0]);
+    const int null_fd = open("/dev/null", O_RDONLY);
+    if (null_fd == saved_rd_fd) {
+        eev.data.u64 = 0x5555ULL;
+        if (epoll_ctl(epfd, EPOLL_CTL_ADD, null_fd, &eev) != 0) {
+            printf("FAIL: epoll_ctl ADD on reused FD=%d errno=%d\n", null_fd, errno);
+            return 1;
+        }
+    }
+    if (null_fd >= 0) {
+        close(null_fd);
+    }
+    close(pfd[1]);
+    close(epfd);
+    printf("PASS: poll, ppoll, epoll_pwait, ioctl FIONREAD/ENOTTY & errno parity\n");
     return 0;
 }
