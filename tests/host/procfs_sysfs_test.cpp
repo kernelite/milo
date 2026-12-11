@@ -6,6 +6,7 @@
 #include "fs/Inode.hpp"
 #include "fs/Superblock.hpp"
 #include "fs/Vfs.hpp"
+#include "fs/devfs/devfs.hpp"
 #include "fs/procfs/procfs.hpp"
 #include "fs/rootfs/rootfs.hpp"
 #include "fs/sysfs/sysfs.hpp"
@@ -139,4 +140,51 @@ TEST_CASE("sysfs exposes class, devices, and read-only enforcement", "[fs][sysfs
 
     REQUIRE(Kernel::FS::vfs_mkdir("/sys/class/foo", 0755U) == Kernel::FS::kErofs);
     REQUIRE(Kernel::FS::vfs_namei("/sys/does_not_exist", nullptr, &d) == Kernel::FS::kEnoent);
+}
+
+TEST_CASE("proc/mounts formats nested mounts and rootfs prepares standard dirs",
+          "[fs][procfs][rootfs]") {
+    HostTest::reset_host_hal();
+    Kernel::FS::vfs_reset();
+    Kernel::FS::rootfs_reset();
+    Kernel::FS::devfs_reset();
+    Kernel::FS::tmpfs_reset();
+
+    REQUIRE(Kernel::FS::rootfs_mount_cpio(nullptr, 0U) == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::devfs_init_and_mount() == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::tmpfs_init_and_mount() == Kernel::FS::kOk);
+
+    Kernel::FS::Superblock* shm_sb = nullptr;
+    REQUIRE(Kernel::FS::tmpfs_create_sb(&shm_sb) == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::vfs_mount("/dev/shm", shm_sb) == Kernel::FS::kOk);
+
+    Kernel::FS::Superblock* run_sb = nullptr;
+    REQUIRE(Kernel::FS::tmpfs_create_sb(&run_sb) == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::vfs_mount("/run", run_sb) == Kernel::FS::kOk);
+
+    Kernel::FS::Superblock* var_sb = nullptr;
+    REQUIRE(Kernel::FS::tmpfs_create_sb(&var_sb) == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::vfs_mount("/var", var_sb) == Kernel::FS::kOk);
+
+    REQUIRE(Kernel::FS::procfs_init_and_mount() == Kernel::FS::kOk);
+    REQUIRE(Kernel::FS::sysfs_init_and_mount() == Kernel::FS::kOk);
+
+    for (const char* dir : {"/dev", "/etc", "/proc", "/run", "/sys", "/tmp", "/var", "/mnt/disk"}) {
+        Kernel::FS::Dentry* d = nullptr;
+        REQUIRE(Kernel::FS::vfs_namei(dir, nullptr, &d) == Kernel::FS::kOk);
+        REQUIRE(d != nullptr);
+        d->release();
+    }
+
+    char buf[2048]{};
+    size_t len = 0U;
+    read_whole_file("/proc/mounts", buf, sizeof(buf), len);
+    REQUIRE(std::strstr(buf, "rootfs / rootfs ro") != nullptr);
+    REQUIRE(std::strstr(buf, "devfs /dev devfs rw") != nullptr);
+    REQUIRE(std::strstr(buf, "tmpfs /tmp tmpfs rw") != nullptr);
+    REQUIRE(std::strstr(buf, "tmpfs /dev/shm tmpfs rw") != nullptr);
+    REQUIRE(std::strstr(buf, "tmpfs /run tmpfs rw") != nullptr);
+    REQUIRE(std::strstr(buf, "tmpfs /var tmpfs rw") != nullptr);
+    REQUIRE(std::strstr(buf, "proc /proc proc ro") != nullptr);
+    REQUIRE(std::strstr(buf, "sysfs /sys sysfs ro") != nullptr);
 }

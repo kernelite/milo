@@ -129,14 +129,23 @@ def parse_cpio_newc(cpio_path: Path) -> Dict[str, CpioEntry]:
     return entries
 
 
+RUNTIME_PSEUDO_SYMLINK_TARGETS = frozenset({"proc/mounts", "proc/self/mounts"})
+
+
 def resolve_cpio_symlink(
     entries: Dict[str, CpioEntry],
     path: str,
     max_hops: int = 16,
+    allow_runtime_pseudo: bool = False,
 ) -> Optional[CpioEntry]:
     """Resolve a path inside a parsed CPIO archive, following symlinks."""
     cur = _normalize_cpio_path(path)
     for _ in range(max_hops):
+        if allow_runtime_pseudo and cur in RUNTIME_PSEUDO_SYMLINK_TARGETS:
+            mount_root = cur.split("/", 1)[0]
+            if mount_root in entries and entries[mount_root].is_dir:
+                return entries[mount_root]
+            return None
         entry = entries.get(cur)
         if entry is None:
             return None
@@ -182,10 +191,18 @@ def verify_debian_cpio(
         "lib/aarch64-linux-gnu/libtinfo.so.6",
         "etc/passwd",
         "etc/group",
+        "etc/mtab",
+        "etc/shells",
+        "etc/hostname",
+        "etc/hosts",
+        "etc/nsswitch.conf",
+        "etc/profile",
         "dev",
         "proc",
+        "run",
         "sys",
         "tmp",
+        "var",
     ]
     if require_wayland:
         required_paths.extend(
@@ -200,7 +217,7 @@ def verify_debian_cpio(
         )
 
     for req in required_paths:
-        resolved = resolve_cpio_symlink(entries, req)
+        resolved = resolve_cpio_symlink(entries, req, allow_runtime_pseudo=True)
         if resolved is None:
             raise RuntimeError(f"[{cpio_path.name}] Missing required rootfs entry: /{req}")
 
@@ -208,7 +225,7 @@ def verify_debian_cpio(
     for path, entry in sorted(entries.items()):
         if entry.is_symlink:
             symlink_count += 1
-            if resolve_cpio_symlink(entries, path) is None:
+            if resolve_cpio_symlink(entries, path, allow_runtime_pseudo=True) is None:
                 raise RuntimeError(
                     f"[{cpio_path.name}] Broken or cyclic symlink: /{path} -> {entry.link_target}"
                 )
@@ -625,6 +642,22 @@ def verify_debian_bash(
                 b"stat /bin/bash >/dev/null && printf 'CU_STAGE_%d_OK\\n' 1\r",
             ),
             Interaction(b"CU_STAGE_1_OK"),
+            Interaction(
+                b"milo-bash# ",
+                b"cat /etc/mtab >/dev/null && "
+                b"test -d /etc && test -d /var/tmp && test -d /run/user/0 && "
+                b"test -d /dev/shm && test -d /sys/class && "
+                b"printf 'MOUNTS_%s_%d_OK\\n' \"$XDG_RUNTIME_DIR\" 1\r",
+            ),
+            Interaction(b"MOUNTS_/run/user/0_1_OK"),
+            Interaction(
+                b"milo-bash# ",
+                b"echo ok > /run/user/0/probe && echo ok > /var/tmp/probe && "
+                b"cat /var/run/user/0/probe >/dev/null && "
+                b"rm /run/user/0/probe /var/tmp/probe && "
+                b"printf 'RW_MOUNTS_%d_OK\\n' 1\r",
+            ),
+            Interaction(b"RW_MOUNTS_1_OK"),
             Interaction(b"milo-bash# ", b"/bin/hello_dyn\r"),
             Interaction(b"Dynamic linked C binary OK"),
             Interaction(b"milo-bash# ", b"exit 0\r"),
