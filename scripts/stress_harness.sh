@@ -189,7 +189,7 @@ run_build_stress_once() {
     local iter_log="$1"
     {
         echo "[BUILD-STRESS] Running parallel build: make -j${JOBS} all"
-        make -j"${JOBS}" all
+        make -j"${JOBS}" all setup-busybox disk.img
     } > "${iter_log}" 2>&1
     local build_rc=$?
     if [ "${build_rc}" -ne 0 ]; then
