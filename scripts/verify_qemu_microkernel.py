@@ -661,7 +661,8 @@ def verify_debian_bash(
             Interaction(b"RW_MOUNTS_1_OK"),
             Interaction(
                 b"milo-bash# ",
-                b"mkdir -p /tmp/cu_tmpfs/sub && echo alpha > /tmp/cu_tmpfs/sub/a.txt && "
+                b"mkdir /tmp/cu_tmpfs && mkdir /tmp/cu_tmpfs/sub && "
+                b"echo alpha > /tmp/cu_tmpfs/sub/a.txt && "
                 b"echo beta >> /tmp/cu_tmpfs/sub/a.txt && "
                 b"cp /tmp/cu_tmpfs/sub/a.txt /tmp/cu_tmpfs/sub/b.txt && "
                 b"mv /tmp/cu_tmpfs/sub/b.txt /tmp/cu_tmpfs/sub/c.txt && "
