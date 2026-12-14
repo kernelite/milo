@@ -1377,14 +1377,14 @@ int32_t vfs_mkdir_at(Dentry* cwd, StringView path, uint32_t mode) noexcept {
     if (leaf == "." || leaf == "..") {
         return kEexist;
     }
-    Inode* const parent_inode = parent->get_inode();
-    if (parent_inode->get_sb() != nullptr && parent_inode->get_sb()->is_read_only()) {
-        return kErofs;
-    }
-
     RefPtr<Dentry> existing;
     if (lookup_component(parent.get(), leaf, existing) == kOk) {
         return kEexist;
+    }
+
+    Inode* const parent_inode = parent->get_inode();
+    if (parent_inode->get_sb() != nullptr && parent_inode->get_sb()->is_read_only()) {
+        return kErofs;
     }
 
     auto child =
@@ -1624,14 +1624,14 @@ int32_t vfs_mknod_at(Dentry* cwd, StringView path, uint32_t mode, uint64_t rdev)
         return kEinval;
     }
 
-    Inode* const parent_inode = parent->get_inode();
-    if (parent_inode->get_sb() != nullptr && parent_inode->get_sb()->is_read_only()) {
-        return kErofs;
-    }
-
     RefPtr<Dentry> existing;
     if (lookup_component(parent.get(), leaf, existing) == kOk) {
         return kEexist;
+    }
+
+    Inode* const parent_inode = parent->get_inode();
+    if (parent_inode->get_sb() != nullptr && parent_inode->get_sb()->is_read_only()) {
+        return kErofs;
     }
 
     auto child =
@@ -1673,14 +1673,14 @@ int32_t vfs_symlink_at(Dentry* cwd, StringView target, StringView linkpath) noex
         return kEinval;
     }
 
-    Inode* const parent_inode = parent->get_inode();
-    if (parent_inode->get_sb() != nullptr && parent_inode->get_sb()->is_read_only()) {
-        return kErofs;
-    }
-
     RefPtr<Dentry> existing;
     if (lookup_component(parent.get(), leaf, existing) == kOk) {
         return kEexist;
+    }
+
+    Inode* const parent_inode = parent->get_inode();
+    if (parent_inode->get_sb() != nullptr && parent_inode->get_sb()->is_read_only()) {
+        return kErofs;
     }
 
     auto child =
@@ -1882,6 +1882,50 @@ size_t vfs_format_mounts(char* buf, size_t cap) noexcept {
     }
     buf[pos] = '\0';
     return pos;
+}
+
+void vfs_dentry_path(const Dentry* target, char* out, size_t cap) noexcept {
+    if (out == nullptr || cap < 2U) {
+        return;
+    }
+    if (target == nullptr) {
+        out[0] = '/';
+        out[1] = '\0';
+        return;
+    }
+
+    const Dentry* chain[32]{};
+    size_t depth = 0U;
+    const Mount* walk_mnt = resolve_enclosing_mount(target);
+    const Dentry* cur = target;
+    while (cur != nullptr && depth < 32U) {
+        while (cur != nullptr && cur->get_parent() != nullptr && cur->get_parent() != cur &&
+               depth < 32U) {
+            chain[depth++] = cur;
+            cur = cur->get_parent();
+        }
+        if (walk_mnt == nullptr || walk_mnt->get_mountpoint() == nullptr) {
+            break;
+        }
+        cur = walk_mnt->get_mountpoint();
+        walk_mnt = walk_mnt->get_parent_mount();
+    }
+
+    size_t pos = 0U;
+    for (size_t idx = depth; idx > 0U; --idx) {
+        const auto name = chain[idx - 1U]->name_view();
+        if (pos + 1U + name.size() >= cap) {
+            break;
+        }
+        out[pos++] = '/';
+        for (size_t cidx = 0U; cidx < name.size(); ++cidx) {
+            out[pos++] = name[cidx];
+        }
+    }
+    if (pos == 0U) {
+        out[pos++] = '/';
+    }
+    out[pos] = '\0';
 }
 
 } // namespace Kernel::FS

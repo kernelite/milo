@@ -238,6 +238,7 @@ void set_exec_binary_reader(ExecBinaryReaderFn reader) noexcept;
 // VFS, directory, pipe, FD, TTY & I/O syscalls (FileSyscalls.cpp)
 [[nodiscard]] int64_t sys_getcwd(uintptr_t user_buf, uint64_t size) noexcept;
 [[nodiscard]] int64_t sys_chdir(uintptr_t user_path) noexcept;
+[[nodiscard]] int64_t sys_fchdir(int32_t fd) noexcept;
 [[nodiscard]] int64_t sys_openat(int32_t dirfd, uintptr_t user_pathname, uint64_t flags,
                                  uint64_t mode) noexcept;
 [[nodiscard]] int64_t sys_mkdirat(int32_t dirfd, uintptr_t user_pathname, uint64_t mode) noexcept;

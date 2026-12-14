@@ -412,6 +412,25 @@ TEST_CASE("FileSyscalls extended fcntl, stat, utimensat, access, renameat2, ioct
 
     REQUIRE(sys_close(static_cast<uint64_t>(pfds[0])) == 0);
     REQUIRE(sys_close(static_cast<uint64_t>(pfds[1])) == 0);
+
+    // fchdir & mkdir EEXIST precedence over EROFS on read-only rootfs
+    ctx.write_str(kStrArea, "/tmp");
+    CHECK(sys_mkdirat(AT_FDCWD, kStrArea, 0755U) == ERR_EEXIST);
+    ctx.write_str(kStrArea2, "/ro_new_dir");
+    CHECK(sys_mkdirat(AT_FDCWD, kStrArea2, 0755U) == ERR_EROFS);
+
+    const int64_t tmp_dir_fd = sys_openat(AT_FDCWD, kStrArea, O_RDONLY | O_DIRECTORY, 0U);
+    REQUIRE(tmp_dir_fd >= 0);
+    CHECK(sys_fchdir(-1) == ERR_EBADF);
+    CHECK(sys_fchdir(99) == ERR_EBADF);
+    CHECK(sys_fchdir(static_cast<int32_t>(fa)) == ERR_ENOTDIR);
+    REQUIRE(sys_fchdir(static_cast<int32_t>(tmp_dir_fd)) == 0);
+    CHECK(sys_getcwd(kDataArea, 64U) == 5);
+    char cwd_buf[16]{};
+    REQUIRE(Kernel::MM::copy_from_user(ctx.root(), cwd_buf, kDataArea, 5U) == 0);
+    CHECK(std::string_view(cwd_buf, 4U) == "/tmp");
+    REQUIRE(sys_close(static_cast<uint64_t>(tmp_dir_fd)) == 0);
+
     REQUIRE(sys_close(static_cast<uint64_t>(fa)) == 0);
     REQUIRE(sys_close(static_cast<uint64_t>(fb)) == 0);
 }

@@ -675,7 +675,7 @@ def verify_debian_bash(
             Interaction(b"LDD_PROC_SYS_1_OK"),
             Interaction(
                 b"milo-bash# ",
-                b"mkdir /tmp/cu_tmpfs && mkdir /tmp/cu_tmpfs/sub && "
+                b"mkdir -p /tmp/cu_tmpfs/sub && "
                 b"echo alpha > /tmp/cu_tmpfs/sub/a.txt && "
                 b"echo beta >> /tmp/cu_tmpfs/sub/a.txt && "
                 b"cp /tmp/cu_tmpfs/sub/a.txt /tmp/cu_tmpfs/sub/b.txt && "
