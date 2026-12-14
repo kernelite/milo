@@ -661,6 +661,20 @@ def verify_debian_bash(
             Interaction(b"RW_MOUNTS_1_OK"),
             Interaction(
                 b"milo-bash# ",
+                b"LD_TRACE_LOADED_OBJECTS=1 /bin/bash >/dev/null && "
+                b"/lib/ld-linux-aarch64.so.1 --list /bin/glibc_abi_test >/dev/null && "
+                b"cat /proc/meminfo >/dev/null && "
+                b"cat /proc/cpuinfo >/dev/null && "
+                b"cat /proc/self/maps >/dev/null && "
+                b"cat /proc/self/status >/dev/null && "
+                b"ls /sys/class /sys/devices >/dev/null && "
+                b"! cat /proc/nonexistent_entry 2>/dev/null && "
+                b"! cat /sys/nonexistent_entry 2>/dev/null && "
+                b"printf 'LDD_PROC_SYS_%d_OK\\n' 1\r",
+            ),
+            Interaction(b"LDD_PROC_SYS_1_OK"),
+            Interaction(
+                b"milo-bash# ",
                 b"mkdir /tmp/cu_tmpfs && mkdir /tmp/cu_tmpfs/sub && "
                 b"echo alpha > /tmp/cu_tmpfs/sub/a.txt && "
                 b"echo beta >> /tmp/cu_tmpfs/sub/a.txt && "
