@@ -11,9 +11,36 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  fast-checks:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/${{ github.repository_owner }}/milo-ci:latest
+      options: --user root
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Format, license, and script checks
+        run: make -j"$(nproc)" format-check license-check test-scripts
+
+      - name: Build AArch64 kernel, minimal, DDK modules, and EL0 servers
+        run: |
+          make -j"$(nproc)" all
+          make -j"$(nproc)" kernel-minimal modules servers
+
   build-and-quality:
+    needs: fast-checks
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/${{ github.repository_owner }}/milo-ci:latest
@@ -25,13 +52,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Build AArch64 kernel and initrd
-        run: make -j$(nproc) all
+      - name: Run host tests with ASan/UBSan and coverage
+        run: make -j"$(nproc)" test-host
 
-      - name: Verify separated minimal kernel, DDK modules, and EL0 server targets
-        run: make -j$(nproc) kernel-minimal modules servers
-
-      - name: Run quality gate (format, clang-tidy, host tests + coverage)
+      - name: Run static analysis (clang-tidy)
         shell: bash
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" && -n "${{ github.base_ref }}" ]]; then
@@ -49,13 +73,13 @@ jobs:
             done
             if [[ "$full_lint" -eq 1 ]]; then
               echo "[CI] Build or lint configuration changed; running full clang-tidy analysis."
-              make -j"$(nproc)" quality
+              make lint-report LINT_REPORT_FLAGS="--skip-format"
             else
               echo "[CI] Incremental clang-tidy on ${#changed_cpp[@]} changed C/C++ file(s)."
-              make -j"$(nproc)" quality LINT_REPORT_FLAGS="--changed-only" LINT_FILES="${changed_cpp[*]}"
+              make lint-report LINT_REPORT_FLAGS="--skip-format --changed-only" LINT_FILES="${changed_cpp[*]}"
             fi
           else
-            make -j"$(nproc)" quality
+            make lint-report LINT_REPORT_FLAGS="--skip-format"
           fi
 
       - name: Upload coverage artifact
@@ -68,7 +92,7 @@ jobs:
 
   upload-coverage:
     needs: build-and-quality
-    if: github.event.pull_request.head.repo.fork != true
+    if: (github.event_name == 'push' || github.event.pull_request.draft == false) && github.event.pull_request.head.repo.fork != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -113,6 +137,8 @@ jobs:
           skip-errors: true
 
   verify-qemu:
+    needs: fast-checks
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
