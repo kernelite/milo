@@ -784,6 +784,76 @@ TEST_CASE("File-backed VMA page cache faulting, MAP_PRIVATE CoW isolation, and s
     Kernel::FS::vfs_reset();
 }
 
+TEST_CASE("AddressSpace VMA split, extend, move_pages, discard_anon_range, and guards",
+          "[vma][mm]") {
+    init_vma_test_env();
+
+    // Null / invalid AddressSpace and out-of-range VA guards
+    Kernel::MM::AddressSpace empty_as;
+    HAL::PageFlags tmp_flags = HAL::PageFlags::None;
+    uint64_t tmp_pte = 0ULL;
+    CHECK_FALSE(empty_as.query_pte_flags(0x10000U, tmp_pte));
+    CHECK_FALSE(empty_as.query_demand_zero_page(0x10000U, tmp_flags));
+    CHECK_FALSE(empty_as.is_cow_page(0x10000U));
+    CHECK_FALSE(empty_as.remap_user_page(0x10000U, 0x40000000ULL, HAL::PageFlags::User));
+    CHECK_FALSE(empty_as.map_demand_zero(0x10000U, HAL::PageFlags::User));
+    CHECK_FALSE(empty_as.is_range_mapped(0x10000U, 0x20000U, HostTest::SIM_PAGE_SIZE));
+    CHECK_FALSE(empty_as.is_range_free(0x10000U, 0x20000U, HostTest::SIM_PAGE_SIZE));
+    empty_as.discard_anon_range(0x10000U, 0x20000U, HostTest::SIM_PAGE_SIZE);
+    CHECK_FALSE(empty_as.extend_vma(0x10000U, 0x20000U, 0x30000U));
+    CHECK_FALSE(
+        empty_as.move_pages(0x10000U, 0x30000U, HostTest::SIM_PAGE_SIZE, HostTest::SIM_PAGE_SIZE));
+
+    uint8_t byte_buf = 0U;
+    CHECK(Kernel::MM::copy_from_user(empty_as, &byte_buf, Kernel::MM::user_addr_space_limit(), 1U) <
+          0);
+    CHECK(Kernel::MM::copy_from_user(empty_as, &byte_buf, 0x10000U, 0U) == 0);
+    CHECK(Kernel::MM::copy_from_user(empty_as, nullptr, 0x10000U, 1U) < 0);
+
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    auto as = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+
+    const HAL::PageFlags rw_user =
+        HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write;
+    // Add 3-page anonymous VMA and split it in the middle via unmap_vma_range
+    REQUIRE(as.add_vma(0x200000U, 0x203000U, rw_user, 3U, Kernel::UAPI::MAP_PRIVATE));
+    REQUIRE(as.unmap_vma_range(0x201000U, 0x202000U));
+    CHECK(as.find_vma(0x200000U) != nullptr);
+    CHECK(as.find_vma(0x201000U) == nullptr);
+    CHECK(as.find_vma(0x202000U) != nullptr);
+
+    // extend_vma: reject shrink, collision with [0x202000, 0x203000), missing VMA; accept valid
+    CHECK_FALSE(as.extend_vma(0x200000U, 0x201000U, 0x200800U));
+    CHECK_FALSE(as.extend_vma(0x200000U, 0x201000U, 0x203000U));
+    CHECK_FALSE(as.extend_vma(0x999000U, 0x99A000U, 0x99B000U));
+    CHECK(as.extend_vma(0x202000U, 0x203000U, 0x204000U));
+
+    // is_range_mapped / is_range_free / discard_anon_range / move_pages
+    const uintptr_t frame = Kernel::MM::alloc_frame();
+    REQUIRE(frame != 0U);
+    REQUIRE(as.map_user_page(0x200000U, frame, rw_user));
+    REQUIRE(as.map_demand_zero(0x201000U, rw_user));
+    CHECK(as.is_range_mapped(0x200000U, 0x203000U, HostTest::SIM_PAGE_SIZE));
+    CHECK_FALSE(as.is_range_mapped(0x200000U, 0x205000U, HostTest::SIM_PAGE_SIZE));
+
+    // discard_anon_range replaces mapped frame at 0x200000 with demand-zero
+    as.discard_anon_range(0x200000U, 0x201000U, HostTest::SIM_PAGE_SIZE);
+    CHECK(as.query_demand_zero_page(0x200000U, tmp_flags));
+
+    // move_pages for demand-zero page (0x200000 -> 0x210000) and mapped page (0x202000 -> 0x212000)
+    const uintptr_t frame2 = Kernel::MM::alloc_frame();
+    REQUIRE(frame2 != 0U);
+    REQUIRE(as.map_user_page(0x202000U, frame2, rw_user));
+    CHECK(as.move_pages(0x200000U, 0x210000U, HostTest::SIM_PAGE_SIZE, HostTest::SIM_PAGE_SIZE));
+    CHECK(as.query_demand_zero_page(0x210000U, tmp_flags));
+    CHECK(as.move_pages(0x202000U, 0x212000U, HostTest::SIM_PAGE_SIZE, HostTest::SIM_PAGE_SIZE));
+    uintptr_t moved_paddr = 0U;
+    CHECK(as.query_user_page(0x212000U, moved_paddr, tmp_flags));
+
+    as.destroy();
+}
+
 TEST_CASE("MemorySyscalls brk, mmap, munmap, mprotect edge cases and null-current guards",
           "[vma][syscalls][mm]") {
     init_vma_test_env();
