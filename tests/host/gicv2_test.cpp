@@ -178,3 +178,43 @@ TEST_CASE("GicV2 SPI/PPI registration, trigger modes, dispatch, and EOI guards",
     CHECK(GicV2::unregister_ppi_handler(30U));
     CHECK_FALSE(GicV2::has_handler(30U));
 }
+
+TEST_CASE("GicV2 out-of-range IRQ lines and null MMIO base guards", "[irq][gicv2][edge]") {
+    SimulatedGicMmio mmio{};
+    HostTest::reset_host_hal();
+    HAL::get_mmu().activate();
+
+    // Null MMIO bases
+    GicV2::set_mmio_bases(0U, 0U);
+    GicV2::init(0U, 0U);
+    GicV2::enable_irq(48U);
+    GicV2::disable_irq(48U);
+    CHECK_FALSE(GicV2::is_irq_enabled(48U));
+    GicV2::set_irq_priority(48U, 0x80U);
+    GicV2::set_spi_target(48U, 0x01U);
+    GicV2::set_irq_trigger(48U, IrqTriggerMode::LevelHigh);
+    CHECK_FALSE(GicV2::register_ppi_handler(30U, &record_irq_callback, nullptr));
+    CHECK_FALSE(GicV2::register_spi_handler(48U, &record_irq_callback, nullptr));
+    CHECK(GicV2::acknowledge_irq() == SPURIOUS_IRQ_THRESHOLD);
+    GicV2::end_of_interrupt(48U);
+
+    // Out-of-range IRQ lines
+    GicV2::set_mmio_bases(mmio.gicd_addr(), mmio.gicc_addr());
+    GicV2::init(0U, 0U);
+    GicV2::enable_irq(MAX_IRQ_LINES);
+    GicV2::disable_irq(MAX_IRQ_LINES);
+    CHECK_FALSE(GicV2::is_irq_enabled(MAX_IRQ_LINES));
+    GicV2::set_irq_priority(MAX_IRQ_LINES, 0x80U);
+    GicV2::set_spi_target(MIN_SPI_IRQ - 1U, 0x01U);
+    GicV2::set_irq_trigger(MAX_SPI_IRQ + 1U, IrqTriggerMode::LevelHigh);
+    CHECK_FALSE(GicV2::unregister_ppi_handler(MAX_SGI_PPI_IRQ + 1U));
+    CHECK_FALSE(GicV2::unregister_spi_handler(MIN_SPI_IRQ - 1U));
+    CHECK_FALSE(GicV2::has_handler(MAX_IRQ_LINES));
+    CHECK_FALSE(GicV2::dispatch_irq(MAX_IRQ_LINES));
+
+    // Re-registering SPI with LevelHigh trigger
+    HandlerAudit audit{};
+    REQUIRE(GicV2::register_spi_handler(49U, &record_irq_callback, &audit,
+                                        IrqTriggerMode::LevelHigh, 0x60U, 0x01U));
+    CHECK(GicV2::unregister_spi_handler(49U));
+}

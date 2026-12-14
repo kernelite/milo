@@ -268,7 +268,40 @@ TEST_CASE("FwCfgDevice validates signature, directory lookup, DMA bounds, and tr
     backend.set_force_dma_error(true);
     CHECK(dev.dma_read_phys(RAMFB_SEL, dma_buf_paddr, 28U) == FwCfgError::DmaError);
 
+    // MMIO PIO read_mmio(), select(), zero-length & invalid-arg guards
+    uint8_t mmio_buf[13]{};
+    CHECK(dev.read_mmio(RAMFB_SEL, mmio_buf, 0U) == FwCfgError::Ok);
+    CHECK(dev.read_mmio(RAMFB_SEL, nullptr, 4U) == FwCfgError::InvalidArg);
+    REQUIRE(dev.read_mmio(RAMFB_SEL, mmio_buf, sizeof(mmio_buf)) == FwCfgError::Ok);
+    CHECK(mmio_buf[0] == 0x55U);
+    CHECK(mmio_buf[12] == 0x55U);
+    dev.select(FW_CFG_SIGNATURE);
+
+    // Zero-length DMA & read_file error paths
+    CHECK(dev.dma_read_phys(RAMFB_SEL, dma_buf_paddr, 0U) == FwCfgError::Ok);
+    CHECK(dev.read_file(nullptr, mutable_kva, 28U, &bytes_read) == FwCfgError::InvalidArg);
+    CHECK(dev.read_file("etc/ramfb", nullptr, 28U, &bytes_read) == FwCfgError::InvalidArg);
+    CHECK(dev.read_file("etc/ramfb", mutable_kva, 4U, &bytes_read) == FwCfgError::BoundsError);
+
     Kernel::MM::free_frame(dma_buf_paddr);
     dev.shutdown();
+
+    // Uninitialized guards
+    CHECK(dev.read_mmio(RAMFB_SEL, mmio_buf, 4U) == FwCfgError::NotInitialized);
+    CHECK(dev.dma_read_phys(RAMFB_SEL, 0U, 4U) == FwCfgError::NotInitialized);
+    CHECK(dev.read_file("etc/ramfb", mmio_buf, 4U, &bytes_read) == FwCfgError::NotInitialized);
+    dev.select(FW_CFG_SIGNATURE);
+
+    // MMIO-only device (no DMA): DmaUnsupported + PIO read_file fallback
+    backend.set_selector_u32_le(FW_CFG_ID, FW_CFG_VERSION_BASE);
+    REQUIRE(dev.init(backend.mmio_paddr()));
+    CHECK_FALSE(dev.has_dma());
+    CHECK(dev.dma_read_phys(RAMFB_SEL, 0x40000000ULL, 4U) == FwCfgError::DmaUnsupported);
+    uint8_t pio_buf[28]{};
+    REQUIRE(dev.read_file("etc/ramfb", pio_buf, sizeof(pio_buf), &bytes_read) == FwCfgError::Ok);
+    CHECK(bytes_read == 28U);
+    CHECK(pio_buf[0] == 0x55U);
+    dev.shutdown();
+
     CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
 }

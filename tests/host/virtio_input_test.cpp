@@ -432,5 +432,104 @@ TEST_CASE("InputQueue ring wrap-around drops oldest event on overflow without lo
     InputEvent first{};
     REQUIRE(queue.pop(first));
     CHECK(first.code == 5U);
+
+    // drain() edge cases and batching
+    CHECK(queue.drain(nullptr, 4U) == 0U);
+    InputEvent batch[4]{};
+    CHECK(queue.drain(batch, 0U) == 0U);
+    CHECK(queue.drain(batch, 4U) == 4U);
+    CHECK(batch[0].code == 6U);
+
+    // pop_blocking() when non-empty, when empty with nonblock=true, and with null current process
+    InputEvent blocked_ev{};
+    REQUIRE(queue.pop_blocking(blocked_ev, true));
+    CHECK(blocked_ev.code == 10U);
+
     queue.reset();
+    CHECK_FALSE(queue.pop_blocking(blocked_ev, true));
+    CHECK_FALSE(queue.pop_blocking(blocked_ev, false));
+}
+
+TEST_CASE("VirtioInputDevice IRQ dispatch, standalone init, and VirtioMmioTransport edge paths",
+          "[virtio][input][transport][edge]") {
+    SimulatedGic gic{};
+    init_input_test_env(gic);
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+
+    {
+        // Uninitialized VirtioInputDevice guards
+        VirtioInputDevice dev;
+        CHECK(dev.poll_events() == 0U);
+        dev.handle_irq();
+        VirtioInputDevice::irq_trampoline(53U, nullptr);
+
+        // Standalone init() failure on invalid paddr
+        CHECK_FALSE(dev.init(0U, 55U));
+
+        // Bind via bus with statusq disabled, then test IRQ dispatch & re-bind
+        SimulatedVirtioInputBackend hw("QEMU Virtio Mouse", 0x0001U, /*is_tablet=*/true, 16U);
+        auto& bus = VirtioMmioBus::instance();
+        REQUIRE(bus.register_slot(VirtioMmioSlotConfig{
+            .base_paddr = hw.paddr(),
+            .spi_irq = 55U,
+        }));
+        VirtioMmioSlot* const slot = bus.find_slot_by_paddr(hw.paddr());
+        REQUIRE(slot != nullptr);
+
+        hw.attach(dev);
+        hw.reset_queue_ready_latch();
+        REQUIRE(dev.bind(*slot, 16U, nullptr, /*bind_status_queue=*/false));
+
+        // Dispatch IRQ when ISR == 0 (no-op)
+        hw.write_reg32(MMIO_INTERRUPT_STATUS, 0U);
+        CHECK(GicV2::dispatch_irq(55U));
+        CHECK(dev.irq_count() == 0ULL);
+
+        // Push a key event and dispatch IRQ via GicV2
+        hw.inject_device_events(dev, {VirtioInputEvent{
+                                         .type = Kernel::UAPI::EV_KEY,
+                                         .code = Kernel::UAPI::KEY_A,
+                                         .value = 1U,
+                                     }});
+        hw.write_reg32(MMIO_INTERRUPT_STATUS, VIRTIO_MMIO_INT_VRING);
+        CHECK(GicV2::dispatch_irq(55U));
+        CHECK(dev.irq_count() == 2ULL);
+        CHECK(dev.events_processed() == 1ULL);
+
+        // Re-bind while already initialized exercises shutdown-on-reinit
+        hw.reset_queue_ready_latch();
+        REQUIRE(dev.bind(*slot, 16U, nullptr, /*bind_status_queue=*/false));
+        dev.shutdown();
+        bus.reset();
+
+        // VirtioMmioTransport uninitialized & out-of-bounds guards
+        VirtioMmioTransport tr;
+        CHECK(tr.max_queue_size(0U) == 0U);
+        CHECK(tr.read_interrupt_status() == 0U);
+        tr.ack_interrupt(1U);
+        tr.notify_queue(0U);
+        tr.set_driver_ok();
+        tr.set_failed();
+        CHECK(tr.status() == 0U);
+        CHECK(tr.read_config8(0U) == 0U);
+        CHECK(tr.read_config32(0U) == 0U);
+        CHECK(tr.read_config64(0U) == 0U);
+        tr.write_config8(0U, 1U);
+        SplitVirtqueue uninit_vq;
+        CHECK_FALSE(tr.setup_queue(0U, uninit_vq));
+        CHECK_FALSE(tr.init(0U, HostTest::SIM_PAGE_SIZE, VIRTIO_F_VERSION_1));
+
+        // Valid transport init + config64 + out-of-bounds config reads/writes
+        REQUIRE(tr.init(hw.paddr(), HostTest::SIM_PAGE_SIZE, VIRTIO_F_VERSION_1));
+        CHECK((tr.status() & VIRTIO_STATUS_DRIVER_OK) != 0U);
+        (void)tr.read_config64(0U);
+        CHECK(tr.read_config8(HostTest::SIM_PAGE_SIZE) == 0U);
+        CHECK(tr.read_config32(HostTest::SIM_PAGE_SIZE) == 0U);
+        tr.write_config8(HostTest::SIM_PAGE_SIZE, 0xFFU);
+        tr.ack_interrupt(0U);
+        tr.set_failed();
+        tr.reset();
+    }
+
+    CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
 }

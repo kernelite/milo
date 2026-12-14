@@ -364,3 +364,72 @@ TEST_CASE("VirtioNetDevice falls back to unicast MAC when VIRTIO_F_MAC is absent
 
     CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
 }
+
+TEST_CASE("VirtioNetDevice IRQ dispatch, poll, bind_from_bus, and error guards",
+          "[virtio][net][edge]") {
+    SimulatedGic gic{};
+    init_net_test_env(gic);
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+
+    {
+        VirtioNetDevice nic{};
+        uint8_t dummy_buf[64]{};
+
+        // Uninitialized guards
+        CHECK(nic.send_frame(dummy_buf, sizeof(dummy_buf)) == -ENODEV);
+        CHECK(nic.receive_frame(dummy_buf, sizeof(dummy_buf)) == -ENODEV);
+        CHECK(nic.poll() == 0U);
+        nic.handle_irq();
+        VirtioNetDevice::irq_trampoline(56U, nullptr);
+
+        const MacAddress mac{.bytes = {0x52U, 0x54U, 0x00U, 0x12U, 0x34U, 0x56U}};
+        SimulatedVirtioNetBackend nic_hw(/*advertise_mac=*/true, mac, 8U);
+
+        auto& bus = VirtioMmioBus::instance();
+        REQUIRE(bus.register_slot(VirtioMmioSlotConfig{
+            .base_paddr = nic_hw.paddr(),
+            .spi_irq = 57U,
+        }));
+        VirtioMmioSlot* const slot = bus.find_slot_by_paddr(nic_hw.paddr());
+        REQUIRE(slot != nullptr);
+
+        CHECK_FALSE(VirtioNetDevice::bind_from_bus(*slot, nullptr));
+        nic_hw.attach(nic);
+        nic_hw.reset_queue_ready_latch();
+        REQUIRE(bus.bind_device(VIRTIO_DEV_ID_NET, &VirtioNetDevice::bind_from_bus, &nic));
+
+        // Invalid send_frame parameters
+        CHECK(nic.send_frame(nullptr, 64U) == -EINVAL);
+        CHECK(nic.send_frame(dummy_buf, 4U) == -EINVAL);
+        CHECK(nic.send_frame(dummy_buf, Kernel::Net::ETH_MAX_FRAME_LEN + 1U) == -EMSGSIZE);
+
+        // Dispatch IRQ with ISR == 0, then INT_CONFIG, then INT_VRING after RX frame
+        nic_hw.write_reg32(MMIO_INTERRUPT_STATUS, 0U);
+        CHECK(GicV2::dispatch_irq(57U));
+        CHECK(nic.stats().irq_count == 0ULL);
+
+        nic_hw.write_reg32(MMIO_INTERRUPT_STATUS, VIRTIO_MMIO_INT_CONFIG);
+        CHECK(GicV2::dispatch_irq(57U));
+        CHECK(nic.stats().irq_count == 1ULL);
+
+        uint8_t rx_frame[60]{};
+        rx_frame[12] = 0x08U;
+        rx_frame[13] = 0x00U;
+        nic_hw.inject_rx_frame(nic, std::vector<uint8_t>(rx_frame, rx_frame + sizeof(rx_frame)));
+        nic_hw.write_reg32(MMIO_INTERRUPT_STATUS, VIRTIO_MMIO_INT_VRING);
+        CHECK(GicV2::dispatch_irq(57U));
+        CHECK(nic.stats().irq_count == 3ULL);
+
+        // receive_frame error (-EMSGSIZE) then valid drain
+        CHECK(nic.receive_frame(nullptr, sizeof(dummy_buf)) == -EMSGSIZE);
+        CHECK(nic.receive_frame(dummy_buf, 10U) == -EMSGSIZE);
+        CHECK(nic.receive_frame(dummy_buf, sizeof(dummy_buf)) ==
+              static_cast<int>(sizeof(rx_frame)));
+        CHECK(nic.poll() == 0U);
+
+        nic.shutdown();
+        bus.reset();
+    }
+
+    CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
+}

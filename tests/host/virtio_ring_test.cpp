@@ -146,3 +146,68 @@ TEST_CASE("SplitVirtqueue descriptor allocation, chaining, and wrap-around", "[v
         CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
     }
 }
+
+TEST_CASE("SplitVirtqueue move semantics, notify/interrupt flags, and error guards",
+          "[virtio][ring][edge]") {
+    init_virtio_test_pfa();
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+
+    {
+        SplitVirtqueue vq;
+        CHECK_FALSE(vq.init(3U));                  // non-power-of-two
+        CHECK_FALSE(vq.init(0U));                  // zero
+        CHECK_FALSE(vq.init(VIRTQ_MAX_SIZE * 2U)); // > max
+        CHECK_FALSE(vq.should_notify());
+        vq.suppress_interrupts(true); // no-op when uninitialized
+        uint16_t dummy_head = 0U;
+        uint32_t dummy_len = 0U;
+        CHECK_FALSE(vq.pop_used(dummy_head, dummy_len, true));
+        CHECK(vq.alloc_desc() == VRING_INVALID_DESC);
+        CHECK_FALSE(vq.free_desc_chain(0U));
+        CHECK_FALSE(vq.submit_chain(nullptr, 1U, &dummy_head));
+
+        REQUIRE(vq.init(8U));
+        // Double init reinitializes cleanly
+        REQUIRE(vq.init(8U));
+
+        // Exhaust all 8 descriptors
+        std::array<uint16_t, 8> descs{};
+        for (size_t i = 0; i < 8U; ++i) {
+            descs[i] = vq.alloc_desc();
+            REQUIRE(descs[i] != VRING_INVALID_DESC);
+        }
+        CHECK(vq.alloc_desc() == VRING_INVALID_DESC);
+        for (size_t i = 0; i < 8U; ++i) {
+            CHECK(vq.free_desc_chain(descs[i]));
+        }
+        CHECK_FALSE(vq.free_desc_chain(99U)); // out of range
+
+        // suppress_interrupts & should_notify
+        auto* const avail_hdr = vq.avail_header();
+        auto* const used_hdr = vq.used_header();
+        vq.suppress_interrupts(true);
+        CHECK((avail_hdr->flags & VRING_AVAIL_F_NO_INTERRUPT) != 0U);
+        vq.suppress_interrupts(false);
+        CHECK((avail_hdr->flags & VRING_AVAIL_F_NO_INTERRUPT) == 0U);
+
+        used_hdr->flags = 0U;
+        CHECK(vq.should_notify());
+        used_hdr->flags = VRING_USED_F_NO_NOTIFY;
+        CHECK_FALSE(vq.should_notify());
+
+        // Move constructor and move assignment
+        SplitVirtqueue moved_ctor(static_cast<SplitVirtqueue&&>(vq));
+        CHECK_FALSE(vq.is_initialized());
+        CHECK(moved_ctor.is_initialized());
+        CHECK(moved_ctor.queue_size() == 8U);
+
+        SplitVirtqueue moved_assign;
+        moved_assign = static_cast<SplitVirtqueue&&>(moved_ctor);
+        CHECK_FALSE(moved_ctor.is_initialized());
+        CHECK(moved_assign.is_initialized());
+
+        moved_assign.destroy();
+    }
+
+    CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
+}
