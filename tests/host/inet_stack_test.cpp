@@ -408,3 +408,74 @@ TEST_CASE("AF_INET socket syscalls work end-to-end through Process FD table", "[
     CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(cli_fd)) == 0);
     CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(srv_fd)) == 0);
 }
+
+TEST_CASE("InetSocket UDP bind/sendto/recvfrom/connect/shutdown and Ipv4Stack bad frames",
+          "[net][inet][udp][edge]") {
+    init_inet_test_env();
+
+    // Direct UDP InetSocket round-trip over loopback via syscalls
+    ScopedProc scoped;
+    auto* const proc = scoped.proc;
+    REQUIRE(proc != nullptr);
+    Kernel::Process::Process::set_current(proc);
+
+    const uintptr_t u_page = map_rw_page(*proc, 0x0000000010000000ULL);
+    const int64_t udp_srv = Kernel::Syscalls::sys_socket(
+        Kernel::UAPI::AF_INET,
+        static_cast<int32_t>(static_cast<uint32_t>(Kernel::UAPI::SOCK_DGRAM) |
+                             static_cast<uint32_t>(Kernel::UAPI::SOCK_NONBLOCK)),
+        0);
+    const int64_t udp_cli = Kernel::Syscalls::sys_socket(
+        Kernel::UAPI::AF_INET,
+        static_cast<int32_t>(static_cast<uint32_t>(Kernel::UAPI::SOCK_DGRAM) |
+                             static_cast<uint32_t>(Kernel::UAPI::SOCK_NONBLOCK)),
+        0);
+    REQUIRE(udp_srv >= 0);
+    REQUIRE(udp_cli >= 0);
+
+    const auto srv_addr = make_sin(kLoopbackIp, 9090U);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), u_page, &srv_addr,
+                                     sizeof(srv_addr)) >= 0);
+    CHECK(Kernel::Syscalls::sys_bind(static_cast<uint64_t>(udp_srv), u_page, sizeof(srv_addr)) ==
+          0);
+    CHECK(Kernel::Syscalls::sys_connect(static_cast<uint64_t>(udp_cli), u_page, sizeof(srv_addr)) ==
+          0);
+
+    const uintptr_t u_peer = u_page + 64U;
+    const uintptr_t u_plen = u_page + 128U;
+    uint32_t plen = sizeof(linux_sockaddr_in);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), u_plen, &plen,
+                                     sizeof(plen)) >= 0);
+    CHECK(Kernel::Syscalls::sys_getpeername(static_cast<uint64_t>(udp_cli), u_peer, u_plen) == 0);
+    CHECK(Kernel::Syscalls::sys_getsockname(static_cast<uint64_t>(udp_srv), u_peer, u_plen) == 0);
+
+    const char dgram[] = "udp-hello";
+    const uintptr_t u_tx = u_page + 192U;
+    const uintptr_t u_rx = u_page + 256U;
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), u_tx, dgram,
+                                     sizeof(dgram)) >= 0);
+    CHECK(Kernel::Syscalls::sys_sendto(static_cast<uint64_t>(udp_cli), u_tx, sizeof(dgram), 0, 0U,
+                                       0ULL) == static_cast<int64_t>(sizeof(dgram)));
+    CHECK(Kernel::Syscalls::sys_recvfrom(static_cast<uint64_t>(udp_srv), u_rx, sizeof(dgram), 0,
+                                         u_peer, u_plen) == static_cast<int64_t>(sizeof(dgram)));
+    CHECK(Kernel::Syscalls::sys_recvfrom(static_cast<uint64_t>(udp_srv), u_rx, sizeof(dgram), 0, 0U,
+                                         0U) == Kernel::UAPI::ERR_EAGAIN);
+    CHECK(Kernel::Syscalls::sys_shutdown(static_cast<uint64_t>(udp_cli), Kernel::UAPI::SHUT_RDWR) ==
+          0);
+
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(udp_cli)) == 0);
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(udp_srv)) == 0);
+
+    // Malformed Ethernet / IPv4 frames dropped cleanly by Ipv4Stack
+    MockNic nic;
+    auto& stack = Ipv4Stack::instance();
+    stack.set_nic(&nic);
+    uint8_t short_eth[8]{};
+    stack.rx_frame(short_eth, sizeof(short_eth));
+    uint8_t bad_ipv4[64]{};
+    bad_ipv4[12] = 0x08U;
+    bad_ipv4[13] = 0x00U;
+    bad_ipv4[14] = 0x65U; // version 6 instead of 4
+    stack.rx_frame(bad_ipv4, sizeof(bad_ipv4));
+    stack.set_nic(nullptr);
+}

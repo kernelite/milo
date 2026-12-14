@@ -272,3 +272,57 @@ TEST_CASE("UnixSocket SOCK_DGRAM connected/unconnected transfers, O_NONBLOCK, an
     const size_t final_slabs = Kernel::MM::heap_get_stats().slab_pages;
     CHECK((final_free + final_slabs) == (baseline_free + baseline_slabs));
 }
+
+TEST_CASE("UnixSocket abstract namespace, shutdown, and error paths", "[net][af_unix][edge]") {
+    init_af_unix_test_env();
+
+    auto* const srv = new UnixSocket(Kernel::UAPI::AF_UNIX, Kernel::UAPI::SOCK_STREAM);
+    auto* const cli = new UnixSocket(Kernel::UAPI::AF_UNIX, Kernel::UAPI::SOCK_STREAM);
+    REQUIRE(srv != nullptr);
+    REQUIRE(cli != nullptr);
+
+    // Abstract socket address (@milo_abs) -> EADDRNOTAVAIL; filesystem path -> OK
+    linux_sockaddr_un abs_addr{};
+    abs_addr.sun_family = static_cast<uint16_t>(Kernel::UAPI::AF_UNIX);
+    std::memcpy(abs_addr.sun_path, "\0milo_abs", 9U);
+    CHECK(srv->bind(abs_addr) == kEaddrnotavail);
+
+    linux_sockaddr_un fs_addr{};
+    fs_addr.sun_family = static_cast<uint16_t>(Kernel::UAPI::AF_UNIX);
+    std::memcpy(fs_addr.sun_path, "/tmp/milo_edge.sock", 20U);
+    CHECK(srv->bind(fs_addr) == kOk);
+    CHECK(srv->listen(2) == kOk);
+
+    // Duplicate bind fails with EADDRINUSE
+    auto* const dup_srv = new UnixSocket(Kernel::UAPI::AF_UNIX, Kernel::UAPI::SOCK_STREAM);
+    REQUIRE(dup_srv != nullptr);
+    CHECK(dup_srv->bind(fs_addr) == kEaddrinuse);
+    dup_srv->close_endpoint();
+    dup_srv->release();
+
+    CHECK(cli->connect(fs_addr, true) == kOk);
+    UnixSocket* acc = nullptr;
+    CHECK(srv->accept(acc, true) == kOk);
+    REQUIRE(acc != nullptr);
+
+    const char msg[] = "unix-ok";
+    CHECK(cli->stream_write(msg, sizeof(msg) - 1U, true, false) ==
+          static_cast<int64_t>(sizeof(msg) - 1U));
+    char drain_buf[16]{};
+    CHECK(acc->stream_read(drain_buf, sizeof(drain_buf), true) ==
+          static_cast<int64_t>(sizeof(msg) - 1U));
+    CHECK(std::memcmp(drain_buf, msg, sizeof(msg) - 1U) == 0);
+
+    // shutdown_rw(SHUT_WR) -> EPIPE on further send, EOF on peer recv
+    CHECK(cli->shutdown_rw(Kernel::UAPI::SHUT_WR) == kOk);
+    CHECK(cli->stream_write(msg, 1U, true, false) == kEpipe);
+    CHECK(acc->stream_read(drain_buf, sizeof(drain_buf), true) == 0);
+
+    acc->close_endpoint();
+    acc->release();
+    cli->close_endpoint();
+    cli->release();
+    srv->close_endpoint();
+    srv->release();
+    vfs_reset();
+}
