@@ -661,6 +661,36 @@ def verify_debian_bash(
             Interaction(b"RW_MOUNTS_1_OK"),
             Interaction(
                 b"milo-bash# ",
+                b"LD_TRACE_LOADED_OBJECTS=1 /bin/bash >/dev/null && "
+                b"/lib/ld-linux-aarch64.so.1 --list /bin/glibc_abi_test >/dev/null && "
+                b"cat /proc/meminfo >/dev/null && "
+                b"cat /proc/cpuinfo >/dev/null && "
+                b"cat /proc/self/maps >/dev/null && "
+                b"cat /proc/self/status >/dev/null && "
+                b"ls /sys/class /sys/devices >/dev/null && "
+                b"! cat /proc/nonexistent_entry 2>/dev/null && "
+                b"! cat /sys/nonexistent_entry 2>/dev/null && "
+                b"printf 'LDD_PROC_SYS_%d_OK\\n' 1\r",
+            ),
+            Interaction(b"LDD_PROC_SYS_1_OK"),
+            Interaction(
+                b"milo-bash# ",
+                b"mkdir /tmp/cu_tmpfs && mkdir /tmp/cu_tmpfs/sub && "
+                b"echo alpha > /tmp/cu_tmpfs/sub/a.txt && "
+                b"echo beta >> /tmp/cu_tmpfs/sub/a.txt && "
+                b"cp /tmp/cu_tmpfs/sub/a.txt /tmp/cu_tmpfs/sub/b.txt && "
+                b"mv /tmp/cu_tmpfs/sub/b.txt /tmp/cu_tmpfs/sub/c.txt && "
+                b"ls -la /tmp/cu_tmpfs/sub >/dev/null && "
+                b"test \"$(stat -c %s /tmp/cu_tmpfs/sub/c.txt)\" = 11 && "
+                b"cat /tmp/cu_tmpfs/sub/c.txt && "
+                b"! cat /tmp/cu_tmpfs/missing 2>/dev/null && "
+                b"! mkdir /tmp/cu_tmpfs/sub 2>/dev/null && "
+                b"rm -r /tmp/cu_tmpfs && printf 'TMPFS_CU_%d_OK\\n' 1\r",
+            ),
+            Interaction(b"alpha\r\nbeta"),
+            Interaction(b"TMPFS_CU_1_OK"),
+            Interaction(
+                b"milo-bash# ",
                 b"/bin/glibc_abi_test && printf 'GLIBC_ABI_%d_OK\\n' 1\r",
             ),
             Interaction(b"PASS: ld-linux startup & auxv"),
@@ -751,6 +781,7 @@ def verify_ext4(
                 b"milo-bash# ",
                 b"mkdir -p /tmp/cu_work /mnt/disk/cu_dir && "
                 b"echo ext4_cu_ok > /tmp/cu_work/src.txt && "
+                b"echo ext4_off >> /tmp/cu_work/src.txt && "
                 b"cp /tmp/cu_work/src.txt /mnt/disk/cu_dir/a.txt && "
                 b"mv /mnt/disk/cu_dir/a.txt /mnt/disk/cu_dir/b.txt && "
                 b"printf 'EXT4_PREP_%d_OK\\n' 1\r",
@@ -758,12 +789,16 @@ def verify_ext4(
             Interaction(b"EXT4_PREP_1_OK"),
             Interaction(
                 b"milo-bash# ",
-                b"ls /mnt/disk/cu_dir >/dev/null && stat /mnt/disk/cu_dir/b.txt >/dev/null && "
+                b"ls -la /mnt/disk/cu_dir >/dev/null && "
+                b"test \"$(stat -c %s /mnt/disk/cu_dir/b.txt)\" = 20 && "
                 b"cat /mnt/disk/cu_dir/b.txt && cat /proc/uptime >/dev/null && "
+                b"! cat /mnt/disk/cu_dir/missing 2>/dev/null && "
+                b"! mkdir /mnt/disk/cu_dir 2>/dev/null && "
                 b"rm /mnt/disk/cu_dir/b.txt /tmp/cu_work/src.txt && "
+                b"rm -r /mnt/disk/cu_dir /tmp/cu_work && "
                 b"printf 'EXT4_CU_%d_OK\\n' 1\r",
             ),
-            Interaction(b"ext4_cu_ok"),
+            Interaction(b"ext4_cu_ok\r\next4_off"),
             Interaction(b"EXT4_CU_1_OK"),
             Interaction(b"milo-bash# ", b"exit\r"),
             Interaction(b"milo> "),
@@ -800,6 +835,7 @@ def verify_vfat(
                 b"milo-bash# ",
                 b"mkdir -p /tmp/vfat_mnt && mount -t vfat /dev/vda /tmp/vfat_mnt && "
                 b"mkdir -p /tmp/vfat_mnt/sub && echo vfat_cu_ok > /tmp/vfat_mnt/sub/a.txt && "
+                b"echo vfat_off >> /tmp/vfat_mnt/sub/a.txt && "
                 b"cp /tmp/vfat_mnt/sub/a.txt /tmp/vfat_mnt/sub/b.txt && "
                 b"printf 'VFAT_PREP_%d_OK\\n' 1\r",
             ),
@@ -807,12 +843,15 @@ def verify_vfat(
             Interaction(
                 b"milo-bash# ",
                 b"mv /tmp/vfat_mnt/sub/b.txt /tmp/vfat_mnt/sub/c.txt && "
-                b"ls /tmp/vfat_mnt/sub >/dev/null && stat /tmp/vfat_mnt/sub/c.txt >/dev/null && "
+                b"ls -la /tmp/vfat_mnt/sub >/dev/null && "
+                b"test \"$(stat -c %s /tmp/vfat_mnt/sub/c.txt)\" = 20 && "
                 b"cat /tmp/vfat_mnt/sub/c.txt && "
+                b"! cat /tmp/vfat_mnt/sub/missing 2>/dev/null && "
+                b"! mkdir /tmp/vfat_mnt/sub 2>/dev/null && "
                 b"rm /tmp/vfat_mnt/sub/a.txt /tmp/vfat_mnt/sub/c.txt && "
                 b"umount /tmp/vfat_mnt && printf 'VFAT_CU_%d_OK\\n' 1\r",
             ),
-            Interaction(b"\nvfat_cu_ok"),
+            Interaction(b"\nvfat_cu_ok\r\nvfat_off"),
             Interaction(b"VFAT_CU_1_OK"),
             Interaction(b"milo-bash# ", b"exit\r"),
             Interaction(b"milo> "),
