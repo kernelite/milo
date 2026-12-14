@@ -90,6 +90,7 @@ void vfs_free_superblock(Superblock* sb) noexcept;
                                      Dentry** out_new_root = nullptr) noexcept;
 [[nodiscard]] Dentry* vfs_root_dentry() noexcept;
 [[nodiscard]] Dentry* vfs_effective_root_dentry() noexcept;
+void vfs_dentry_path(const Dentry* target, char* out, size_t cap) noexcept;
 
 // Path resolution (namei).
 [[nodiscard]] int32_t vfs_namei(StringView path, Dentry* cwd, Dentry** out_dentry,

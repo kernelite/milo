@@ -83,6 +83,30 @@ int64_t sys_chdir(uintptr_t user_path) noexcept {
     return 0;
 }
 
+int64_t sys_fchdir(int32_t fd) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return ERR_EINVAL;
+    }
+    if (fd < 0) {
+        return ERR_EBADF;
+    }
+
+    Kernel::Core::KernelHandle* const handle = proc->fds().get_handle(static_cast<uint64_t>(fd));
+    if (handle == nullptr) {
+        return ERR_EBADF;
+    }
+    auto* const file = Kernel::FS::File::from_handle(handle);
+    if (file == nullptr || file->get_dentry() == nullptr ||
+        file->get_dentry()->get_inode() == nullptr || !file->get_dentry()->get_inode()->is_dir()) {
+        return ERR_ENOTDIR;
+    }
+
+    Kernel::FS::vfs_dentry_path(file->get_dentry(), proc->mutable_cwd(),
+                                Kernel::Process::MAX_PATH_LEN);
+    return 0;
+}
+
 int64_t sys_openat(int32_t dirfd, uintptr_t user_pathname, uint64_t flags, uint64_t mode) noexcept {
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
