@@ -264,3 +264,36 @@ TEST_CASE("Userspace server register, lookup, IPC exchange, and exit fallback tr
     ServiceRegistry::reset();
     CHECK(Endpoint::active_endpoint_count() == 0U);
 }
+
+TEST_CASE("ServiceSyscalls null-current guards, EFAULT, and validation errors",
+          "[service][syscalls][edge]") {
+    init_svc_host_env();
+
+    // Null current process guards
+    Kernel::Process::Process::set_current(nullptr);
+    CHECK(Kernel::Syscalls::sys_milo_svc_register(0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_svc_unregister(0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_svc_lookup(0U, 0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_svc_stat(0U, 0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_svc_spawn(0U, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_svc_route(0U) == ERR_EINVAL);
+
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    Kernel::Process::Process::set_current(proc);
+
+    // EFAULT / bad user pointers
+    CHECK(Kernel::Syscalls::sys_milo_svc_register(0x1000U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_svc_unregister(0x1000U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_svc_lookup(0x1000U, 0U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_svc_stat(0x1000U, 0U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_svc_spawn(0x1000U, 0x1000U, 0U, 0U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_svc_route(0x1000U) == ERR_EFAULT);
+
+    Kernel::Process::Process::set_current(nullptr);
+    Kernel::Process::Process::destroy(*proc);
+    ServiceRegistry::reset();
+}

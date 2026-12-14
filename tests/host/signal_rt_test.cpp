@@ -415,3 +415,85 @@ TEST_CASE("SA_SIGINFO frame exposes AArch64 ucontext and rt_sigreturn restores F
         CHECK(out_q[i] == orig_q[i]);
     }
 }
+
+TEST_CASE("SignalSyscalls sigaction, sigprocmask, kill, sigtimedwait, and sigqueueinfo edge cases",
+          "[signal][syscalls]") {
+    init_signal_test_env();
+
+    // Null current process guards
+    auto* const saved_cur = Process::current();
+    Process::set_current(nullptr);
+    CHECK(sys_rt_sigaction(10U, 0U, 0U, sizeof(uint64_t)) == ERR_EINVAL);
+    CHECK(sys_rt_sigprocmask(SIG_BLOCK, 0U, 0U, sizeof(uint64_t)) == ERR_EINVAL);
+    CHECK(sys_kill(1, 10U) == ERR_EINVAL);
+    CHECK(sys_rt_sigtimedwait(0U, 0U, 0U, sizeof(uint64_t)) == ERR_EINVAL);
+    CHECK(sys_rt_sigqueueinfo(1, 10U, 0U) == ERR_EINVAL);
+    Process::set_current(saved_cur);
+
+    ScopedSigProc sp;
+    Process::set_current(sp.proc);
+    constexpr uintptr_t kPage = 0x20000000ULL;
+    const uintptr_t paddr = Kernel::MM::alloc_frame();
+    REQUIRE(paddr != 0U);
+    REQUIRE(sp.proc->address_space().map_user_page(
+        kPage, paddr, HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+
+    // sigaction validation and EFAULT
+    CHECK(sys_rt_sigaction(0U, 0U, 0U, sizeof(uint64_t)) == ERR_EINVAL);
+    CHECK(sys_rt_sigaction(999U, 0U, 0U, sizeof(uint64_t)) == ERR_EINVAL);
+    CHECK(sys_rt_sigaction(10U, 0U, 0U, 4U) == ERR_EINVAL);
+    CHECK(sys_rt_sigaction(10U, 0U, 0x1000U, sizeof(uint64_t)) == ERR_EFAULT);
+    CHECK(sys_rt_sigaction(10U, 0x1000U, 0U, sizeof(uint64_t)) == ERR_EFAULT);
+
+    linux_sigaction act{};
+    act.sa_handler = 0x400000ULL;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), kPage, &act, sizeof(act)) == 0);
+    // SIGKILL (9) cannot be caught
+    CHECK(sys_rt_sigaction(9U, kPage, 0U, sizeof(uint64_t)) == ERR_EINVAL);
+    CHECK(sys_rt_sigaction(10U, kPage, kPage + 64U, sizeof(uint64_t)) == 0);
+
+    // sigprocmask validation, EFAULT, BLOCK/UNBLOCK/SETMASK
+    CHECK(sys_rt_sigprocmask(SIG_BLOCK, 0U, 0U, 4U) == ERR_EINVAL);
+    CHECK(sys_rt_sigprocmask(SIG_BLOCK, 0U, 0x1000U, sizeof(uint64_t)) == ERR_EFAULT);
+    CHECK(sys_rt_sigprocmask(SIG_BLOCK, 0x1000U, 0U, sizeof(uint64_t)) == ERR_EFAULT);
+    uint64_t mask_val = 1ULL << 9U;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), kPage, &mask_val,
+                                     sizeof(mask_val)) == 0);
+    CHECK(sys_rt_sigprocmask(SIG_BLOCK, kPage, kPage + 8U, sizeof(uint64_t)) == 0);
+    CHECK(sys_rt_sigprocmask(SIG_UNBLOCK, kPage, 0U, sizeof(uint64_t)) == 0);
+    CHECK(sys_rt_sigprocmask(SIG_SETMASK, kPage, 0U, sizeof(uint64_t)) == 0);
+    CHECK(sys_rt_sigprocmask(99U, kPage, 0U, sizeof(uint64_t)) == ERR_EINVAL);
+
+    // kill: bad sig, missing pid, pid==0, pid==-1, pid==-pgid
+    CHECK(sys_kill(static_cast<int32_t>(sp.proc->pid()), 999U) == ERR_EINVAL);
+    CHECK(sys_kill(99999, 10U) == ERR_ESRCH);
+    CHECK(sys_kill(static_cast<int32_t>(sp.proc->pid()), 0U) == 0);
+    CHECK(sys_kill(0, 0U) == 0);
+    CHECK(sys_kill(-static_cast<int32_t>(sp.proc->pgid()), 0U) == 0);
+    CHECK(sys_kill(-1, 0U) == ERR_ESRCH);
+
+    // rt_sigtimedwait: bad sigsetsize, EFAULT, bad timespec, timeout EAGAIN, queued dequeue
+    CHECK(sys_rt_sigtimedwait(kPage, 0U, 0U, 4U) == ERR_EINVAL);
+    CHECK(sys_rt_sigtimedwait(0x1000U, 0U, 0U, sizeof(uint64_t)) == ERR_EFAULT);
+    CHECK(sys_rt_sigtimedwait(kPage, 0U, 0x1000U, sizeof(uint64_t)) == ERR_EFAULT);
+
+    linux_timespec bad_ts{-1, 0};
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), kPage + 128U, &bad_ts,
+                                     sizeof(bad_ts)) == 0);
+    CHECK(sys_rt_sigtimedwait(kPage, 0U, kPage + 128U, sizeof(uint64_t)) == ERR_EINVAL);
+
+    linux_timespec zero_ts{0, 0};
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), kPage + 128U, &zero_ts,
+                                     sizeof(zero_ts)) == 0);
+    CHECK(sys_rt_sigtimedwait(kPage, 0U, kPage + 128U, sizeof(uint64_t)) == ERR_EAGAIN);
+
+    // Queue signal 10 (already blocked in mask_val) and dequeue via rt_sigtimedwait
+    CHECK(sys_kill(static_cast<int32_t>(sp.proc->pid()), 10U) == 0);
+    CHECK(sys_rt_sigtimedwait(kPage, kPage + 256U, kPage + 128U, sizeof(uint64_t)) == 10);
+
+    // rt_sigqueueinfo validation and EFAULT
+    CHECK(sys_rt_sigqueueinfo(static_cast<int32_t>(sp.proc->pid()), 999U, kPage) == ERR_EINVAL);
+    CHECK(sys_rt_sigqueueinfo(0, 10U, kPage) == ERR_ESRCH);
+    CHECK(sys_rt_sigqueueinfo(99999, 10U, kPage) == ERR_ESRCH);
+    CHECK(sys_rt_sigqueueinfo(static_cast<int32_t>(sp.proc->pid()), 10U, 0x1000U) == ERR_EFAULT);
+}
