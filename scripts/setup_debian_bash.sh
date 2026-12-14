@@ -45,6 +45,69 @@ mkdir -p "${ROOTFS_DIR}/bin" \
 install -m 0755 "${EXTRACT_DIR}/bin/bash" "${ROOTFS_DIR}/bin/bash"
 ln -sf bash "${ROOTFS_DIR}/bin/sh"
 
+# Install lightweight /usr/bin/ldd wrapper backed by Debian ld-linux-aarch64.so.1
+cat > "${ROOTFS_DIR}/usr/bin/ldd" << 'EOF'
+#!/bin/bash
+set -u
+warn=
+bind_now=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --version)
+            echo "ldd (Milo Debian wrapper) 2.36"
+            exit 0
+            ;;
+        --help)
+            echo "Usage: ldd [OPTION]... FILE..."
+            exit 0
+            ;;
+        -d|--data-relocs)
+            warn=1
+            shift
+            ;;
+        -r|--function-relocs)
+            warn=1
+            bind_now=1
+            shift
+            ;;
+        -u|--unused|-v|--verbose)
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "ldd: unrecognized option '$1'" >&2
+            exit 1
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+if [ "$#" -eq 0 ]; then
+    echo "ldd: missing file arguments" >&2
+    exit 1
+fi
+rc=0
+for f in "$@"; do
+    if [ ! -e "$f" ]; then
+        echo "ldd: $f: No such file or directory" >&2
+        rc=1
+        continue
+    fi
+    if [ "$#" -gt 1 ]; then
+        echo "${f}:"
+    fi
+    if ! LD_WARN="${warn}" LD_BIND_NOW="${bind_now}" /lib/ld-linux-aarch64.so.1 --list "$f"; then
+        rc=1
+    fi
+done
+exit "$rc"
+EOF
+chmod 0755 "${ROOTFS_DIR}/usr/bin/ldd"
+
 # Install glibc dynamic linker and libc.so.6
 install -m 0755 "${EXTRACT_DIR}/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" \
     "${ROOTFS_DIR}/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"

@@ -661,12 +661,11 @@ def verify_debian_bash(
             Interaction(b"RW_MOUNTS_1_OK"),
             Interaction(
                 b"milo-bash# ",
+                b"ldd /bin/bash >/dev/null && "
                 b"LD_TRACE_LOADED_OBJECTS=1 /bin/bash >/dev/null && "
                 b"/lib/ld-linux-aarch64.so.1 --list /bin/glibc_abi_test >/dev/null && "
-                b"cat /proc/meminfo >/dev/null && "
-                b"cat /proc/cpuinfo >/dev/null && "
-                b"cat /proc/self/maps >/dev/null && "
-                b"cat /proc/self/status >/dev/null && "
+                b"cat /proc/meminfo /proc/cpuinfo /proc/cmdline /proc/version /proc/stat >/dev/null && "
+                b"cat /proc/self/maps /proc/self/status /proc/self/cmdline /proc/self/environ /proc/self/auxv >/dev/null && "
                 b"ls /sys/class /sys/devices >/dev/null && "
                 b"! cat /proc/nonexistent_entry 2>/dev/null && "
                 b"! cat /sys/nonexistent_entry 2>/dev/null && "
