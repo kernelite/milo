@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#include "mm/heap.hpp"
 #include "mm/pfa.hpp"
 #include "mocks/host_hal.hpp"
 
+#include <cstring>
 #include <snitch/snitch.hpp>
 
 namespace {
@@ -245,4 +247,50 @@ TEST_CASE("PFA atomic reference counting and defensive guards", "[pfa][mm][cow]"
         CHECK(Kernel::MM::page_to_paddr(nullptr) == 0U);
         CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
     }
+}
+
+TEST_CASE("KernelHeap slab reserve, compound realloc, OOM, and stats", "[heap][mm]") {
+    init_standard_test_pfa();
+    Kernel::MM::heap_init();
+
+    auto& heap = Kernel::MM::KernelHeap::instance();
+    heap.free(nullptr);
+
+    // Invalid alignment and zero-size realloc
+    void* p = heap.realloc(nullptr, 64U, 0U);
+    REQUIRE(p != nullptr);
+    CHECK(heap.realloc(p, 64U, 3U) == nullptr);
+    CHECK(heap.realloc(p, 0U, 0U) == nullptr);
+
+    // Compound allocation and realloc (in-place shrink and out-of-place grow)
+    void* comp = heap.alloc(8192U);
+    REQUIRE(comp != nullptr);
+    std::memset(comp, 0x5A, 8192U);
+    void* comp_same = heap.realloc(comp, 6144U, 0U);
+    CHECK(comp_same == comp);
+    void* comp_grown = heap.realloc(comp_same, 16384U, 0U);
+    REQUIRE(comp_grown != nullptr);
+    CHECK(static_cast<uint8_t*>(comp_grown)[0] == 0x5AU);
+    CHECK(heap.realloc(comp_grown, RAM_SIZE * 2U, 0U) == nullptr);
+    heap.free(comp_grown);
+
+    // OOM allocation
+    CHECK(heap.alloc(RAM_SIZE * 2U) == nullptr);
+
+    // Fill 2 slab pages of 2048-byte class (2 slots per 4KiB page) and free both
+    void* s0 = heap.alloc(2048U);
+    void* s1 = heap.alloc(2048U);
+    void* s2 = heap.alloc(2048U);
+    void* s3 = heap.alloc(2048U);
+    REQUIRE(s0 != nullptr);
+    REQUIRE(s1 != nullptr);
+    REQUIRE(s2 != nullptr);
+    REQUIRE(s3 != nullptr);
+    heap.free(s0);
+    heap.free(s1);
+    heap.free(s2);
+    heap.free(s3);
+
+    const auto st = heap.stats();
+    CHECK(st.active_slab_objects == 0U);
 }

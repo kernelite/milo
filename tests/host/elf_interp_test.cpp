@@ -395,3 +395,214 @@ TEST_CASE("elf_loader PT_PHDR, OOM, and invalid ELF paths", "[elf][loader]") {
 
     ok_res.value().address_space.destroy();
 }
+
+TEST_CASE("Elf64View validation errors and interpreter path edge cases", "[elf][loader]") {
+    HostTest::reset_host_hal();
+
+    // Status and error string tables
+    using Kernel::Loader::ElfStatus;
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::Success), "Success") == 0);
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::BufferTooSmall),
+                      "BufferTooSmall") == 0);
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::InvalidMagic), "InvalidMagic") ==
+          0);
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::UnsupportedClass),
+                      "UnsupportedClass") == 0);
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::UnsupportedEndianness),
+                      "UnsupportedEndianness") == 0);
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::UnsupportedVersion),
+                      "UnsupportedVersion") == 0);
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::UnsupportedMachine),
+                      "UnsupportedMachine") == 0);
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::UnsupportedType),
+                      "UnsupportedType") == 0);
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::MalformedProgramHeaderTable),
+                      "MalformedProgramHeaderTable") == 0);
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::SegmentOutOfBounds),
+                      "SegmentOutOfBounds") == 0);
+    CHECK(std::strcmp(Kernel::Loader::elf_status_str(ElfStatus::InvalidSegmentAlignment),
+                      "InvalidSegmentAlignment") == 0);
+
+    using Kernel::Loader::ElfLoaderError;
+
+    // Default-constructed Elf64View
+    Kernel::Loader::Elf64View empty_view;
+    CHECK_FALSE(empty_view.has_interpreter());
+    char interp_buf[32]{};
+    CHECK_FALSE(empty_view.extract_interpreter_path(interp_buf, sizeof(interp_buf)));
+
+    auto make_base_elf = []() {
+        std::array<uint8_t, 0x200> buf{};
+        auto* eh = reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(buf.data());
+        eh->e_ident[0] = 0x7FU;
+        eh->e_ident[1] = 'E';
+        eh->e_ident[2] = 'L';
+        eh->e_ident[3] = 'F';
+        eh->e_ident[4] = Kernel::Loader::ELFCLASS64;
+        eh->e_ident[5] = Kernel::Loader::ELFDATA2LSB;
+        eh->e_ident[6] = Kernel::Loader::EV_CURRENT;
+        eh->e_type = Kernel::Loader::ET_EXEC;
+        eh->e_machine = HAL::get_platform_info().elf_machine;
+        eh->e_version = 1U;
+        eh->e_entry = 0x400000ULL;
+        eh->e_phoff = sizeof(Kernel::Loader::Elf64_Ehdr);
+        eh->e_ehsize = sizeof(Kernel::Loader::Elf64_Ehdr);
+        eh->e_phentsize = sizeof(Kernel::Loader::Elf64_Phdr);
+        eh->e_phnum = 1U;
+
+        auto* ph = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(buf.data() + eh->e_phoff);
+        ph[0].p_type = Kernel::Loader::PT_LOAD;
+        ph[0].p_flags = Kernel::Loader::PF_R | Kernel::Loader::PF_X;
+        ph[0].p_offset = 0U;
+        ph[0].p_vaddr = 0x400000ULL;
+        ph[0].p_filesz = 0x100U;
+        ph[0].p_memsz = 0x100U;
+        ph[0].p_align = 0x1000U;
+        return buf;
+    };
+
+    {
+        auto b = make_base_elf();
+        b[0] = 0U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::InvalidMagic);
+    }
+    {
+        auto b = make_base_elf();
+        b[4] = 1U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::UnsupportedClass);
+    }
+    {
+        auto b = make_base_elf();
+        b[5] = 2U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::UnsupportedEndianness);
+    }
+    {
+        auto b = make_base_elf();
+        b[6] = 0U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::UnsupportedVersion);
+    }
+    {
+        auto b = make_base_elf();
+        reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(b.data())->e_machine = 0xFFFFU;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::UnsupportedMachine);
+    }
+    {
+        auto b = make_base_elf();
+        reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(b.data())->e_type = 1U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::UnsupportedType);
+    }
+    {
+        auto b = make_base_elf();
+        reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(b.data())->e_ehsize = 32U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::MalformedProgramHeaderTable);
+    }
+    {
+        auto b = make_base_elf();
+        reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(b.data())->e_phnum = 0U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::MalformedProgramHeaderTable);
+    }
+    {
+        auto b = make_base_elf();
+        reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(b.data())->e_phentsize = 32U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::MalformedProgramHeaderTable);
+    }
+    {
+        auto b = make_base_elf();
+        reinterpret_cast<Kernel::Loader::Elf64_Ehdr*>(b.data())->e_phoff = 0x1000U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::MalformedProgramHeaderTable);
+    }
+    {
+        auto b = make_base_elf();
+        auto* ph = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(
+            b.data() + sizeof(Kernel::Loader::Elf64_Ehdr));
+        ph[0].p_filesz = 0x200U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::SegmentOutOfBounds);
+    }
+    {
+        auto b = make_base_elf();
+        auto* ph = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(
+            b.data() + sizeof(Kernel::Loader::Elf64_Ehdr));
+        ph[0].p_align = 3U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::InvalidSegmentAlignment);
+    }
+    {
+        auto b = make_base_elf();
+        auto* ph = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(
+            b.data() + sizeof(Kernel::Loader::Elf64_Ehdr));
+        ph[0].p_vaddr = 0x400004ULL;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::InvalidSegmentAlignment);
+    }
+    {
+        auto b = make_base_elf();
+        auto* ph = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(
+            b.data() + sizeof(Kernel::Loader::Elf64_Ehdr));
+        ph[0].p_type = Kernel::Loader::PT_INTERP;
+        ph[0].p_filesz = 0U;
+        CHECK(Kernel::Loader::Elf64View::parse(b.data(), b.size()).error() ==
+              ElfStatus::SegmentOutOfBounds);
+    }
+
+    // extract_interpreter_path edge cases on valid view without PT_INTERP
+    {
+        auto b = make_base_elf();
+        auto parsed = Kernel::Loader::Elf64View::parse(b.data(), b.size());
+        REQUIRE(parsed.is_ok());
+        CHECK_FALSE(parsed.value().has_interpreter());
+        CHECK_FALSE(parsed.value().extract_interpreter_path(interp_buf, 1U));
+        CHECK_FALSE(parsed.value().extract_interpreter_path(interp_buf, sizeof(interp_buf)));
+    }
+
+    // load_elf_interpreter error paths
+    {
+        Kernel::MM::AddressSpace invalid_as;
+        auto b = make_base_elf();
+        CHECK(Kernel::Loader::load_elf_interpreter(b.data(), b.size(), invalid_as, 0U).error() ==
+              ElfLoaderError::PageMappingFailed);
+    }
+    {
+        auto b = make_base_elf();
+        auto loaded = Kernel::Loader::load_elf(b.data(), b.size());
+        REQUIRE(loaded.is_ok());
+        uint8_t junk[8]{};
+        CHECK(Kernel::Loader::load_elf_interpreter(junk, sizeof(junk), loaded.value().address_space,
+                                                   0U)
+                  .error() == ElfLoaderError::InvalidElf);
+
+        // Non-PIE interpreter overlapping existing loaded segment at 0x400000 -> OutOfMemory
+        CHECK(Kernel::Loader::load_elf_interpreter(b.data(), b.size(), loaded.value().address_space,
+                                                   0U)
+                  .error() == ElfLoaderError::OutOfMemory);
+
+        // Zero-memsz PT_LOAD -> NoLoadSegments
+        auto* ph = reinterpret_cast<Kernel::Loader::Elf64_Phdr*>(
+            b.data() + sizeof(Kernel::Loader::Elf64_Ehdr));
+        ph[0].p_filesz = 0U;
+        ph[0].p_memsz = 0U;
+        CHECK(Kernel::Loader::load_elf_interpreter(b.data(), b.size(), loaded.value().address_space,
+                                                   0U)
+                  .error() == ElfLoaderError::NoLoadSegments);
+
+        // PT_LOAD vaddr+memsz+page_mask overflow -> ArithmeticOverflow
+        ph[0].p_vaddr = UINT64_MAX - 0x100ULL;
+        ph[0].p_memsz = 0x100U;
+        ph[0].p_align = 0U;
+        CHECK(Kernel::Loader::load_elf_interpreter(b.data(), b.size(), loaded.value().address_space,
+                                                   0U)
+                  .error() == ElfLoaderError::ArithmeticOverflow);
+
+        loaded.value().address_space.destroy();
+    }
+}

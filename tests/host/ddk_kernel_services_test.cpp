@@ -141,9 +141,27 @@ TEST_CASE("KernelPlatformServices IRQ registration, IrqLock, EventHandle pool, a
 
     // Logging routes into Kernel::Log ring buffer
     Kernel::Log::clear_ring();
+    svc.log(Kernel::DDK::LogLevel::Trace, "ddk-test", "t");
+    svc.log(Kernel::DDK::LogLevel::Debug, "ddk-test", "d");
+    svc.log(Kernel::DDK::LogLevel::Info, "ddk-test", "i");
     svc.log(Kernel::DDK::LogLevel::Warn, "ddk-test", "bridge ok");
+    svc.log(Kernel::DDK::LogLevel::Error, "ddk-test", "e");
+    svc.log(static_cast<Kernel::DDK::LogLevel>(99), nullptr, nullptr);
     std::string jsonl;
-    CHECK(Kernel::Log::dump_jsonl(append_log, &jsonl, Kernel::Log::Level::Trace, 0U) == 1U);
+    CHECK(Kernel::Log::dump_jsonl(append_log, &jsonl, Kernel::Log::Level::Trace, 0U) == 6U);
     CHECK(jsonl.find("\"level\":\"WARN\",\"tag\":\"ddk-test\",\"msg\":\"bridge ok\"") !=
           std::string::npos);
+
+    // Null/zero defensive guards and successful IRQ registration
+    svc.free_dma(nullptr, 0U, 0U);
+    svc.destroy_event(nullptr);
+    svc.wait_event(nullptr);
+    svc.wake_one_event(nullptr);
+    svc.wake_all_event(nullptr);
+    HostTest::enable_mock_irq_controller(true);
+    {
+        auto ok_irq = svc.register_irq(96U, test_ddk_irq_handler, &irq_ctx);
+        CHECK(ok_irq.is_ok());
+    }
+    HostTest::enable_mock_irq_controller(false);
 }
