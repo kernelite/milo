@@ -35,7 +35,7 @@ jobs:
           fetch-depth: 1
 
       - name: Build AArch64 kernel and initrd
-        run: make -j"$(nproc)" all
+        run: make -j"$(nproc)" all setup-busybox disk.img
 
       - name: Run QEMU EL0 soak stress loop
         run: |

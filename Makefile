@@ -438,7 +438,7 @@ clean:
 
 distclean:
 	rm -rf $(BUILD_DIR) arch/memory_config.hpp compile_commands.json $(DISK_IMG) \
-	       dump-for-ai-*.txt dump-index.txt
+	       dump-for-ai-*.txt dump-index.txt initrds/bash.cpio initrds/busybox.cpio initrds/debian-bash.cpio initrds/debian-wayland.cpio
 
 # QEMU Executable & Flags
 QEMU             ?= qemu-system-aarch64
