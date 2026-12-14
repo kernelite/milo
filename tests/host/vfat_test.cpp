@@ -194,3 +194,56 @@ TEST_CASE("vfat enforces EROFS on read-only mounts and ENOSPC when volume is ful
         f->release();
     }
 }
+
+TEST_CASE("vfat truncate, readdir, statfs, lseek, rmdir errors, and bad BPB mount", "[fs][vfat]") {
+    // Valid volume for truncate, readdir, statfs, lseek, rmdir
+    MockFat32BlockDevice dev;
+    setup_vfat_mount(dev, false);
+
+    // Bad BPB mount (zero-initialized MockFat32BlockDevice has invalid BPB)
+    MockFat32BlockDevice bad_dev;
+    Kernel::FS::Superblock* bad_sb = nullptr;
+    CHECK(Kernel::FS::vfat_mount(&bad_dev, "/mnt/bad", &bad_sb) != Kernel::FS::kOk);
+
+    REQUIRE(Kernel::FS::vfs_mkdir("/mnt/usb/sub", 0755U) == Kernel::FS::kOk);
+    Kernel::FS::File* f = nullptr;
+    REQUIRE(Kernel::FS::vfs_open("/mnt/usb/sub/data.bin",
+                                 Kernel::FS::kOpenCreate | Kernel::FS::kOpenReadWrite, 0644U,
+                                 &f) == Kernel::FS::kOk);
+    CHECK(Kernel::FS::vfs_write(f, "0123456789", 10U) == 10);
+    CHECK(Kernel::FS::vfs_lseek(f, -4, Kernel::FS::SeekWhence::kEnd) == 6);
+    CHECK(Kernel::FS::vfs_lseek(f, 0, Kernel::FS::SeekWhence::kCur) == 6);
+    CHECK(Kernel::FS::vfs_lseek(f, -1, Kernel::FS::SeekWhence::kSet) == Kernel::FS::kEinval);
+    CHECK(Kernel::FS::vfs_close(f) == Kernel::FS::kOk);
+
+    Kernel::FS::Dentry* data_d = nullptr;
+    REQUIRE(Kernel::FS::vfs_namei("/mnt/usb/sub/data.bin", nullptr, &data_d) == Kernel::FS::kOk);
+    CHECK(data_d->get_inode()->get_i_ops()->truncate(data_d->get_inode(), 4U) == Kernel::FS::kOk);
+    CHECK(data_d->get_inode()->get_i_ops()->truncate(data_d->get_inode(), 2048U) ==
+          Kernel::FS::kOk);
+    data_d->release();
+
+    Kernel::FS::File* dir = nullptr;
+    REQUIRE(Kernel::FS::vfs_open("/mnt/usb/sub",
+                                 Kernel::FS::kOpenReadOnly | Kernel::FS::kOpenDirectory, 0U,
+                                 &dir) == Kernel::FS::kOk);
+    Kernel::FS::DirEntryInfo entry{};
+    size_t count = 0U;
+    while (Kernel::FS::vfs_readdir(dir, &entry) == Kernel::FS::kOk) {
+        ++count;
+    }
+    CHECK(count >= 1U);
+    CHECK(Kernel::FS::vfs_close(dir) == Kernel::FS::kOk);
+
+    CHECK(Kernel::FS::vfs_rmdir("/mnt/usb/sub") == Kernel::FS::kEnotempty);
+    CHECK(Kernel::FS::vfs_unlink("/mnt/usb/sub") == Kernel::FS::kEisdir);
+    CHECK(Kernel::FS::vfs_rmdir("/mnt/usb/sub/data.bin") == Kernel::FS::kEnotdir);
+    CHECK(Kernel::FS::vfs_symlink("sub", "/mnt/usb/sym") != Kernel::FS::kOk);
+    CHECK(Kernel::FS::vfs_link("/mnt/usb/sub/data.bin", "/mnt/usb/hard") != Kernel::FS::kOk);
+
+    Kernel::FS::Dentry* d = nullptr;
+    REQUIRE(Kernel::FS::vfs_namei("/mnt/usb", nullptr, &d) == Kernel::FS::kOk);
+    Kernel::FS::VfsStatfs stfs{};
+    CHECK(Kernel::FS::vfs_statfs(d->get_sb(), &stfs) == Kernel::FS::kOk);
+    d->release();
+}

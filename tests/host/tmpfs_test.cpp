@@ -200,3 +200,57 @@ TEST_CASE("tmpfs edge cases: O_EXCL, non-empty rmdir, rename, and unlinked open 
         CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
     }
 }
+
+TEST_CASE("tmpfs symlinks, hard links, truncate, rename, readdir, and statfs", "[tmpfs][edge]") {
+    init_tmpfs_test_env();
+
+    CHECK(tmpfs_create_sb(nullptr) == kEinval);
+
+    // Create dir, file, hard link, symlink, mknod
+    REQUIRE(vfs_mkdir("/tmp/d1", 0755U) == kOk);
+    File* f = nullptr;
+    REQUIRE(vfs_open("/tmp/d1/orig.txt", kOpenCreate | kOpenReadWrite, 0644U, &f) == kOk);
+    CHECK(vfs_write(f, "abcdef", 6U) == 6);
+    CHECK(vfs_lseek(f, -2, SeekWhence::kEnd) == 4);
+    CHECK(vfs_lseek(f, -1, SeekWhence::kSet) == kEinval);
+    CHECK(vfs_close(f) == kOk);
+
+    // Hard link and symlink
+    CHECK(vfs_link("/tmp/d1/orig.txt", "/tmp/d1/hard.txt") == kOk);
+    CHECK(vfs_symlink("orig.txt", "/tmp/d1/sym.txt") == kOk);
+    char lbuf[32]{};
+    size_t llen = 0U;
+    CHECK(vfs_readlink("/tmp/d1/sym.txt", nullptr, lbuf, sizeof(lbuf), &llen) == kOk);
+    CHECK(std::string_view(lbuf, llen) == "orig.txt");
+
+    // Truncate shrink and grow via inode->get_i_ops()->truncate
+    Dentry* orig_d = nullptr;
+    REQUIRE(vfs_namei("/tmp/d1/orig.txt", nullptr, &orig_d) == kOk);
+    CHECK(orig_d->get_inode()->get_i_ops()->truncate(orig_d->get_inode(), 2U) == kOk);
+    CHECK(orig_d->get_inode()->get_i_ops()->truncate(orig_d->get_inode(), 8192U) == kOk);
+    CHECK(orig_d->get_inode()->get_i_ops()->truncate(orig_d->get_inode(), 0U) == kOk);
+    orig_d->release();
+
+    // mknod and readdir
+    CHECK(vfs_mknod("/tmp/d1/fifo", kModeFifo | 0644U, 0U) == kOk);
+    File* dir = nullptr;
+    REQUIRE(vfs_open("/tmp/d1", kOpenReadOnly | kOpenDirectory, 0U, &dir) == kOk);
+    DirEntryInfo entry{};
+    size_t count = 0U;
+    while (vfs_readdir(dir, &entry) == kOk) {
+        ++count;
+    }
+    CHECK(count == 4U);
+    CHECK(vfs_close(dir) == kOk);
+
+    // rmdir non-empty -> ENOTEMPTY, unlink dir -> EISDIR, rename across/overwrite
+    CHECK(vfs_rmdir("/tmp/d1") == kEnotempty);
+    CHECK(vfs_unlink("/tmp/d1") == kEisdir);
+    CHECK(vfs_rename("/tmp/d1/hard.txt", "/tmp/moved.txt") == kOk);
+
+    Dentry* d = nullptr;
+    REQUIRE(vfs_namei("/tmp", nullptr, &d) == kOk);
+    VfsStatfs stfs{};
+    CHECK(vfs_statfs(d->get_sb(), &stfs) == kOk);
+    d->release();
+}

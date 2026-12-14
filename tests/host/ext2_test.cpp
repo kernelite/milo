@@ -333,3 +333,87 @@ TEST_CASE("ext2 truncate, readdir, lseek, cross-dir rename, symlinks, and mount 
     REQUIRE(Kernel::FS::vfs_rmdir("/mnt/disk/d1") == Kernel::FS::kOk);
     REQUIRE(Kernel::FS::ext2_umount("/mnt/disk", sb) == Kernel::FS::kOk);
 }
+
+TEST_CASE("ext2 symlinks, hard links, indirect blocks, truncate, metadata, and RO mount",
+          "[fs][ext2][edge]") {
+    setup_vfs_with_rootfs();
+
+    RamBlockDevice dev(kTestDiskBytes);
+    format_ext2_1k(dev);
+    Kernel::FS::Superblock* sb = nullptr;
+    REQUIRE(Kernel::FS::ext2_mount(&dev, "/mnt/disk", &sb) == Kernel::FS::kOk);
+
+    // Create base file
+    Kernel::FS::File* base_f = nullptr;
+    REQUIRE(Kernel::FS::vfs_open("/mnt/disk/hello.txt",
+                                 Kernel::FS::kOpenCreate | Kernel::FS::kOpenReadWrite, 0644U,
+                                 &base_f) == Kernel::FS::kOk);
+    CHECK(Kernel::FS::vfs_write(base_f, "hi", 2U) == 2);
+    CHECK(Kernel::FS::vfs_close(base_f) == Kernel::FS::kOk);
+
+    // Fast symlink (<=60 bytes) and slow symlink (>60 bytes)
+    CHECK(Kernel::FS::vfs_symlink("hello.txt", "/mnt/disk/fast_sym") == Kernel::FS::kOk);
+    char lbuf[128]{};
+    size_t llen = 0U;
+    CHECK(Kernel::FS::vfs_readlink("/mnt/disk/fast_sym", nullptr, lbuf, sizeof(lbuf), &llen) ==
+          Kernel::FS::kOk);
+    CHECK(std::string_view(lbuf, llen) == "hello.txt");
+
+    const char* long_target =
+        "/some/very/long/symlink/target/path/that/exceeds/sixty/bytes/for/slow/ext2/link";
+    CHECK(Kernel::FS::vfs_symlink(long_target, "/mnt/disk/slow_sym") == Kernel::FS::kOk);
+    CHECK(Kernel::FS::vfs_readlink("/mnt/disk/slow_sym", nullptr, lbuf, sizeof(lbuf), &llen) ==
+          Kernel::FS::kOk);
+    CHECK(std::string_view(lbuf, llen) == long_target);
+
+    // Hard link & unlink
+    CHECK(Kernel::FS::vfs_link("/mnt/disk/hello.txt", "/mnt/disk/hello_hard.txt") ==
+          Kernel::FS::kOk);
+    CHECK(Kernel::FS::vfs_unlink("/mnt/disk/hello_hard.txt") == Kernel::FS::kOk);
+
+    // Indirect block file (> 12 KiB = 12 * 1024) + pread/lseek/truncate
+    Kernel::FS::File* big = nullptr;
+    REQUIRE(Kernel::FS::vfs_open("/mnt/disk/big.bin",
+                                 Kernel::FS::kOpenCreate | Kernel::FS::kOpenReadWrite, 0644U,
+                                 &big) == Kernel::FS::kOk);
+    std::array<uint8_t, 16384> wbuf{};
+    wbuf.fill(0xABU);
+    CHECK(Kernel::FS::vfs_write(big, wbuf.data(), wbuf.size()) ==
+          static_cast<int64_t>(wbuf.size()));
+    std::array<uint8_t, 4096> rbuf{};
+    CHECK(Kernel::FS::vfs_pread(big, rbuf.data(), rbuf.size(), 12288U) ==
+          static_cast<int64_t>(rbuf.size()));
+    CHECK(rbuf[0] == 0xABU);
+    CHECK(Kernel::FS::vfs_lseek(big, -100, Kernel::FS::SeekWhence::kEnd) == 16284);
+    CHECK(Kernel::FS::vfs_lseek(big, -1, Kernel::FS::SeekWhence::kSet) == Kernel::FS::kEinval);
+    CHECK(Kernel::FS::vfs_close(big) == Kernel::FS::kOk);
+
+    Kernel::FS::Dentry* big_d = nullptr;
+    REQUIRE(Kernel::FS::vfs_namei("/mnt/disk/big.bin", nullptr, &big_d) == Kernel::FS::kOk);
+    CHECK(big_d->get_inode()->get_i_ops()->truncate(big_d->get_inode(), 2048U) == Kernel::FS::kOk);
+    CHECK(big_d->get_inode()->get_i_ops()->truncate(big_d->get_inode(), 0U) == Kernel::FS::kOk);
+    big_d->release();
+
+    Kernel::FS::VfsStatfs stfs{};
+    CHECK(Kernel::FS::vfs_statfs(sb, &stfs) == Kernel::FS::kOk);
+
+    REQUIRE(Kernel::FS::vfs_mkdir("/mnt/disk/nonempty", 0755U) == Kernel::FS::kOk);
+    CHECK(Kernel::FS::vfs_rename("/mnt/disk/big.bin", "/mnt/disk/nonempty/big.bin") ==
+          Kernel::FS::kOk);
+    CHECK(Kernel::FS::vfs_rmdir("/mnt/disk/nonempty") == Kernel::FS::kEnotempty);
+
+    REQUIRE(Kernel::FS::ext2_umount("/mnt/disk", sb) == Kernel::FS::kOk);
+
+    // Read-only mount enforces EROFS
+    Kernel::FS::Superblock* ro_sb = nullptr;
+    REQUIRE(Kernel::FS::ext2_mount(&dev, "/mnt/disk", &ro_sb, true) == Kernel::FS::kOk);
+    Kernel::FS::File* ro_f = nullptr;
+    CHECK(Kernel::FS::vfs_open("/mnt/disk/ro_new.txt",
+                               Kernel::FS::kOpenCreate | Kernel::FS::kOpenWriteOnly, 0644U,
+                               &ro_f) == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_mkdir("/mnt/disk/ro_dir", 0755U) == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_unlink("/mnt/disk/hello.txt") == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_rmdir("/mnt/disk/nonempty") == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_rename("/mnt/disk/hello.txt", "/mnt/disk/h2.txt") == Kernel::FS::kErofs);
+    REQUIRE(Kernel::FS::ext2_umount("/mnt/disk", ro_sb) == Kernel::FS::kOk);
+}
