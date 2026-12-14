@@ -542,7 +542,7 @@ quality:
 
 setup-hooks:
 	git config core.hooksPath .githooks
-	chmod +x .githooks/pre_commit
+	chmod +x .githooks/pre-commit
 	@echo "[HOOKS] Configured git core.hooksPath -> .githooks"
 
 commit:
@@ -565,7 +565,6 @@ commit:
 			exit 1; \
 		fi; \
 	fi
-	@$(MAKE) quality
 	MILO_MAKE_COMMIT=1 git commit $(if $(filter 1,$(ALLOW_EMPTY)),--allow-empty,)
 
 ai-dump:
