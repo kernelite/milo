@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#include "core/log.hpp"
 #include "drivers/video/framebuffer.hpp"
 #include "fs/Vfs.hpp"
 #include "fs/devfs/devfs.hpp"
@@ -16,6 +17,7 @@
 #include "uapi/errno.hpp"
 #include "uapi/fb.hpp"
 #include "uapi/sys.hpp"
+#include "uapi/termios.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -242,4 +244,140 @@ TEST_CASE("/dev/fb0 ioctl, read/write/lseek, MAP_SHARED mmap, fork sharing, and 
     const size_t final_free = Kernel::MM::pfa_free_pages_count();
     const size_t final_slabs = Kernel::MM::heap_get_stats().slab_pages;
     CHECK((final_free + final_slabs) == (baseline_free + baseline_slabs));
+}
+
+TEST_CASE("devfs fb0 read/write/lseek, console TTY ioctl/poll, and /dev readdir", "[devfs][tty]") {
+    HostTest::reset_host_hal();
+    HAL::get_mmu().activate();
+
+    Kernel::Boot::MemoryMap mem_map{};
+    mem_map.regions[0] = Kernel::Boot::MemoryRegion{
+        .base_paddr = HostTest::SIM_RAM_BASE,
+        .size = HostTest::SIM_RAM_SIZE,
+    };
+    mem_map.count = 1U;
+    mem_map.min_paddr = HostTest::SIM_RAM_BASE;
+    mem_map.max_paddr = HostTest::SIM_RAM_BASE + HostTest::SIM_RAM_SIZE;
+    mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
+
+    Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
+    Kernel::MM::heap_init();
+    vfs_reset();
+    rootfs_reset();
+    devfs_reset();
+    REQUIRE(rootfs_mount_cpio(nullptr, 0U) == kOk);
+    REQUIRE(devfs_init_and_mount() == kOk);
+
+    // 1. /dev readdir
+    {
+        File* dev_dir = nullptr;
+        REQUIRE(vfs_open("/dev", kOpenReadOnly | kOpenDirectory, 0U, &dev_dir) == kOk);
+        DirEntryInfo entry{};
+        size_t count = 0U;
+        while (vfs_readdir(dev_dir, &entry) == kOk) {
+            ++count;
+        }
+        CHECK(count >= 4U);
+        CHECK(vfs_close(dev_dir) == kOk);
+    }
+
+    // 2. fb0 read / write / lseek when fb0 is active
+    {
+        Framebuffer fb{};
+        REQUIRE(fb.init(16U, 16U, PixelFormat::XRGB8888));
+        HAL::Platform::set_primary_framebuffer(&fb);
+        devfs_register_fb0();
+
+        File* fb_file = nullptr;
+        REQUIRE(vfs_open("/dev/fb0", kOpenReadWrite, 0U, &fb_file) == kOk);
+        uint32_t px = 0x11223344U;
+        CHECK(vfs_write(fb_file, &px, sizeof(px)) == static_cast<int64_t>(sizeof(px)));
+        CHECK(vfs_lseek(fb_file, 0, SeekWhence::kSet) == 0);
+        uint32_t read_px = 0U;
+        CHECK(vfs_read(fb_file, &read_px, sizeof(read_px)) ==
+              static_cast<int64_t>(sizeof(read_px)));
+        CHECK(read_px == px);
+        CHECK(vfs_lseek(fb_file, 0, SeekWhence::kCur) == static_cast<int64_t>(sizeof(px)));
+        CHECK(vfs_lseek(fb_file, 0, SeekWhence::kEnd) == static_cast<int64_t>(fb.size_bytes()));
+        CHECK(vfs_read(fb_file, &read_px, sizeof(read_px)) == 0);
+        CHECK(vfs_write(fb_file, &px, sizeof(px)) == kEnospc);
+        CHECK(vfs_lseek(fb_file, -1, SeekWhence::kSet) == kEinval);
+        CHECK(vfs_close(fb_file) == kOk);
+
+        HAL::Platform::set_primary_framebuffer(nullptr);
+        fb.destroy();
+    }
+
+    // 3. Console TTY ioctl, poll, nonblock read, raw VMIN=0 read, and muted write
+    auto* const prev_proc = Kernel::Process::Process::current();
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    Kernel::Process::Process::set_current(proc);
+
+    constexpr uintptr_t USER_BUF = 0x25000000ULL;
+    const uintptr_t user_page = Kernel::MM::alloc_frame();
+    REQUIRE(user_page != 0U);
+    REQUIRE(proc->address_space().map_user_page(
+        USER_BUF, user_page, HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+
+    File* con = nullptr;
+    REQUIRE(vfs_open("/dev/console", kOpenReadWrite | kOpenNonBlock, 0U, &con) == kOk);
+    REQUIRE(proc->fds().install(3U, con, 0U));
+
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, Kernel::UAPI::TCGETS, USER_BUF) == 0);
+    linux_ktermios tio{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), &tio, USER_BUF, sizeof(tio)) == 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, Kernel::UAPI::TCSETS, USER_BUF) == 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, Kernel::UAPI::TCSETSW, USER_BUF) == 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, Kernel::UAPI::TCSETSF, USER_BUF) == 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, Kernel::UAPI::TIOCGWINSZ, USER_BUF) == 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, Kernel::UAPI::TIOCGPGRP, USER_BUF) == 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, Kernel::UAPI::FIONREAD, USER_BUF) == 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, 0xDEADBEEFULL, USER_BUF) == Kernel::UAPI::ERR_EINVAL);
+
+    int32_t bad_pgrp = 0;
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_BUF, &bad_pgrp,
+                                     sizeof(bad_pgrp)) == 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, Kernel::UAPI::TIOCSPGRP, USER_BUF) ==
+          Kernel::UAPI::ERR_EINVAL);
+    int32_t good_pgrp = 42;
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_BUF, &good_pgrp,
+                                     sizeof(good_pgrp)) == 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, Kernel::UAPI::TIOCSPGRP, USER_BUF) == 0);
+
+    // Poll & nonblock read
+    CHECK((static_cast<uint16_t>(
+               con->get_f_ops()->poll(con, static_cast<int16_t>(Kernel::UAPI::POLLOUT))) &
+           static_cast<uint16_t>(Kernel::UAPI::POLLOUT)) != 0U);
+    char rbuf[16]{};
+    CHECK(vfs_read(con, rbuf, sizeof(rbuf)) == kEagain);
+    CHECK(vfs_read(con, rbuf, 0U) == 0);
+
+    // Raw mode (ICANON=0, VMIN=0, VTIME=0)
+    tio.c_lflag &= ~Kernel::UAPI::ICANON;
+    tio.c_cc[Kernel::UAPI::VMIN] = 0U;
+    tio.c_cc[Kernel::UAPI::VTIME] = 0U;
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_BUF, &tio, sizeof(tio)) == 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(3ULL, Kernel::UAPI::TCSETS, USER_BUF) == 0);
+    CHECK(vfs_read(con, rbuf, sizeof(rbuf)) == kEagain);
+
+    // Muted console write path
+    const bool prev_muted = Kernel::Log::is_console_muted();
+    Kernel::Log::set_console_muted(true);
+    CHECK(vfs_write(con, "muted-msg\n", 10U) == 10);
+    Kernel::Log::set_console_muted(prev_muted);
+
+    (void)proc->address_space().unmap_user_page(USER_BUF);
+    if (Kernel::MM::page_ref_count(user_page) > 1U) {
+        Kernel::MM::page_put(user_page);
+    }
+    Kernel::MM::free_frame(user_page);
+    proc->fds().close(3U);
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    vfs_reset();
 }

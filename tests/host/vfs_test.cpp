@@ -2,6 +2,11 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "fs/Vfs.hpp"
+#include "fs/rootfs/rootfs.hpp"
+#include "fs/tmpfs/tmpfs.hpp"
+#include "mm/heap.hpp"
+#include "mm/pfa.hpp"
+#include "mocks/host_hal.hpp"
 
 #include <array>
 #include <cstring>
@@ -520,5 +525,103 @@ TEST_CASE("vfs read-only superblock, cross-mount rename, and lazy lookup", "[vfs
         REQUIRE(vfs_namei("/lazy_file", nullptr, &resolved) == kOk);
         REQUIRE(!lookup_invoked);
         resolved->release();
+    }
+}
+
+TEST_CASE("VFS null-arg guards, open flags, relative cwd, pread/pwrite, and metadata",
+          "[vfs][edge]") {
+    HostTest::reset_host_hal();
+    HAL::get_mmu().activate();
+
+    Kernel::Boot::MemoryMap mem_map{};
+    mem_map.regions[0] = Kernel::Boot::MemoryRegion{
+        .base_paddr = HostTest::SIM_RAM_BASE,
+        .size = HostTest::SIM_RAM_SIZE,
+    };
+    mem_map.count = 1U;
+    mem_map.min_paddr = HostTest::SIM_RAM_BASE;
+    mem_map.max_paddr = HostTest::SIM_RAM_BASE + HostTest::SIM_RAM_SIZE;
+    mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
+
+    Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
+    Kernel::MM::heap_init();
+    vfs_reset();
+    rootfs_reset();
+    tmpfs_reset();
+    REQUIRE(rootfs_mount_cpio(nullptr, 0U) == kOk);
+    REQUIRE(tmpfs_init_and_mount() == kOk);
+
+    // Null/invalid argument guards
+    Dentry* d = nullptr;
+    File* f = nullptr;
+    char buf[16]{};
+    VfsStatfs stfs{};
+    size_t link_len = 0U;
+    CHECK(vfs_namei(nullptr, nullptr, &d) == kEnoent);
+    CHECK(vfs_namei("", nullptr, &d) == kEnoent);
+    CHECK(vfs_namei("/tmp", nullptr, nullptr) == kEinval);
+    CHECK(vfs_open(nullptr, kOpenReadOnly, 0U, &f) == kEnoent);
+    CHECK(vfs_open("/tmp", kOpenReadOnly, 0U, nullptr) == kEinval);
+    CHECK(vfs_close(nullptr) == kEbadf);
+    CHECK(vfs_read(nullptr, buf, sizeof(buf)) == kEbadf);
+    CHECK(vfs_write(nullptr, buf, sizeof(buf)) == kEbadf);
+    CHECK(vfs_pread(nullptr, buf, sizeof(buf), 0U) == kEbadf);
+    CHECK(vfs_pwrite(nullptr, buf, sizeof(buf), 0U) == kEbadf);
+    CHECK(vfs_lseek(nullptr, 0, SeekWhence::kSet) == kEbadf);
+    CHECK(vfs_readdir(nullptr, nullptr) == kEbadf);
+    CHECK(vfs_statfs(nullptr, &stfs) == kEinval);
+    CHECK(vfs_readlink(nullptr, nullptr, buf, sizeof(buf), &link_len) == kEnoent);
+    CHECK(vfs_mkdir(nullptr, 0755U) == kEnoent);
+    CHECK(vfs_unlink(nullptr) == kEnoent);
+    CHECK(vfs_rmdir(nullptr) == kEnoent);
+    CHECK(vfs_rename(nullptr, "/tmp/b") == kEnoent);
+    CHECK(vfs_flock(nullptr, 0U) == kEbadf);
+    CHECK(vfs_fallocate(nullptr, 0U, 0U, 0U) == kEbadf);
+    CHECK(vfs_sync_sb(nullptr) == kEinval);
+    vfs_sync_all();
+
+    // Open flags: O_CREAT|O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY on file, EISDIR on dir write
+    REQUIRE(vfs_open("/tmp/flag_test.txt", kOpenCreate | kOpenReadWrite, 0644U, &f) == kOk);
+    CHECK(vfs_write(f, "hello", 5U) == 5);
+    CHECK(vfs_pwrite(f, "WORLD", 5U, 5U) == 5);
+    CHECK(vfs_pread(f, buf, 10U, 0U) == 10);
+    CHECK(std::string_view(buf, 10) == "helloWORLD");
+    CHECK(vfs_close(f) == kOk);
+
+    CHECK(vfs_open("/tmp/flag_test.txt", kOpenCreate | kOpenExcl | kOpenReadWrite, 0644U, &f) ==
+          kEexist);
+    CHECK(vfs_open("/tmp/flag_test.txt", kOpenReadOnly | kOpenDirectory, 0U, &f) == kEnotdir);
+    CHECK(vfs_open("/tmp", kOpenWriteOnly, 0U, &f) == kEisdir);
+
+    REQUIRE(vfs_open("/tmp/flag_test.txt", kOpenWriteOnly | kOpenAppend, 0U, &f) == kOk);
+    CHECK(vfs_write(f, "!", 1U) == 1);
+    CHECK(vfs_close(f) == kOk);
+
+    REQUIRE(vfs_open("/tmp/flag_test.txt", kOpenWriteOnly | kOpenTrunc, 0U, &f) == kOk);
+    CHECK(vfs_close(f) == kOk);
+    REQUIRE(vfs_namei("/tmp/flag_test.txt", nullptr, &d) == kOk);
+    CHECK(d->get_inode()->get_size() == 0U);
+    char path_buf[64]{};
+    vfs_dentry_path(d, path_buf, sizeof(path_buf));
+    CHECK(std::string_view(path_buf) == "/tmp/flag_test.txt");
+    d->release();
+
+    // Relative cwd lookup, . and .., trailing slash on file, ELOOP
+    Dentry* tmp_d = nullptr;
+    REQUIRE(vfs_namei("/tmp", nullptr, &tmp_d) == kOk);
+    CHECK(vfs_namei("./flag_test.txt", tmp_d, &d) == kOk);
+    if (d != nullptr) {
+        d->release();
+    }
+    CHECK(vfs_namei("../tmp/flag_test.txt/", tmp_d, &d) == kEnotdir);
+    tmp_d->release();
+
+    REQUIRE(vfs_symlink("/tmp/loop_b", "/tmp/loop_a") == kOk);
+    REQUIRE(vfs_symlink("/tmp/loop_a", "/tmp/loop_b") == kOk);
+    CHECK(vfs_namei("/tmp/loop_a", nullptr, &d) == kEloop);
+    CHECK(vfs_namei("/tmp/loop_a", nullptr, &d, false) == kOk);
+    if (d != nullptr) {
+        d->release();
     }
 }

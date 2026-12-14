@@ -17,6 +17,7 @@
 
 #include <cstring>
 #include <snitch/snitch.hpp>
+#include <string>
 
 namespace {
 
@@ -209,4 +210,87 @@ TEST_CASE("proc/mounts formats nested mounts and rootfs prepares standard dirs",
     REQUIRE(std::strstr(buf, "tmpfs /var tmpfs rw") != nullptr);
     REQUIRE(std::strstr(buf, "proc /proc proc ro") != nullptr);
     REQUIRE(std::strstr(buf, "sysfs /sys sysfs ro") != nullptr);
+}
+
+TEST_CASE("sysfs and procfs readdir, fd links, and read-only mutating ops", "[fs][procfs][sysfs]") {
+    setup_vfs_with_proc_and_sys();
+
+    // sysfs readdir across /sys, /sys/class, /sys/block, /sys/devices
+    for (const char* dir_path : {"/sys", "/sys/class", "/sys/block", "/sys/devices"}) {
+        Kernel::FS::File* dir = nullptr;
+        REQUIRE(Kernel::FS::vfs_open(dir_path,
+                                     Kernel::FS::kOpenReadOnly | Kernel::FS::kOpenDirectory, 0U,
+                                     &dir) == Kernel::FS::kOk);
+        Kernel::FS::DirEntryInfo entry{};
+        while (Kernel::FS::vfs_readdir(dir, &entry) == 1) {
+        }
+        CHECK(Kernel::FS::vfs_close(dir) == Kernel::FS::kOk);
+    }
+
+    // sysfs lookup of remaining subdirs and read-only ops
+    for (const char* p : {"/sys/class/input", "/sys/class/net", "/sys/class/graphics",
+                          "/sys/devices/virtual", "/sys/block"}) {
+        Kernel::FS::Dentry* d = nullptr;
+        CHECK(Kernel::FS::vfs_namei(p, nullptr, &d) == Kernel::FS::kOk);
+        if (d != nullptr) {
+            d->release();
+        }
+    }
+    CHECK(Kernel::FS::vfs_unlink("/sys/class") == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_rmdir("/sys/class") == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_rename("/sys/class", "/sys/class2") == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_symlink("target", "/sys/link") == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_link("/sys/class", "/sys/link2") == Kernel::FS::kEperm);
+    CHECK(Kernel::FS::vfs_mknod("/sys/node", Kernel::FS::kModeChr | 0666U, 0U) ==
+          Kernel::FS::kErofs);
+    Kernel::FS::File* sys_f = nullptr;
+    CHECK(Kernel::FS::vfs_open("/sys/newfile", Kernel::FS::kOpenCreate | Kernel::FS::kOpenWriteOnly,
+                               0644U, &sys_f) == Kernel::FS::kErofs);
+
+    // procfs readdir across /proc, /proc/<pid>, /proc/<pid>/fd + fd readlink
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    proc->set_state(Kernel::Process::ProcessState::Running);
+    Kernel::Process::Process::set_current(proc);
+
+    Kernel::FS::File* proc_f = nullptr;
+    REQUIRE(Kernel::FS::vfs_open("/proc/meminfo", Kernel::FS::kOpenReadOnly, 0U, &proc_f) ==
+            Kernel::FS::kOk);
+    constexpr int32_t fd_num = 3;
+    REQUIRE(proc->fds().install(static_cast<uint32_t>(fd_num), proc_f, 0U));
+
+    for (const char* dir_path : {"/proc", "/proc/self", "/proc/self/fd"}) {
+        Kernel::FS::File* dir = nullptr;
+        REQUIRE(Kernel::FS::vfs_open(dir_path,
+                                     Kernel::FS::kOpenReadOnly | Kernel::FS::kOpenDirectory, 0U,
+                                     &dir) == Kernel::FS::kOk);
+        Kernel::FS::DirEntryInfo entry{};
+        while (Kernel::FS::vfs_readdir(dir, &entry) == 1) {
+        }
+        CHECK(Kernel::FS::vfs_close(dir) == Kernel::FS::kOk);
+    }
+
+    const std::string fd_path =
+        "/proc/" + std::to_string(proc->pid()) + "/fd/" + std::to_string(fd_num);
+    char link_buf[64]{};
+    size_t link_len = 0U;
+    CHECK(Kernel::FS::vfs_readlink(fd_path.c_str(), nullptr, link_buf, sizeof(link_buf),
+                                   &link_len) == Kernel::FS::kOk);
+    CHECK(std::strstr(link_buf, "anon_inode:fd") != nullptr);
+
+    // procfs error and read-only ops
+    CHECK(Kernel::FS::procfs_create_sb(nullptr) == Kernel::FS::kEinval);
+    CHECK(Kernel::FS::sysfs_create_sb(nullptr) == Kernel::FS::kEinval);
+    CHECK(Kernel::FS::vfs_rename("/proc/meminfo", "/proc/m2") == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_rmdir("/proc/self/fd") == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_symlink("x", "/proc/link") == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_link("/proc/meminfo", "/proc/link2") == Kernel::FS::kErofs);
+    CHECK(Kernel::FS::vfs_mknod("/proc/node", Kernel::FS::kModeChr | 0666U, 0U) ==
+          Kernel::FS::kErofs);
+    uint64_t off = 0U;
+    CHECK(proc_f->get_f_ops()->write(proc_f, "x", 1U, &off) == Kernel::FS::kErofs);
+
+    proc->fds().close(static_cast<uint32_t>(fd_num));
+    Kernel::Process::Process::set_current(nullptr);
+    Kernel::Process::Process::destroy(*proc);
 }
