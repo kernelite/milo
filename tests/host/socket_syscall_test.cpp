@@ -549,3 +549,142 @@ TEST_CASE("Socket syscalls cover accept, dgram addr, sockopt, shutdown, and iove
     const size_t final_slabs = Kernel::MM::heap_get_stats().slab_pages;
     CHECK((final_free + final_slabs) == (baseline_free + baseline_slabs));
 }
+
+TEST_CASE("SocketSyscalls null-current guards, sockopts, shutdown, sendmsg/recvmsg, and ENOTSOCK",
+          "[socket][syscalls][edge]") {
+    init_socket_syscall_env();
+
+    // Null current process guards
+    Kernel::Process::Process::set_current(nullptr);
+    CHECK(sys_socket(AF_UNIX, SOCK_STREAM, 0) == ERR_EINVAL);
+    CHECK(sys_socketpair(AF_UNIX, SOCK_STREAM, 0, 0U) == ERR_EINVAL);
+    CHECK(sys_bind(3U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_listen(3U, 1) == ERR_EINVAL);
+    CHECK(sys_accept4(3U, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_accept(3U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_connect(3U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_getsockname(3U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_getpeername(3U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_sendto(3U, 0U, 0U, 0, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_recvfrom(3U, 0U, 0U, 0, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_setsockopt(3U, 1, 2, 0U, 4U) == ERR_EINVAL);
+    CHECK(sys_getsockopt(3U, 1, 2, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_shutdown(3U, SHUT_RDWR) == ERR_EINVAL);
+    CHECK(sys_sendmsg(3U, 0U, 0) == ERR_EINVAL);
+    CHECK(sys_recvmsg(3U, 0U, 0) == ERR_EINVAL);
+
+    auto* const prev_proc = Kernel::Process::Process::current();
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    Kernel::Process::Process::set_current(proc);
+
+    constexpr uintptr_t USER_PAGE = 0x20000000ULL;
+    const uintptr_t user_paddr = Kernel::MM::alloc_frame();
+    REQUIRE(user_paddr != 0U);
+    REQUIRE(proc->address_space().map_user_page(USER_PAGE, user_paddr,
+                                                HAL::PageFlags::User | HAL::PageFlags::Read |
+                                                    HAL::PageFlags::Write));
+
+    // Invalid domain/type/protocol
+    CHECK(sys_socket(999, SOCK_STREAM, 0) == ERR_EAFNOSUPPORT);
+    CHECK(sys_socket(AF_UNIX, 999, 0) == ERR_EINVAL);
+    CHECK(sys_socketpair(AF_INET, SOCK_STREAM, 0, USER_PAGE) == ERR_EAFNOSUPPORT);
+    CHECK(sys_socketpair(AF_UNIX, SOCK_STREAM, 0, 0x1000U) == ERR_EFAULT);
+
+    // ENOTSOCK on regular file FD
+    const char tmp_path[] = "/tmp/not_a_sock.txt";
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE, tmp_path,
+                                     sizeof(tmp_path)) == 0);
+    const int64_t reg_fd = sys_openat(AT_FDCWD, USER_PAGE, O_CREAT | O_RDWR, 0644U);
+    REQUIRE(reg_fd >= 0);
+    CHECK(sys_bind(static_cast<uint64_t>(reg_fd), USER_PAGE, 16U) == ERR_ENOTSOCK);
+    CHECK(sys_listen(static_cast<uint64_t>(reg_fd), 1) == ERR_ENOTSOCK);
+    CHECK(sys_shutdown(static_cast<uint64_t>(reg_fd), SHUT_RDWR) == ERR_ENOTSOCK);
+    CHECK(sys_setsockopt(static_cast<uint64_t>(reg_fd), kSolSocket, kSoSndBuf, USER_PAGE, 4U) ==
+          ERR_ENOTSOCK);
+    CHECK(sys_getsockopt(static_cast<uint64_t>(reg_fd), kSolSocket, kSoType, USER_PAGE,
+                         USER_PAGE + 4U) == ERR_ENOTSOCK);
+    CHECK(sys_close(static_cast<uint64_t>(reg_fd)) == 0);
+
+    // socketpair AF_UNIX SOCK_STREAM + setsockopt/getsockopt + sendmsg/recvmsg + shutdown
+    REQUIRE(sys_socketpair(AF_UNIX, SOCK_STREAM, 0, USER_PAGE) == 0);
+    int32_t sv[2]{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), sv, USER_PAGE, sizeof(sv)) == 0);
+
+    int32_t opt = 1;
+    uint32_t optlen = sizeof(opt);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 16U, &opt, sizeof(opt)) ==
+            0);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), USER_PAGE + 20U, &optlen,
+                                     sizeof(optlen)) == 0);
+    CHECK(sys_getsockopt(static_cast<uint64_t>(sv[0]), kSolSocket, kSoType, USER_PAGE + 16U,
+                         USER_PAGE + 20U) == 0);
+    CHECK(sys_getsockopt(static_cast<uint64_t>(sv[0]), kSolSocket, kSoError, USER_PAGE + 16U,
+                         USER_PAGE + 20U) == 0);
+    CHECK(sys_getsockopt(static_cast<uint64_t>(sv[0]), kSolSocket, kSoSndBuf, USER_PAGE + 16U,
+                         USER_PAGE + 20U) == 0);
+    CHECK(sys_getsockopt(static_cast<uint64_t>(sv[0]), kSolSocket, kSoRcvBuf, USER_PAGE + 16U,
+                         USER_PAGE + 20U) == 0);
+    CHECK(sys_setsockopt(static_cast<uint64_t>(sv[0]), kSolSocket, kSoSndBuf, USER_PAGE + 16U,
+                         sizeof(opt)) == 0);
+    CHECK(sys_setsockopt(static_cast<uint64_t>(sv[0]), kSolSocket, 9999, USER_PAGE + 16U,
+                         sizeof(opt)) == ERR_ENOPROTOOPT);
+
+    // sendmsg / recvmsg with scatter-gather iovec
+    const char payload[] = "msg-iov";
+    const uintptr_t u_data = USER_PAGE + 64U;
+    const uintptr_t u_rx = USER_PAGE + 96U;
+    const uintptr_t u_iov_tx = USER_PAGE + 128U;
+    const uintptr_t u_iov_rx = USER_PAGE + 160U;
+    const uintptr_t u_msg_tx = USER_PAGE + 192U;
+    const uintptr_t u_msg_rx = USER_PAGE + 256U;
+
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), u_data, payload, sizeof(payload)) == 0);
+    linux_iovec tx_iov{.iov_base = u_data, .iov_len = sizeof(payload)};
+    linux_iovec rx_iov{.iov_base = u_rx, .iov_len = sizeof(payload)};
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), u_iov_tx, &tx_iov, sizeof(tx_iov)) ==
+            0);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), u_iov_rx, &rx_iov, sizeof(rx_iov)) ==
+            0);
+
+    linux_msghdr tx_hdr{};
+    tx_hdr.msg_iov = reinterpret_cast<void*>(u_iov_tx);
+    tx_hdr.msg_iovlen = 1U;
+    linux_msghdr rx_hdr{};
+    rx_hdr.msg_iov = reinterpret_cast<void*>(u_iov_rx);
+    rx_hdr.msg_iovlen = 1U;
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), u_msg_tx, &tx_hdr, sizeof(tx_hdr)) ==
+            0);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space(), u_msg_rx, &rx_hdr, sizeof(rx_hdr)) ==
+            0);
+
+    CHECK(sys_sendmsg(static_cast<uint64_t>(sv[0]), u_msg_tx, 0) ==
+          static_cast<int64_t>(sizeof(payload)));
+    CHECK(sys_recvmsg(static_cast<uint64_t>(sv[1]), u_msg_rx, 0) ==
+          static_cast<int64_t>(sizeof(payload)));
+
+    char got[sizeof(payload)]{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space(), got, u_rx, sizeof(got)) == 0);
+    CHECK(std::memcmp(got, payload, sizeof(payload)) == 0);
+
+    // shutdown validation and EFAULT on sendmsg/recvmsg
+    CHECK(sys_sendmsg(static_cast<uint64_t>(sv[0]), 0x1000U, 0) == ERR_EFAULT);
+    CHECK(sys_recvmsg(static_cast<uint64_t>(sv[1]), 0x1000U, 0) == ERR_EFAULT);
+    CHECK(sys_shutdown(static_cast<uint64_t>(sv[0]), 99) == ERR_EINVAL);
+    CHECK(sys_shutdown(static_cast<uint64_t>(sv[0]), SHUT_WR) == 0);
+
+    CHECK(sys_close(static_cast<uint64_t>(sv[0])) == 0);
+    CHECK(sys_close(static_cast<uint64_t>(sv[1])) == 0);
+
+    (void)proc->address_space().unmap_user_page(USER_PAGE);
+    if (Kernel::MM::page_ref_count(user_paddr) > 1U) {
+        Kernel::MM::page_put(user_paddr);
+    }
+    Kernel::MM::free_frame(user_paddr);
+    Kernel::Process::Process::set_current(prev_proc);
+    Kernel::Process::Process::destroy(*proc);
+    vfs_reset();
+}

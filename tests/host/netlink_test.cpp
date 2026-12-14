@@ -284,3 +284,58 @@ TEST_CASE("NETLINK_KOBJECT_UEVENT delivers multicast uevents and integrates with
 
     CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(fd)) == 0);
 }
+
+TEST_CASE("NetlinkSocket RTM_GETLINK/GETADDR/GETROUTE dumps and error paths",
+          "[net][netlink][edge]") {
+    init_nl_test_env();
+
+    DummyNlNic nic;
+    Ipv4Stack::instance().set_nic(&nic);
+
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    Kernel::Process::Process::set_current(proc);
+
+    const uintptr_t user_page = 0x20000000ULL;
+    const uintptr_t paddr = Kernel::MM::alloc_frame();
+    REQUIRE(paddr != 0U);
+    REQUIRE(proc->address_space().map_user_page(
+        user_page, paddr, HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+
+    const int64_t fd = Kernel::Syscalls::sys_socket(
+        Kernel::UAPI::AF_NETLINK,
+        static_cast<int32_t>(static_cast<uint32_t>(Kernel::UAPI::SOCK_RAW) |
+                             static_cast<uint32_t>(Kernel::UAPI::SOCK_NONBLOCK)),
+        0 /* NETLINK_ROUTE */);
+    REQUIRE(fd >= 0);
+
+    // Send RTM_GETLINK (18), RTM_GETADDR (22), RTM_GETROUTE (26) nlmsghdr requests
+    struct NlHdr {
+        uint32_t nlmsg_len;
+        uint16_t nlmsg_type;
+        uint16_t nlmsg_flags;
+        uint32_t nlmsg_seq;
+        uint32_t nlmsg_pid;
+    };
+    for (uint16_t rtm_type : {uint16_t{18U}, uint16_t{22U}, uint16_t{26U}}) {
+        NlHdr req{.nlmsg_len = sizeof(NlHdr),
+                  .nlmsg_type = rtm_type,
+                  .nlmsg_flags = 0x0301U,
+                  .nlmsg_seq = 1U,
+                  .nlmsg_pid = 0U};
+        REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page, &req,
+                                         sizeof(req)) >= 0);
+        CHECK(Kernel::Syscalls::sys_sendto(static_cast<uint64_t>(fd), user_page, sizeof(req), 0, 0U,
+                                           0ULL) == static_cast<int64_t>(sizeof(req)));
+        CHECK(Kernel::Syscalls::sys_recvfrom(static_cast<uint64_t>(fd), user_page + 128U, 512U, 0,
+                                             0U, 0U) > 0);
+    }
+
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(fd)) == 0);
+    Kernel::Process::Process::set_current(nullptr);
+    Kernel::Process::Process::destroy(*proc);
+    Ipv4Stack::instance().set_nic(nullptr);
+}
