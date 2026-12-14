@@ -434,3 +434,100 @@ TEST_CASE("FileSyscalls extended fcntl, stat, utimensat, access, renameat2, ioct
     REQUIRE(sys_close(static_cast<uint64_t>(fa)) == 0);
     REQUIRE(sys_close(static_cast<uint64_t>(fb)) == 0);
 }
+
+TEST_CASE("FileSyscalls and FdSyscalls null-current guards, fcntl/dup3, statfs, and metadata",
+          "[syscalls][fs][fd][edge]") {
+    init_file_syscalls_env();
+
+    // Null current process guards
+    Kernel::Process::Process::set_current(nullptr);
+    CHECK(sys_openat(AT_FDCWD, kStrArea, O_RDONLY, 0U) == ERR_EINVAL);
+    CHECK(sys_close(3U) == ERR_EBADF);
+    CHECK(sys_read(3U, kDataArea, 16U) == ERR_EBADF);
+    CHECK(sys_write(3U, kDataArea, 16U) == ERR_EBADF);
+    CHECK(sys_lseek(3U, 0, 0) == ERR_EBADF);
+    CHECK(sys_dup(3U) == ERR_EBADF);
+    CHECK(sys_dup3(3U, 4U, 0U) == ERR_EBADF);
+    CHECK(sys_fcntl(3U, F_GETFD, 0U) == ERR_EBADF);
+    CHECK(sys_pipe2(kDataArea, 0U) == ERR_EINVAL);
+    CHECK(sys_fstat(3U, kStructArea) == ERR_EBADF);
+    CHECK(sys_newfstatat(AT_FDCWD, kStrArea, kStructArea, 0U) == ERR_EINVAL);
+    CHECK(sys_getdents64(3U, kDataArea, 64U) == ERR_EBADF);
+    CHECK(sys_getcwd(kDataArea, 64U) == ERR_EINVAL);
+    CHECK(sys_chdir(kStrArea) == ERR_EINVAL);
+    CHECK(sys_fchdir(3) == ERR_EINVAL);
+    CHECK(sys_mkdirat(AT_FDCWD, kStrArea, 0755U) == ERR_EINVAL);
+    CHECK(sys_unlinkat(AT_FDCWD, kStrArea, 0U) == ERR_EINVAL);
+    CHECK(sys_renameat2(AT_FDCWD, kStrArea, AT_FDCWD, kStrArea2, 0U) == ERR_EINVAL);
+    CHECK(sys_symlinkat(kStrArea, AT_FDCWD, kStrArea2) == ERR_EINVAL);
+    CHECK(sys_linkat(AT_FDCWD, kStrArea, AT_FDCWD, kStrArea2, 0U) == ERR_EINVAL);
+    CHECK(sys_readlinkat(AT_FDCWD, kStrArea, kDataArea, 64U) == ERR_EINVAL);
+    CHECK(sys_ftruncate(3, 0U) == ERR_EBADF);
+    CHECK(sys_fchmod(3, 0644U) == ERR_EBADF);
+    CHECK(sys_fchmodat(AT_FDCWD, kStrArea, 0644U, 0U) == ERR_EINVAL);
+    CHECK(sys_fchown(3, 0U, 0U) == ERR_EBADF);
+    CHECK(sys_fchownat(AT_FDCWD, kStrArea, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_utimensat(AT_FDCWD, kStrArea, kStructArea, 0U) == ERR_EINVAL);
+    CHECK(sys_fsync(3U, 0) == ERR_EBADF);
+    CHECK(sys_statfs(kStrArea, kStructArea) == ERR_EINVAL);
+    CHECK(sys_fstatfs(3, kStructArea) == ERR_EINVAL);
+    CHECK(sys_faccessat(AT_FDCWD, kStrArea, 0, 0U) == ERR_EINVAL);
+
+    ScopedFileProcess ctx;
+
+    // pipe2, dup3, fcntl
+    CHECK(sys_pipe2(kBadUserAddr, 0U) == ERR_EFAULT);
+    CHECK(sys_pipe2(kDataArea, 0xFFFFU) == ERR_EINVAL);
+    REQUIRE(sys_pipe2(kDataArea, O_CLOEXEC | O_NONBLOCK) == 0);
+    int32_t pfd[2]{};
+    REQUIRE(Kernel::MM::copy_from_user(ctx.root(), pfd, kDataArea, sizeof(pfd)) == 0);
+
+    CHECK(sys_dup3(static_cast<uint64_t>(pfd[0]), static_cast<uint64_t>(pfd[0]), 0U) == ERR_EINVAL);
+    CHECK(sys_dup3(static_cast<uint64_t>(pfd[0]), 10U, 0x1234U) == ERR_EINVAL);
+    CHECK(sys_dup3(static_cast<uint64_t>(pfd[0]), 10U, O_CLOEXEC) == 10);
+    CHECK(sys_fcntl(10U, F_GETFD, 0U) == 1);
+    CHECK(sys_fcntl(10U, F_SETFD, 0U) == 0);
+    CHECK(sys_fcntl(10U, F_GETFD, 0U) == 0);
+    CHECK(sys_fcntl(10U, F_SETFL, O_NONBLOCK) == 0);
+    CHECK((static_cast<uint64_t>(sys_fcntl(10U, F_GETFL, 0U)) & O_NONBLOCK) != 0ULL);
+    const int64_t dup_fd = sys_fcntl(10U, F_DUPFD_CLOEXEC, 12U);
+    CHECK(dup_fd >= 12);
+    CHECK(sys_fcntl(10U, 0x9999U, 0U) == ERR_EINVAL);
+    CHECK(sys_ioctl(999U, 0U, 0U) == ERR_EBADF);
+
+    CHECK(sys_close(static_cast<uint64_t>(dup_fd)) == 0);
+    CHECK(sys_close(10U) == 0);
+    CHECK(sys_close(static_cast<uint64_t>(pfd[0])) == 0);
+    CHECK(sys_close(static_cast<uint64_t>(pfd[1])) == 0);
+
+    // File metadata, symlinkat/linkat/readlinkat, ftruncate, fsync, fdatasync, statfs/fstatfs,
+    // umask
+    ctx.write_str(kStrArea, "/tmp/fs_edge.txt");
+    const int64_t fd = sys_openat(AT_FDCWD, kStrArea, O_CREAT | O_RDWR, 0644U);
+    REQUIRE(fd >= 0);
+    ctx.write_str(kDataArea, "123456");
+    CHECK(sys_write(static_cast<uint64_t>(fd), kDataArea, 6U) == 6);
+    CHECK(sys_ftruncate(static_cast<uint64_t>(fd), 3U) == 0);
+    CHECK(sys_fsync(static_cast<uint64_t>(fd), 0) == 0);
+    CHECK(sys_fsync(static_cast<uint64_t>(fd), 1) == 0);
+    CHECK(sys_fchmod(static_cast<uint64_t>(fd), 0600U) == 0);
+    CHECK(sys_fchown(static_cast<uint64_t>(fd), 1000U, 1000U) == 0);
+    CHECK(sys_fstatfs(static_cast<uint64_t>(fd), kStructArea) == 0);
+    CHECK(sys_fstatfs(999, kStructArea) == ERR_EBADF);
+    CHECK(sys_statfs(kStrArea, kStructArea) == 0);
+    CHECK(sys_statfs(kBadUserAddr, kStructArea) == ERR_EFAULT);
+    CHECK(sys_fchmodat(AT_FDCWD, kStrArea, 0640U, 0U) == 0);
+    CHECK(sys_fchownat(AT_FDCWD, kStrArea, 0U, 0U, 0U) == 0);
+    CHECK(sys_faccessat(AT_FDCWD, kStrArea, 0, 0U) == 0);
+    CHECK(sys_utimensat(AT_FDCWD, kStrArea, 0U, 0U) == 0);
+
+    ctx.write_str(kStrArea2, "/tmp/fs_edge_sym");
+    CHECK(sys_symlinkat(kStrArea, AT_FDCWD, kStrArea2) == 0);
+    CHECK(sys_readlinkat(AT_FDCWD, kStrArea2, kDataArea, 64U) > 0);
+    ctx.write_str(kStrArea2, "/tmp/fs_edge_hard");
+    CHECK(sys_linkat(AT_FDCWD, kStrArea, AT_FDCWD, kStrArea2, 0U) == 0);
+    CHECK(sys_unlinkat(AT_FDCWD, kStrArea2, 0x9999U) == ERR_EINVAL);
+    CHECK(sys_unlinkat(AT_FDCWD, kStrArea2, 0U) == 0);
+
+    CHECK(sys_close(static_cast<uint64_t>(fd)) == 0);
+}

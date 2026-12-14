@@ -298,3 +298,75 @@ TEST_CASE("scheduling affinity policy priority credentials and capabilities work
     CHECK(sys_setresuid(0U, 0xFFFFFFFFU, 0xFFFFFFFFU) == ERR_EPERM);
     CHECK(sys_setgroups(0, 0U) == ERR_EPERM);
 }
+
+TEST_CASE("ProcessControlSyscalls capset, waitid, sched, priority, prctl, and ptrace",
+          "[process][syscalls][edge]") {
+    init_proc_ctrl_env();
+    ScopedProc sp;
+    Process::set_current(sp.proc);
+
+    constexpr uintptr_t p0 = 0x22000000ULL;
+    const uintptr_t f0 = Kernel::MM::alloc_frame();
+    REQUIRE(f0 != 0U);
+    REQUIRE(sp.proc->address_space().map_user_page(
+        p0, f0, HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+
+    // capget / capset
+    linux_cap_user_header hdr{.version = 0x20080522U, .pid = 0};
+    linux_cap_user_data data[2]{};
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), p0, &hdr, sizeof(hdr)) == 0);
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), p0 + 16U, data, sizeof(data)) == 0);
+    CHECK(sys_capget(p0, p0 + 16U) == 0);
+    CHECK(sys_capset(p0, p0 + 16U) == 0);
+    // Bad cap version
+    linux_cap_user_header bad_hdr{.version = 0x1234U, .pid = 0};
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), p0, &bad_hdr, sizeof(bad_hdr)) == 0);
+    CHECK(sys_capset(p0, p0 + 16U) == ERR_EINVAL);
+
+    // sched_* syscalls
+    uint32_t sched_param = 0U;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), p0, &sched_param,
+                                     sizeof(sched_param)) == 0);
+    CHECK(sys_sched_setparam(0, p0) == 0);
+    CHECK(sys_sched_getparam(0, p0) == 0);
+    CHECK(sys_sched_setscheduler(0, 0U, p0) == 0);
+    CHECK(sys_sched_getscheduler(0) == 0);
+    CHECK(sys_sched_setscheduler(0, 99U, p0) == ERR_EINVAL);
+    uint64_t cpu_mask = 1ULL;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), p0, &cpu_mask, sizeof(cpu_mask)) ==
+            0);
+    CHECK(sys_sched_setaffinity(0, sizeof(cpu_mask), p0) == 0);
+    CHECK(sys_sched_getaffinity(0, sizeof(cpu_mask), p0) == static_cast<int64_t>(sizeof(cpu_mask)));
+    CHECK(sys_sched_getaffinity(0, 0U, p0) == ERR_EINVAL);
+
+    // setpriority / getpriority
+    CHECK(sys_setpriority(0U, 0U, 5) == 0);
+    CHECK(sys_getpriority(0U, 0U) >= 0);
+    CHECK(sys_setpriority(1U, 0U, 0) == 0);
+    CHECK(sys_setpriority(2U, 0U, 0) == 0);
+    CHECK(sys_setpriority(99U, 0U, 0) == ERR_EINVAL);
+    CHECK(sys_getpriority(99U, 0U) == ERR_EINVAL);
+
+    // prctl: PR_SET_NAME, PR_GET_NAME, PR_SET_PDEATHSIG, PR_GET_PDEATHSIG, PR_SET_DUMPABLE,
+    // PR_GET_DUMPABLE, PR_SET_NO_NEW_PRIVS, PR_GET_NO_NEW_PRIVS, unknown
+    const char name[16] = "milo-worker";
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), p0, name, sizeof(name)) == 0);
+    CHECK(sys_prctl(PR_SET_NAME, p0, 0U, 0U, 0U) == 0);
+    CHECK(sys_prctl(PR_GET_NAME, p0 + 32U, 0U, 0U, 0U) == 0);
+    CHECK(sys_prctl(PR_SET_PDEATHSIG, 15U, 0U, 0U, 0U) == 0);
+    CHECK(sys_prctl(PR_GET_PDEATHSIG, p0 + 64U, 0U, 0U, 0U) == 0);
+    CHECK(sys_prctl(PR_SET_DUMPABLE, 1U, 0U, 0U, 0U) == 0);
+    CHECK(sys_prctl(PR_GET_DUMPABLE, 0U, 0U, 0U, 0U) == 1);
+    CHECK(sys_prctl(PR_SET_NO_NEW_PRIVS, 1U, 0U, 0U, 0U) == 0);
+    CHECK(sys_prctl(PR_GET_NO_NEW_PRIVS, 0U, 0U, 0U, 0U) == 1);
+    CHECK(sys_prctl(0x9999U, 0U, 0U, 0U, 0U) == ERR_EINVAL);
+
+    // waitid error paths & WNOHANG with no children
+    CHECK(sys_waitid(99U, 0U, p0, WEXITED | 1U, 0U) == ERR_EINVAL);
+    CHECK(sys_waitid(P_ALL, 0U, p0, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_waitid(P_ALL, 0U, p0, WEXITED | 1U, 0U) == ERR_ECHILD);
+
+    // ptrace basic validation
+    CHECK(sys_ptrace(PTRACE_TRACEME, 0, 0U, 0U) == ERR_EPERM);
+    CHECK(sys_ptrace(9999U, 99999, 0U, 0U) == ERR_ESRCH);
+}

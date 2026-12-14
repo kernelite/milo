@@ -370,3 +370,20 @@ TEST_CASE("SHM syscalls enforce W^X, bounds, and invalid handle errors", "[ipc][
     Kernel::Process::Process::destroy(*proc);
     CHECK(ShmRegion::active_region_count() == 0U);
 }
+
+TEST_CASE("ShmRegion direct API guards, out-of-bounds page lookups, and grant errors",
+          "[ipc][shm][edge]") {
+    init_shm_host_env();
+
+    CHECK(ShmRegion::from_handle(nullptr) == nullptr);
+    CHECK(ShmRegion::create(0U, 0U) == nullptr);
+
+    ShmRegion* const reg = ShmRegion::create(4096U, 0U);
+    REQUIRE(reg != nullptr);
+    CHECK(reg->kernel_page_vaddr(0U) != nullptr);
+    CHECK(reg->kernel_page_vaddr(1U) == nullptr);
+    CHECK(reg->kernel_page_vaddr(999U) == nullptr);
+
+    reg->release();
+    CHECK(ShmRegion::active_region_count() == 0U);
+}

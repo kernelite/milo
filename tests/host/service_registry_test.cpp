@@ -264,3 +264,90 @@ TEST_CASE("Userspace server register, lookup, IPC exchange, and exit fallback tr
     ServiceRegistry::reset();
     CHECK(Endpoint::active_endpoint_count() == 0U);
 }
+
+TEST_CASE("ServiceSyscalls null-current guards, EFAULT, and validation errors",
+          "[service][syscalls][edge]") {
+    init_svc_host_env();
+
+    // Null current process guards
+    Kernel::Process::Process::set_current(nullptr);
+    CHECK(Kernel::Syscalls::sys_milo_svc_register(0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_svc_unregister(0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_svc_lookup(0U, 0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_svc_stat(0U, 0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_svc_spawn(0U, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_svc_route(0U) == ERR_EINVAL);
+
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    Kernel::Process::Process::set_current(proc);
+
+    // EFAULT / bad user pointers
+    CHECK(Kernel::Syscalls::sys_milo_svc_register(0x1000U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_svc_unregister(0x1000U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_svc_lookup(0x1000U, 0U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_svc_stat(0x1000U, 0U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_svc_spawn(0x1000U, 0x1000U, 0U, 0U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_svc_route(0x1000U) == ERR_EFAULT);
+
+    Kernel::Process::Process::set_current(nullptr);
+    Kernel::Process::Process::destroy(*proc);
+    ServiceRegistry::reset();
+}
+
+TEST_CASE("ServiceRegistry direct validation, query_state, stat, and unregister paths",
+          "[ipc][service][edge]") {
+    init_svc_host_env();
+    const ScopedStdioOverride no_stdio(nullptr);
+
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    Kernel::Process::Process::set_current(proc);
+
+    // Direct API validation & lookup/stat/unregister error paths
+    CHECK(ServiceRegistry::query_state("") == ServiceState::Absent);
+    CHECK(ServiceRegistry::query_state("nonexistent.svc") == ServiceState::Absent);
+    CHECK(ServiceRegistry::unregister_service("", proc->tgid()) == ERR_EINVAL);
+    CHECK(ServiceRegistry::unregister_service("nonexistent.svc", proc->tgid()) == ERR_ENOENT);
+
+    Endpoint* looked_up = nullptr;
+    CHECK(ServiceRegistry::lookup_endpoint("", looked_up) == ERR_EINVAL);
+    CHECK(ServiceRegistry::lookup_endpoint("nonexistent.svc", looked_up) == ERR_ENOSYS);
+
+    service_info sinfo{};
+    CHECK(ServiceRegistry::stat_service("", sinfo) == ERR_EINVAL);
+    CHECK(ServiceRegistry::stat_service("nonexistent.svc", sinfo) == 0);
+    CHECK(sinfo.state == static_cast<uint32_t>(ServiceState::Absent));
+
+    Endpoint* const ep = Endpoint::create(proc->tgid());
+    REQUIRE(ep != nullptr);
+
+    service_desc empty_desc{};
+    CHECK(ServiceRegistry::register_service(empty_desc, proc->tgid(), ep) == ERR_EINVAL);
+    CHECK(ServiceRegistry::register_service(empty_desc, proc->tgid(), nullptr) == ERR_EINVAL);
+
+    service_desc valid_desc{};
+    std::memcpy(valid_desc.name, "test.edge.svc", 14U);
+    valid_desc.kind = static_cast<uint32_t>(ServiceKind::NetStack);
+    valid_desc.flags = SERVICE_FLAG_OPTIONAL;
+    REQUIRE(ServiceRegistry::register_service(valid_desc, proc->tgid(), ep) == 0);
+    CHECK(ServiceRegistry::query_state("test.edge.svc") == ServiceState::Ready);
+    CHECK(ServiceRegistry::stat_service("test.edge.svc", sinfo) == 0);
+    CHECK(sinfo.owner_pid == proc->tgid());
+
+    // Unregister by wrong PID -> ERR_EPERM, then by owner -> 0
+    CHECK(ServiceRegistry::unregister_service("test.edge.svc", proc->tgid() + 1U) == ERR_EPERM);
+    CHECK(ServiceRegistry::unregister_service("test.edge.svc", proc->tgid()) == 0);
+    CHECK(ServiceRegistry::query_state("test.edge.svc") == ServiceState::Stopped);
+
+    ep->release();
+    Kernel::Process::Process::set_current(nullptr);
+    Kernel::Process::Process::destroy(*proc);
+    ServiceRegistry::reset();
+}

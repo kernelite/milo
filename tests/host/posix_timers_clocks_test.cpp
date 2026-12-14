@@ -251,3 +251,60 @@ TEST_CASE("POSIX timer_create settime gettime getoverrun delete and teardown",
     CHECK(sys_timer_delete(tid) == ERR_EINVAL);
     CHECK(sys_timer_create(999ULL, u_sevp, u_tid) == ERR_EINVAL);
 }
+
+TEST_CASE("PosixTimerSyscalls null-current guards, EFAULT, bad timespec, and SIGEV_NONE",
+          "[timer][posix][edge]") {
+    init_timer_test_env();
+
+    // Null current process guards
+    Process::set_current(nullptr);
+    CHECK(sys_timer_create(CLOCK_MONOTONIC, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_timer_settime(0, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_timer_gettime(0, 0U) == ERR_EINVAL);
+    CHECK(sys_timer_getoverrun(0) == ERR_EINVAL);
+    CHECK(sys_timer_delete(0) == ERR_EINVAL);
+
+    ScopedProc sp;
+    Process::set_current(sp.proc);
+    constexpr uintptr_t kPage = 0x20000000ULL;
+    const uintptr_t frame = Kernel::MM::alloc_frame();
+    REQUIRE(frame != 0U);
+    REQUIRE(sp.proc->address_space().map_user_page(
+        kPage, frame, HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+
+    const uintptr_t u_tid = kPage;
+    const uintptr_t u_sevp = kPage + 64U;
+    const uintptr_t u_its = kPage + 128U;
+    const uintptr_t u_old = kPage + 192U;
+
+    // EFAULT and invalid SIGEV
+    CHECK(sys_timer_create(CLOCK_MONOTONIC, 0x1000U, u_tid) == ERR_EFAULT);
+    CHECK(sys_timer_create(CLOCK_MONOTONIC, 0U, 0x1000U) == ERR_EFAULT);
+    linux_sigevent sevp{};
+    sevp.sigev_notify = SIGEV_NONE;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), u_sevp, &sevp, sizeof(sevp)) == 0);
+    REQUIRE(sys_timer_create(CLOCK_MONOTONIC, u_sevp, u_tid) == 0);
+    int32_t timerid = -1;
+    REQUIRE(Kernel::MM::copy_from_user(sp.proc->address_space(), &timerid, u_tid,
+                                       sizeof(timerid)) == 0);
+
+    // Invalid timer id and EFAULT/EINVAL on settime/gettime/getoverrun
+    CHECK(sys_timer_gettime(999, u_old) == ERR_EINVAL);
+    CHECK(sys_timer_getoverrun(999) == ERR_EINVAL);
+    CHECK(sys_timer_gettime(timerid, 0x1000U) == ERR_EFAULT);
+    CHECK(sys_timer_settime(timerid, 0U, 0x1000U, 0U) == ERR_EFAULT);
+
+    linux_itimerspec bad_its{};
+    bad_its.it_value.tv_nsec = 1000000000LL;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), u_its, &bad_its, sizeof(bad_its)) ==
+            0);
+    CHECK(sys_timer_settime(timerid, 0U, u_its, 0U) == ERR_EINVAL);
+
+    // Valid TIMER_ABSTIME settime
+    linux_itimerspec abs_its{};
+    abs_its.it_value.tv_sec = 10;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), u_its, &abs_its, sizeof(abs_its)) ==
+            0);
+    CHECK(sys_timer_settime(timerid, TIMER_ABSTIME, u_its, u_old) == 0);
+    CHECK(sys_timer_delete(timerid) == 0);
+}

@@ -452,3 +452,60 @@ TEST_CASE("VirtioGpuDevice falls back to 1024x768 and rolls back cleanly on GPU 
         CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
     }
 }
+
+TEST_CASE("VirtioGpuDevice standalone init, IRQ dispatch, bind_from_bus, and flush_rect guards",
+          "[virtio][gpu][edge]") {
+    SimulatedGic gic{};
+    init_gpu_test_env(gic);
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+
+    {
+        VirtioGpuDevice gpu{};
+        CHECK_FALSE(gpu.flush_rect(0U, 0U, 10U, 10U)); // uninitialized
+        gpu.handle_irq();                              // uninitialized (m_slot == &m_owned_slot)
+        VirtioGpuDevice::irq_trampoline(58U, nullptr);
+        CHECK_FALSE(gpu.init(0U, 60U)); // invalid paddr
+
+        SimulatedVirtioGpuBackend gpu_hw(64U, 64U, 16U);
+        gpu_hw.attach(gpu);
+        gpu_hw.reset_queue_ready_latch();
+        REQUIRE(gpu.init(gpu_hw.paddr(), 60U, HostTest::SIM_PAGE_SIZE, 16U));
+        CHECK(gpu.is_initialized());
+
+        // IRQ dispatch: ISR == 0 then ISR == VIRTIO_MMIO_INT_VRING
+        const uint64_t base_irqs = gpu.irq_count();
+        gpu_hw.write_reg32(MMIO_INTERRUPT_STATUS, 0U);
+        CHECK(GicV2::dispatch_irq(60U));
+        CHECK(gpu.irq_count() == base_irqs);
+
+        gpu_hw.write_reg32(MMIO_INTERRUPT_STATUS, VIRTIO_MMIO_INT_VRING);
+        CHECK(GicV2::dispatch_irq(60U));
+        CHECK(gpu.irq_count() == base_irqs + 1ULL);
+
+        // flush_rect edge cases: zero rect & out-of-bounds rect
+        CHECK_FALSE(gpu.flush_rect(0U, 0U, 0U, 10U));
+        CHECK_FALSE(gpu.flush_rect(100U, 0U, 10U, 10U));
+        CHECK_FALSE(gpu.flush_rect(0U, 100U, 10U, 10U));
+
+        // Re-init while initialized exercises shutdown-on-reinit
+        gpu_hw.reset_queue_ready_latch();
+        REQUIRE(gpu.init(gpu_hw.paddr(), 60U, HostTest::SIM_PAGE_SIZE, 16U));
+        gpu.shutdown();
+
+        // bind_from_bus via VirtioMmioBus
+        auto& bus = VirtioMmioBus::instance();
+        REQUIRE(bus.register_slot(VirtioMmioSlotConfig{
+            .base_paddr = gpu_hw.paddr(),
+            .spi_irq = 61U,
+        }));
+        VirtioMmioSlot* const slot = bus.find_slot_by_paddr(gpu_hw.paddr());
+        REQUIRE(slot != nullptr);
+        CHECK_FALSE(VirtioGpuDevice::bind_from_bus(*slot, nullptr));
+        gpu_hw.reset_queue_ready_latch();
+        REQUIRE(bus.bind_device(VIRTIO_DEV_ID_GPU, &VirtioGpuDevice::bind_from_bus, &gpu));
+        gpu.shutdown();
+        bus.reset();
+    }
+
+    CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
+}

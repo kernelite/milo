@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "boot/fdt.hpp"
+#include "boot/initrd_cpio.hpp"
+#include "mm/AddressSpace.hpp"
 
 #include <array>
 #include <cstddef>
@@ -442,4 +444,341 @@ TEST_CASE("FDT handles 32-bit cells, invalid initrd, and empty memory fallback",
     CHECK(vlist.devices[0].base_paddr == 0x0A000000ULL);
     CHECK(vlist.devices[0].size == 0x200U);
     CHECK_FALSE(vlist.devices[0].has_irq);
+}
+
+namespace {
+
+class SyntheticCpioBuilder {
+  public:
+    void add_entry(std::string_view magic, uint32_t mode, std::string_view name,
+                   std::string_view data, bool uppercase_hex = false) noexcept {
+        const size_t hdr_off = m_len;
+        REQUIRE(hdr_off + 110U <= m_buf.size());
+
+        std::memcpy(m_buf.data() + hdr_off, magic.data(), 6U);
+        write_hex8(hdr_off + 6U, 1U, uppercase_hex);                                  // ino
+        write_hex8(hdr_off + 14U, mode, uppercase_hex);                               // mode
+        write_hex8(hdr_off + 22U, 0U, uppercase_hex);                                 // uid
+        write_hex8(hdr_off + 30U, 0U, uppercase_hex);                                 // gid
+        write_hex8(hdr_off + 38U, 1U, uppercase_hex);                                 // nlink
+        write_hex8(hdr_off + 46U, 0U, uppercase_hex);                                 // mtime
+        write_hex8(hdr_off + 54U, static_cast<uint32_t>(data.size()), uppercase_hex); // filesize
+        write_hex8(hdr_off + 62U, 0U, uppercase_hex);                                 // devmajor
+        write_hex8(hdr_off + 70U, 0U, uppercase_hex);                                 // devminor
+        write_hex8(hdr_off + 78U, 0U, uppercase_hex);                                 // rdevmajor
+        write_hex8(hdr_off + 86U, 0U, uppercase_hex);                                 // rdevminor
+        write_hex8(hdr_off + 94U, static_cast<uint32_t>(name.size() + 1U), uppercase_hex);
+        write_hex8(hdr_off + 102U, 0U, uppercase_hex); // check
+        m_len += 110U;
+
+        REQUIRE(m_len + name.size() + 1U <= m_buf.size());
+        std::memcpy(m_buf.data() + m_len, name.data(), name.size());
+        m_buf[m_len + name.size()] = '\0';
+        m_len += name.size() + 1U;
+        align4();
+
+        REQUIRE(m_len + data.size() <= m_buf.size());
+        if (!data.empty()) {
+            std::memcpy(m_buf.data() + m_len, data.data(), data.size());
+            m_len += data.size();
+        }
+        align4();
+    }
+
+    Kernel::Boot::InitrdLocation location() const noexcept {
+        const uintptr_t start = Kernel::MM::virt_to_phys(reinterpret_cast<uintptr_t>(m_buf.data()));
+        return Kernel::Boot::InitrdLocation{
+            .start_paddr = start,
+            .end_paddr = start + m_len,
+            .size = m_len,
+            .valid = true,
+        };
+    }
+
+    uint8_t* data() noexcept { return m_buf.data(); }
+    size_t size() const noexcept { return m_len; }
+
+  private:
+    void write_hex8(size_t offset, uint32_t val, bool uppercase) noexcept {
+        const char* digits = uppercase ? "0123456789ABCDEF" : "0123456789abcdef";
+        for (size_t i = 0U; i < 8U; ++i) {
+            const unsigned shift = static_cast<unsigned>((7U - i) * 4U);
+            m_buf[offset + i] = static_cast<uint8_t>(digits[(val >> shift) & 0xFU]);
+        }
+    }
+
+    void align4() noexcept {
+        while ((m_len & 3U) != 0U) {
+            REQUIRE(m_len < m_buf.size());
+            m_buf[m_len++] = 0U;
+        }
+    }
+
+    std::array<uint8_t, 2048> m_buf{};
+    size_t m_len{0U};
+};
+
+} // namespace
+
+TEST_CASE("initrd_lookup_file parses SVR4 newc CPIO and handles edge cases",
+          "[boot][initrd][cpio]") {
+    SyntheticCpioBuilder cpio;
+    cpio.add_entry("070701", 0040755U, "./dir", "");
+    cpio.add_entry("070701", 0100644U, "./dir/hello.txt", "hello-milo");
+    cpio.add_entry("070702", 0100755U, "/bin/app", "ABCDEF", true);
+    cpio.add_entry("070701", 0U, "TRAILER!!!", "");
+
+    const Kernel::Boot::InitrdLocation loc = cpio.location();
+    const uint8_t* out_data = nullptr;
+    size_t out_size = 0U;
+
+    // Invalid location / arguments
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(Kernel::Boot::InitrdLocation{}, "dir/hello.txt",
+                                                 out_data, out_size));
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(
+        Kernel::Boot::InitrdLocation{
+            .start_paddr = 0U, .end_paddr = 200U, .size = 200U, .valid = true},
+        "dir/hello.txt", out_data, out_size));
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(
+        Kernel::Boot::InitrdLocation{.start_paddr = loc.start_paddr,
+                                     .end_paddr = loc.start_paddr + 64U,
+                                     .size = 64U,
+                                     .valid = true},
+        "dir/hello.txt", out_data, out_size));
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(loc, nullptr, out_data, out_size));
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(loc, "", out_data, out_size));
+
+    // Non-regular directory entry must not be returned as a file
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(loc, "dir", out_data, out_size));
+
+    // Match ./dir/hello.txt with and without leading slash
+    REQUIRE(Kernel::Boot::initrd_lookup_file(loc, "dir/hello.txt", out_data, out_size));
+    REQUIRE(out_size == 10U);
+    CHECK(std::memcmp(out_data, "hello-milo", 10U) == 0);
+
+    REQUIRE(Kernel::Boot::initrd_lookup_file(loc, "/dir/hello.txt", out_data, out_size));
+    CHECK(out_size == 10U);
+
+    // Match 070702 CRC magic entry with leading slash and uppercase hex
+    REQUIRE(Kernel::Boot::initrd_lookup_file(loc, "bin/app", out_data, out_size));
+    REQUIRE(out_size == 6U);
+    CHECK(std::memcmp(out_data, "ABCDEF", 6U) == 0);
+
+    // Prefix/partial mismatches and missing file hitting TRAILER!!!
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(loc, "dir/hello", out_data, out_size));
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(loc, "dir/hello.txt.extra", out_data, out_size));
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(loc, "missing.txt", out_data, out_size));
+
+    // Archive without TRAILER!!! terminates cleanly at end of buffer
+    SyntheticCpioBuilder no_trailer;
+    no_trailer.add_entry("070701", 0100644U, "only.txt", "123");
+    CHECK_FALSE(
+        Kernel::Boot::initrd_lookup_file(no_trailer.location(), "absent.txt", out_data, out_size));
+
+    // Bad magic
+    SyntheticCpioBuilder bad_magic;
+    bad_magic.add_entry("070707", 0100644U, "a", "x");
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(bad_magic.location(), "a", out_data, out_size));
+
+    // Invalid hex digit in header
+    SyntheticCpioBuilder bad_hex;
+    bad_hex.add_entry("070701", 0100644U, "a", "x");
+    bad_hex.data()[14] = 'g';
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(bad_hex.location(), "a", out_data, out_size));
+
+    // namesize == 0
+    SyntheticCpioBuilder zero_name;
+    zero_name.add_entry("070701", 0100644U, "a", "x");
+    std::memcpy(zero_name.data() + 94U, "00000000", 8U);
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(zero_name.location(), "a", out_data, out_size));
+
+    // Truncated name / data_off > size
+    SyntheticCpioBuilder trunc_name;
+    trunc_name.add_entry("070701", 0100644U, "longname", "x");
+    Kernel::Boot::InitrdLocation trunc_name_loc = trunc_name.location();
+    trunc_name_loc.size = 114U;
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(trunc_name_loc, "longname", out_data, out_size));
+
+    // Truncated file payload
+    SyntheticCpioBuilder trunc_data;
+    trunc_data.add_entry("070701", 0100644U, "a", "12345678");
+    Kernel::Boot::InitrdLocation trunc_data_loc = trunc_data.location();
+    trunc_data_loc.size -= 4U;
+    CHECK_FALSE(Kernel::Boot::initrd_lookup_file(trunc_data_loc, "a", out_data, out_size));
+}
+
+TEST_CASE("FDT handles malformed properties, unterminated strings, and boundary regions",
+          "[fdt][edge]") {
+    // 1. Memory node edge cases: size_cells == 1, zero-size, sub-page, overflow, empty props
+    SyntheticDtbBuilder builder;
+    builder.begin_node("");
+    builder.prop_u32("#address-cells", 2U);
+    builder.prop_u32("#size-cells", 1U);
+
+    builder.begin_node("chosen");
+    // Malformed initrd property sizes (neither 4 nor 8 bytes)
+    builder.prop_u32_array("linux,initrd-start", std::array<uint32_t, 3>{1U, 2U, 3U}.data(), 3U);
+    builder.prop_u32_array("linux,initrd-end", std::array<uint32_t, 3>{1U, 2U, 3U}.data(), 3U);
+    builder.end_node();
+
+    builder.begin_node("memory@40000000");
+    builder.prop_string("device_type", "memory");
+    // Empty status prop tests prop_str_eq with len == 0? Use zero-length array
+    builder.prop_u32_array("status", nullptr, 0U);
+    // Tuple 1: zero size (ignored)
+    // Tuple 2: sub-page unaligned (0x40000800, 0x100) -> aligned_end <= aligned_start (ignored)
+    // Tuple 3: overflow raw_base (0xFFFFFFFFFFFFF800, 0x1000) (ignored)
+    // Tuple 4: valid 32-bit size (0x40000000, 0x00100000)
+    const uint32_t mem_regs[] = {
+        0x00000000U, 0x40000000U, 0x00000000U, 0x00000000U, 0x40000800U, 0x00000100U,
+        0xFFFFFFFFU, 0xFFFFF800U, 0x00001000U, 0x00000000U, 0x40000000U, 0x00100000U,
+    };
+    builder.prop_u32_array("reg", mem_regs, sizeof(mem_regs) / sizeof(mem_regs[0]));
+    builder.end_node();
+
+    // Virtio with empty compatible (len == 0), short reg, zero-size reg, and bad parent cells
+    builder.begin_node("bad-bus");
+    builder.prop_u32("#address-cells", 3U);
+    builder.prop_u32("#size-cells", 1U);
+    builder.begin_node("virtio_mmio@a000000");
+    builder.prop_string("compatible", "virtio,mmio");
+    builder.prop_u32_array("reg", std::array<uint32_t, 4>{0U, 0x0A000000U, 0U, 0x200U}.data(), 4U);
+    builder.end_node();
+    builder.end_node();
+
+    builder.begin_node("virtio-empty-compat");
+    builder.prop_u32_array("compatible", nullptr, 0U);
+    builder.prop_u32_array("reg", std::array<uint32_t, 1>{0x0A000000U}.data(), 1U);
+    builder.end_node();
+
+    builder.begin_node("virtio-short-reg");
+    builder.prop_string("compatible", "virtio,mmio");
+    builder.prop_u32_array("reg", std::array<uint32_t, 1>{0x0A000000U}.data(), 1U);
+    builder.end_node();
+
+    builder.begin_node("virtio-zero-size");
+    builder.prop_string("compatible", "virtio,mmio");
+    builder.prop_u32_array("reg", std::array<uint32_t, 3>{0U, 0x0A000000U, 0U}.data(), 3U);
+    builder.end_node();
+
+    builder.end_node();
+
+    const uintptr_t dtb_paddr = builder.finalize();
+    const Kernel::Boot::MemoryMap mmap = Kernel::Boot::find_memory_regions(dtb_paddr);
+    REQUIRE(mmap.count == 1U);
+    CHECK(mmap.regions[0].base_paddr == 0x40000000ULL);
+    CHECK(mmap.regions[0].size == 0x00100000ULL);
+    CHECK_FALSE(Kernel::Boot::find_initrd(dtb_paddr).valid);
+    CHECK(Kernel::Boot::find_virtio_mmio_devices(dtb_paddr).count == 0U);
+    CHECK_FALSE(Kernel::Boot::find_fw_cfg_device(dtb_paddr).valid);
+
+    // 2. Invalid #address-cells == 3 on root node -> decode_reg_property skips reg
+    SyntheticDtbBuilder bad_cells_dtb;
+    bad_cells_dtb.begin_node("");
+    bad_cells_dtb.prop_u32("#address-cells", 3U);
+    bad_cells_dtb.prop_u32("#size-cells", 1U);
+    bad_cells_dtb.begin_node("memory@40000000");
+    bad_cells_dtb.prop_string("device_type", "memory");
+    bad_cells_dtb.prop_u32_array(
+        "reg", std::array<uint32_t, 4>{0U, 0U, 0x40000000U, 0x100000U}.data(), 4U);
+    bad_cells_dtb.end_node();
+    bad_cells_dtb.end_node();
+    const Kernel::Boot::MemoryMap fallback_mmap =
+        Kernel::Boot::find_memory_regions(bad_cells_dtb.finalize());
+    CHECK(fallback_mmap.count == 1U);
+
+    // 3. Truncated struct / unknown token / out-of-range string nameoff across parsers
+    SyntheticDtbBuilder trunc_dtb;
+    trunc_dtb.begin_node("");
+    trunc_dtb.begin_node("chosen");
+    trunc_dtb.prop_u32("linux,initrd-start", 0x44000000U);
+    trunc_dtb.end_node();
+    trunc_dtb.end_node();
+    const uintptr_t trunc_paddr = trunc_dtb.finalize();
+    uint8_t* const raw = trunc_dtb.blob_data();
+    // Shrink totalsize / size_dt_struct to trigger unknown token or truncated prop/node paths
+    const uint32_t orig_struct_size =
+        (static_cast<uint32_t>(raw[36]) << 24U) | (static_cast<uint32_t>(raw[37]) << 16U) |
+        (static_cast<uint32_t>(raw[38]) << 8U) | static_cast<uint32_t>(raw[39]);
+    const uint32_t off_struct =
+        (static_cast<uint32_t>(raw[8]) << 24U) | (static_cast<uint32_t>(raw[9]) << 16U) |
+        (static_cast<uint32_t>(raw[10]) << 8U) | static_cast<uint32_t>(raw[11]);
+
+    // Overwrite FDT_END with unknown token 0x12345678
+    SyntheticDtbBuilder::patch_be32(raw + off_struct + orig_struct_size - 4U, 0x12345678U);
+    (void)Kernel::Boot::find_memory_regions(trunc_paddr);
+    (void)Kernel::Boot::find_initrd(trunc_paddr);
+    (void)Kernel::Boot::find_virtio_mmio_devices(trunc_paddr);
+    (void)Kernel::Boot::find_fw_cfg_device(trunc_paddr);
+
+    // Unterminated strings block: corrupt the last byte of strings block to non-NUL
+    SyntheticDtbBuilder unterminated_str_dtb;
+    unterminated_str_dtb.begin_node("");
+    unterminated_str_dtb.prop_u32("#address-cells", 2U);
+    unterminated_str_dtb.end_node();
+    const uintptr_t ustr_paddr = unterminated_str_dtb.finalize();
+    uint8_t* const uraw = unterminated_str_dtb.blob_data();
+    const uint32_t off_strings =
+        (static_cast<uint32_t>(uraw[12]) << 24U) | (static_cast<uint32_t>(uraw[13]) << 16U) |
+        (static_cast<uint32_t>(uraw[14]) << 8U) | static_cast<uint32_t>(uraw[15]);
+    const uint32_t strings_size =
+        (static_cast<uint32_t>(uraw[32]) << 24U) | (static_cast<uint32_t>(uraw[33]) << 16U) |
+        (static_cast<uint32_t>(uraw[34]) << 8U) | static_cast<uint32_t>(uraw[35]);
+    if (strings_size > 0U) {
+        uraw[off_strings + strings_size - 1U] = 'X';
+    }
+    (void)Kernel::Boot::find_memory_regions(ustr_paddr);
+    (void)Kernel::Boot::find_initrd(ustr_paddr);
+    (void)Kernel::Boot::find_virtio_mmio_devices(ustr_paddr);
+    (void)Kernel::Boot::find_fw_cfg_device(ustr_paddr);
+
+    // 4. nameoff >= strings_size inside chosen (hits lookup_string nameoff check + find_initrd)
+    SyntheticDtbBuilder bad_nameoff_dtb;
+    bad_nameoff_dtb.begin_node("");
+    bad_nameoff_dtb.begin_node("chosen");
+    bad_nameoff_dtb.prop_u32("linux,initrd-start", 0x44000000U);
+    bad_nameoff_dtb.end_node();
+    bad_nameoff_dtb.end_node();
+    const uintptr_t bno_paddr = bad_nameoff_dtb.finalize();
+    uint8_t* const bno_raw = bad_nameoff_dtb.blob_data();
+    const uint32_t bno_off_struct =
+        (static_cast<uint32_t>(bno_raw[8]) << 24U) | (static_cast<uint32_t>(bno_raw[9]) << 16U) |
+        (static_cast<uint32_t>(bno_raw[10]) << 8U) | static_cast<uint32_t>(bno_raw[11]);
+    // Root FDT_BEGIN_NODE(4) + ""(4) + chosen FDT_BEGIN_NODE(4) + "chosen\0"(8) = 20;
+    // FDT_PROP(4) + len(4) = 28 -> nameoff is at bno_off_struct + 28
+    SyntheticDtbBuilder::patch_be32(bno_raw + bno_off_struct + 28U, 0x00FFFFFFU);
+    (void)Kernel::Boot::find_initrd(bno_paddr);
+
+    // 5. Truncated FDT_PROP header (offset + 8 > struct_size) and truncated payload
+    SyntheticDtbBuilder trunc_prop_dtb;
+    trunc_prop_dtb.begin_node("");
+    trunc_prop_dtb.prop_u32("foo", 1U);
+    trunc_prop_dtb.end_node();
+    const uintptr_t tp_paddr = trunc_prop_dtb.finalize();
+    uint8_t* const tp_raw = trunc_prop_dtb.blob_data();
+    // Root FDT_BEGIN_NODE(4) + ""(4) = 8; FDT_PROP(4) + len(4) = 16 -> truncate struct_size to 16
+    SyntheticDtbBuilder::patch_be32(tp_raw + 36U, 16U);
+    (void)Kernel::Boot::find_memory_regions(tp_paddr);
+    (void)Kernel::Boot::find_initrd(tp_paddr);
+    (void)Kernel::Boot::find_virtio_mmio_devices(tp_paddr);
+    (void)Kernel::Boot::find_fw_cfg_device(tp_paddr);
+
+    // Truncated payload: struct_size = 22 (8 header + 4 FDT_PROP + 8 len/nameoff + 2 bytes of 4)
+    SyntheticDtbBuilder::patch_be32(tp_raw + 36U, 22U);
+    (void)Kernel::Boot::find_memory_regions(tp_paddr);
+    (void)Kernel::Boot::find_initrd(tp_paddr);
+    (void)Kernel::Boot::find_virtio_mmio_devices(tp_paddr);
+    (void)Kernel::Boot::find_fw_cfg_device(tp_paddr);
+
+    // Unterminated node name: struct_size = 10 (4 FDT_BEGIN_NODE + 4 "" + 4 FDT_BEGIN_NODE? Use 6:
+    // 4 FDT_BEGIN_NODE + 2 non-zero)
+    SyntheticDtbBuilder::patch_be32(tp_raw + 36U, 8U);
+    tp_raw[bno_off_struct + 4U] = 'a';
+    tp_raw[bno_off_struct + 5U] = 'b';
+    tp_raw[bno_off_struct + 6U] = 'c';
+    tp_raw[bno_off_struct + 7U] = 'd';
+    (void)Kernel::Boot::find_memory_regions(tp_paddr);
+    (void)Kernel::Boot::find_initrd(tp_paddr);
+    (void)Kernel::Boot::find_virtio_mmio_devices(tp_paddr);
+    (void)Kernel::Boot::find_fw_cfg_device(tp_paddr);
 }

@@ -94,6 +94,7 @@ TEST_CASE("signalfd4 and epoll_pwait2 validate arguments, poll, and dequeue sigi
           "[ipc][eventloop][signalfd4][epoll_pwait2]") {
     init_event_p2_env();
     ScopedEventProc sp;
+    Kernel::Process::Process::set_current(sp.proc);
     REQUIRE(sp.proc != nullptr);
     Process::set_current(sp.proc);
 
@@ -228,6 +229,7 @@ TEST_CASE(
             base_free = Kernel::MM::pfa_free_pages_count();
         }
         ScopedEventProc sp;
+        Kernel::Process::Process::set_current(sp.proc);
         REQUIRE(sp.proc != nullptr);
         Process::set_current(sp.proc);
 
@@ -291,6 +293,7 @@ TEST_CASE("epoll_ctl evicts stale watches when a closed FD number is reused",
           "[ipc][eventloop][epoll]") {
     init_event_p2_env();
     ScopedEventProc sp;
+    Kernel::Process::Process::set_current(sp.proc);
     REQUIRE(sp.proc != nullptr);
     Process::set_current(sp.proc);
 
@@ -332,5 +335,129 @@ TEST_CASE("epoll_ctl evicts stale watches when a closed FD number is reused",
     CHECK(sys_close(static_cast<uint64_t>(sfd2)) == 0);
     CHECK(sys_close(static_cast<uint64_t>(epfd)) == 0);
     sp.proc->address_space().unmap_user_page(kUserPage);
+    Kernel::MM::free_frame(frame);
+}
+
+TEST_CASE("EventSyscalls null-current guards, invalid flags, epoll_ctl errors, and timerfd",
+          "[event][syscalls][edge]") {
+    init_event_p2_env();
+    Kernel::Process::Process::set_current(nullptr);
+
+    // Null current process guards
+    CHECK(sys_epoll_create1(0U) == ERR_EINVAL);
+    CHECK(sys_epoll_ctl(3, EPOLL_CTL_ADD, 4, 0U) == ERR_EINVAL);
+    CHECK(sys_epoll_pwait(3, 0U, 1, 0, 0U, 8U) == ERR_EINVAL);
+    CHECK(sys_eventfd2(0U, 0U) == ERR_EINVAL);
+    CHECK(sys_timerfd_create(CLOCK_MONOTONIC, 0U) == ERR_EINVAL);
+    CHECK(sys_timerfd_settime(3, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_timerfd_gettime(3, 0U) == ERR_EINVAL);
+    CHECK(sys_signalfd4(-1, 0U, 8U, 0U) == ERR_EINVAL);
+
+    ScopedEventProc sp;
+    Kernel::Process::Process::set_current(sp.proc);
+    constexpr uintptr_t kEdgePage = 0x20000000ULL;
+    const uintptr_t frame = Kernel::MM::alloc_frame();
+    REQUIRE(frame != 0U);
+    REQUIRE(sp.proc->address_space().map_user_page(
+        kEdgePage, frame, HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+
+    // Invalid flags
+    CHECK(sys_epoll_create1(0x9999U) == ERR_EINVAL);
+    CHECK(sys_eventfd2(0U, 0x9999U) == ERR_EINVAL);
+    CHECK(sys_timerfd_create(999, 0U) == ERR_EINVAL);
+    CHECK(sys_timerfd_create(CLOCK_MONOTONIC, 0x9999U) == ERR_EINVAL);
+    CHECK(sys_signalfd4(-1, kEdgePage, 4U, 0U) == ERR_EINVAL);
+    CHECK(sys_signalfd4(-1, kEdgePage, sizeof(uint64_t), 0x9999U) == ERR_EINVAL);
+
+    // epoll_ctl / epoll_pwait validation
+    const int64_t epfd = sys_epoll_create1(EPOLL_CLOEXEC);
+    REQUIRE(epfd >= 0);
+    const int64_t efd = sys_eventfd2(1U, EFD_NONBLOCK);
+    REQUIRE(efd >= 0);
+    CHECK(sys_epoll_ctl(static_cast<int32_t>(epfd), EPOLL_CTL_DEL, static_cast<int32_t>(efd), 0U) ==
+          ERR_ENOENT);
+    CHECK(sys_epoll_ctl(static_cast<int32_t>(epfd), EPOLL_CTL_MOD, static_cast<int32_t>(efd),
+                        0x1000U) == ERR_EFAULT);
+    CHECK(sys_epoll_ctl(static_cast<int32_t>(epfd), 99U, static_cast<int32_t>(efd), kEdgePage) ==
+          ERR_EINVAL);
+    CHECK(sys_epoll_pwait(static_cast<int32_t>(epfd), kEdgePage, 0, 0, 0U, sizeof(uint64_t)) ==
+          ERR_EINVAL);
+    CHECK(sys_epoll_pwait(static_cast<int32_t>(epfd), 0x1000U, 1, 0, 0U, sizeof(uint64_t)) ==
+          ERR_EFAULT);
+
+    // timerfd_settime / timerfd_gettime error paths
+    const int64_t tfd = sys_timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    REQUIRE(tfd >= 0);
+    CHECK(sys_timerfd_gettime(999, kEdgePage) == ERR_EBADF);
+    CHECK(sys_timerfd_gettime(static_cast<int32_t>(tfd), 0x1000U) == ERR_EFAULT);
+    CHECK(sys_timerfd_settime(static_cast<int32_t>(tfd), 0U, 0x1000U, 0U) == ERR_EFAULT);
+    linux_itimerspec bad_its{};
+    bad_its.it_value.tv_nsec = 1000000000LL;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), kEdgePage, &bad_its,
+                                     sizeof(bad_its)) == 0);
+    CHECK(sys_timerfd_settime(static_cast<int32_t>(tfd), 0U, kEdgePage, 0U) == ERR_EINVAL);
+
+    CHECK(sys_close(static_cast<uint64_t>(tfd)) == 0);
+    CHECK(sys_close(static_cast<uint64_t>(efd)) == 0);
+    CHECK(sys_close(static_cast<uint64_t>(epfd)) == 0);
+    sp.proc->address_space().unmap_user_page(kEdgePage);
+    Kernel::MM::free_frame(frame);
+}
+
+TEST_CASE("EventLoop eventfd semaphore/overflow, timerfd disarm, and signalfd EAGAIN",
+          "[ipc][eventloop][edge]") {
+    init_event_p2_env();
+    ScopedEventProc sp;
+    Kernel::Process::Process::set_current(sp.proc);
+    constexpr uintptr_t kPage = 0x20000000ULL;
+    const uintptr_t frame = Kernel::MM::alloc_frame();
+    REQUIRE(frame != 0U);
+    REQUIRE(sp.proc->address_space().map_user_page(
+        kPage, frame, HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+
+    // EventFd semaphore mode, short read/write, overflow, and EAGAIN
+    const int64_t efd = sys_eventfd2(2U, EFD_NONBLOCK | EFD_SEMAPHORE);
+    REQUIRE(efd >= 0);
+    CHECK(sys_read(static_cast<uint64_t>(efd), kPage, 4U) == ERR_EINVAL);
+    CHECK(sys_write(static_cast<uint64_t>(efd), kPage, 4U) == ERR_EINVAL);
+
+    uint64_t val = 0xFFFFFFFFFFFFFFFFULL;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), kPage, &val, sizeof(val)) == 0);
+    CHECK(sys_write(static_cast<uint64_t>(efd), kPage, sizeof(val)) == ERR_EINVAL);
+
+    val = 0xFFFFFFFFFFFFFFFEULL;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), kPage, &val, sizeof(val)) == 0);
+    CHECK(sys_write(static_cast<uint64_t>(efd), kPage, sizeof(val)) == ERR_EAGAIN);
+
+    // Semaphore read decrements by 1 twice then returns EAGAIN
+    CHECK(sys_read(static_cast<uint64_t>(efd), kPage, sizeof(val)) == 8);
+    REQUIRE(Kernel::MM::copy_from_user(sp.proc->address_space(), &val, kPage, sizeof(val)) == 0);
+    CHECK(val == 1ULL);
+    CHECK(sys_read(static_cast<uint64_t>(efd), kPage, sizeof(val)) == 8);
+    CHECK(sys_read(static_cast<uint64_t>(efd), kPage, sizeof(val)) == ERR_EAGAIN);
+    CHECK(sys_close(static_cast<uint64_t>(efd)) == 0);
+
+    // TimerFd short read, EAGAIN, and disarm
+    const int64_t tfd = sys_timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    REQUIRE(tfd >= 0);
+    CHECK(sys_read(static_cast<uint64_t>(tfd), kPage, 4U) == ERR_EINVAL);
+    CHECK(sys_read(static_cast<uint64_t>(tfd), kPage, 8U) == ERR_EAGAIN);
+    linux_itimerspec disarm{};
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), kPage, &disarm, sizeof(disarm)) ==
+            0);
+    CHECK(sys_timerfd_settime(static_cast<int32_t>(tfd), 0U, kPage, kPage + 64U) == 0);
+    CHECK(sys_timerfd_gettime(static_cast<int32_t>(tfd), kPage + 64U) == 0);
+    CHECK(sys_close(static_cast<uint64_t>(tfd)) == 0);
+
+    // SignalFd short read and EAGAIN
+    uint64_t mask = 1ULL << (Kernel::Process::SIG_TERM - 1U);
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), kPage, &mask, sizeof(mask)) == 0);
+    const int64_t sfd = sys_signalfd4(-1, kPage, sizeof(mask), SFD_NONBLOCK);
+    REQUIRE(sfd >= 0);
+    CHECK(sys_read(static_cast<uint64_t>(sfd), kPage + 64U, 4U) == ERR_EINVAL);
+    CHECK(sys_read(static_cast<uint64_t>(sfd), kPage + 64U, 128U) == ERR_EAGAIN);
+    CHECK(sys_close(static_cast<uint64_t>(sfd)) == 0);
+
+    sp.proc->address_space().unmap_user_page(kPage);
     Kernel::MM::free_frame(frame);
 }

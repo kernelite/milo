@@ -252,3 +252,43 @@ TEST_CASE("Ring-0 IPC pipes transfer ring buffer data and propagate EOF", "[ipc]
     REQUIRE(read_end->read(buf, sizeof(buf)) == 0);
     read_end->release();
 }
+
+TEST_CASE("rootfs statfs, readdir EOF, lseek bounds, and EROFS guards", "[rootfs][edge]") {
+    HostTest::reset_host_hal();
+    vfs_reset();
+    rootfs_reset();
+    devfs_reset();
+
+    CpioBuilder builder;
+    builder.add_entry("a.txt", kModeReg | 0644U, "hello");
+    builder.add_entry("sub/b.txt", kModeReg | 0644U, "world");
+    builder.finish();
+    REQUIRE(rootfs_mount_cpio(builder.data(), builder.size()) == kOk);
+
+    Dentry* root_d = nullptr;
+    REQUIRE(vfs_namei("/", nullptr, &root_d) == kOk);
+    VfsStatfs st{};
+    REQUIRE(vfs_statfs(root_d->get_sb(), &st) == kOk);
+    root_d->release();
+
+    // EROFS for symlink, link, mknod
+    CHECK(vfs_symlink("a.txt", "/sym") == kErofs);
+    CHECK(vfs_link("/a.txt", "/hard") == kErofs);
+    CHECK(vfs_mknod("/devnode", kModeChr | 0666U, 0U) == kErofs);
+
+    // lseek invalid whence / negative result
+    File* f = nullptr;
+    REQUIRE(vfs_open("/a.txt", kOpenReadOnly, 0U, &f) == kOk);
+    CHECK(vfs_lseek(f, -100, SeekWhence::kEnd) == kEinval);
+    CHECK(vfs_close(f) == kOk);
+
+    // readdir / and /sub
+    for (const char* dp : {"/", "/sub"}) {
+        File* dir = nullptr;
+        REQUIRE(vfs_open(dp, kOpenReadOnly | kOpenDirectory, 0U, &dir) == kOk);
+        DirEntryInfo e{};
+        while (vfs_readdir(dir, &e) == kOk) {
+        }
+        CHECK(vfs_close(dir) == kOk);
+    }
+}

@@ -348,3 +348,106 @@ TEST_CASE("Device delegation enforces MMIO_RO and auto-revokes on driver process
     Kernel::Process::Process::destroy(*root);
     CHECK(DeviceGrant::active_grant_count() == 0U);
 }
+
+TEST_CASE("DeviceSyscalls null-current guards, EBADF, EFAULT, and validation errors",
+          "[device][syscalls][edge]") {
+    init_dev_host_env();
+
+    // Null current process guards
+    Kernel::Process::Process::set_current(nullptr);
+    CHECK(Kernel::Syscalls::sys_milo_dev_grant(1U, 0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_dev_claim(1ULL, 0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_dev_map_mmio(3, 0U, 0U, 0U, 4096U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_dev_irq_wait(3, 0ULL) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_dev_irq_ack(3) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_dev_stat(3, 0U) == ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_milo_dev_revoke(1ULL) == ERR_EINVAL);
+
+    auto* const proc = Kernel::Process::Process::create(0U);
+    REQUIRE(proc != nullptr);
+    auto as_res = Kernel::MM::AddressSpace::create();
+    REQUIRE(as_res.is_ok());
+    proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+    Kernel::Process::Process::set_current(proc);
+
+    // EFAULT / EBADF / ENOENT guards
+    CHECK(Kernel::Syscalls::sys_milo_dev_grant(proc->pid(), 0x1000U) == ERR_EFAULT);
+    CHECK(Kernel::Syscalls::sys_milo_dev_claim(99999ULL, 0U) == ERR_ENOENT);
+    CHECK(Kernel::Syscalls::sys_milo_dev_map_mmio(99, 0U, 0U, 0U, 4096U) == ERR_EBADF);
+    CHECK(Kernel::Syscalls::sys_milo_dev_irq_wait(99, 0ULL) == ERR_EBADF);
+    CHECK(Kernel::Syscalls::sys_milo_dev_irq_ack(99) == ERR_EBADF);
+    CHECK(Kernel::Syscalls::sys_milo_dev_stat(99, 0x1000U) == ERR_EBADF);
+    CHECK(Kernel::Syscalls::sys_milo_dev_revoke(99999ULL) == ERR_ENOENT);
+
+    Kernel::Process::Process::set_current(nullptr);
+    Kernel::Process::Process::destroy(*proc);
+}
+
+TEST_CASE("DeviceGrant direct API validation, claim/revoke errors, and handle guards",
+          "[ipc][device][edge]") {
+    init_dev_host_env();
+    const ScopedStdioOverride no_stdio(nullptr);
+
+    CHECK(DeviceGrant::from_handle(nullptr) == nullptr);
+    CHECK(DeviceGrant::find_by_id(99999ULL) == nullptr);
+
+    uintptr_t root_va = 0U;
+    uintptr_t drv_va = 0U;
+    auto* const root = create_user_proc_with_page(root_va);
+    auto* const drv = create_user_proc_with_page(drv_va);
+    REQUIRE(root != nullptr);
+    REQUIRE(drv != nullptr);
+
+    // Invalid grant descriptors
+    Kernel::Process::Process::set_current(root);
+    CHECK(Kernel::Syscalls::sys_milo_dev_revoke(99999ULL) == ERR_ENOENT);
+    dev_grant_desc bad_desc{};
+    bad_desc.mmio_paddr = 0x0A003000ULL;
+    bad_desc.mmio_size = 0U; // invalid zero size
+    REQUIRE(Kernel::MM::copy_to_user(root->address_space(), root_va, &bad_desc, sizeof(bad_desc)) ==
+            0);
+    CHECK(Kernel::Syscalls::sys_milo_dev_grant(drv->tgid(), root_va) == ERR_EINVAL);
+
+    bad_desc.mmio_paddr = 0x0A003001ULL; // unaligned
+    bad_desc.mmio_size = 4096U;
+    REQUIRE(Kernel::MM::copy_to_user(root->address_space(), root_va, &bad_desc, sizeof(bad_desc)) ==
+            0);
+    CHECK(Kernel::Syscalls::sys_milo_dev_grant(drv->tgid(), root_va) == ERR_EINVAL);
+
+    // Valid grant -> wrong-PID claim -> valid claim -> duplicate claim -> unauthorized revoke
+    bad_desc.mmio_paddr = 0x0A003000ULL;
+    bad_desc.mmio_size = 4096U;
+    bad_desc.irq_line = 98U;
+    REQUIRE(Kernel::MM::copy_to_user(root->address_space(), root_va, &bad_desc, sizeof(bad_desc)) ==
+            0);
+    const int64_t gid = Kernel::Syscalls::sys_milo_dev_grant(drv->tgid(), root_va);
+    REQUIRE(gid > 0);
+
+    DeviceGrant* const grant = DeviceGrant::find_by_id(static_cast<uint64_t>(gid));
+    REQUIRE(grant != nullptr);
+    Kernel::Core::KernelHandle* claimed_h = nullptr;
+    CHECK(grant->claim_handle(root->tgid(), 0U, &claimed_h) == ERR_EACCES);
+    REQUIRE(grant->claim_handle(drv->tgid(), 0U, &claimed_h) == 0);
+    REQUIRE(claimed_h != nullptr);
+    Kernel::Core::KernelHandle* dup_h = nullptr;
+    CHECK(grant->claim_handle(drv->tgid(), 0U, &dup_h) == ERR_EBUSY);
+
+    uintptr_t other_va = 0U;
+    auto* const other = create_user_proc_with_page(other_va);
+    REQUIRE(other != nullptr);
+    Kernel::Process::Process::set_current(other);
+    CHECK(Kernel::Syscalls::sys_milo_dev_revoke(static_cast<uint64_t>(gid)) == ERR_EPERM);
+
+    Kernel::Process::Process::set_current(root);
+    CHECK(Kernel::Syscalls::sys_milo_dev_revoke(static_cast<uint64_t>(gid)) == 0);
+    claimed_h->release();
+    grant->release();
+
+    Kernel::Process::Process::set_current(nullptr);
+    Kernel::Process::Process::destroy(*other);
+
+    Kernel::Process::Process::set_current(nullptr);
+    Kernel::Process::Process::destroy(*drv);
+    Kernel::Process::Process::destroy(*root);
+    CHECK(DeviceGrant::active_grant_count() == 0U);
+}
