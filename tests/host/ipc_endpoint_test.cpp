@@ -387,3 +387,87 @@ TEST_CASE("IPC syscalls validate handles, flags, pointers, nonblock mode, and ow
     Kernel::Process::Process::destroy(*proc);
     CHECK(Endpoint::active_endpoint_count() == 0U);
 }
+
+TEST_CASE("Pipe and Endpoint edge cases: EAGAIN, EPIPE, EINTR, poll, and handle guards",
+          "[ipc][pipe][endpoint][edge]") {
+    init_ipc_host_env();
+    const ScopedStdioOverride no_stdio(nullptr);
+
+    // Pipe::create_handles null-pointer guards
+    Kernel::Core::KernelHandle* r_h = nullptr;
+    Kernel::Core::KernelHandle* w_h = nullptr;
+    CHECK(Kernel::IPC::create_pipe_handles(nullptr, &w_h) == ERR_EINVAL);
+    CHECK(Kernel::IPC::create_pipe_handles(&r_h, nullptr) == ERR_EINVAL);
+
+    REQUIRE(Kernel::IPC::create_pipe_handles(&r_h, &w_h) == 0);
+    REQUIRE(r_h != nullptr);
+    REQUIRE(w_h != nullptr);
+
+    char buf[64]{};
+    // Invalid read/write/seek/direction guards
+    r_h->set_status_flags(Kernel::Core::kHandleNonBlock);
+    w_h->set_status_flags(Kernel::Core::kHandleNonBlock);
+    CHECK(r_h->read(buf, 0U) == 0);
+    CHECK(r_h->read(nullptr, 4U) == ERR_EINVAL);
+    CHECK(r_h->read(buf, 4U) == ERR_EAGAIN);
+    CHECK(r_h->write(buf, 4U) == ERR_EBADF);
+    CHECK(r_h->seek_raw(0, 0) == ERR_ESPIPE);
+    CHECK(w_h->write(buf, 0U) == 0);
+    CHECK(w_h->write(nullptr, 4U) == ERR_EINVAL);
+    CHECK(w_h->read(buf, 4U) == ERR_EBADF);
+
+    // Poll on empty pipe
+    CHECK(r_h->poll(POLLIN) == 0);
+    CHECK((static_cast<uint16_t>(w_h->poll(POLLOUT)) & static_cast<uint16_t>(POLLOUT)) != 0U);
+
+    // Fill pipe buffer completely and verify nonblock EAGAIN
+    std::array<uint8_t, 4096> full_buf{};
+    full_buf.fill(0x5AU);
+    CHECK(w_h->write(full_buf.data(), full_buf.size()) == 4096);
+    CHECK(w_h->write(buf, 1U) == ERR_EAGAIN);
+    CHECK((static_cast<uint16_t>(r_h->poll(POLLIN)) & static_cast<uint16_t>(POLLIN)) != 0U);
+    CHECK(w_h->poll(POLLOUT) == 0);
+
+    // Pending signal interrupts blocking read/write with ERR_EINTR
+    uintptr_t proc_page = 0U;
+    auto* const proc = create_user_test_proc(proc_page);
+    REQUIRE(proc != nullptr);
+    Kernel::Process::Process::set_current(proc);
+    Kernel::Process::send_signal(*proc, Kernel::Process::SIG_TERM);
+    r_h->set_status_flags(0U);
+    w_h->set_status_flags(0U);
+    CHECK(w_h->write(buf, 1U) == ERR_EINTR);
+
+    // Drain pipe, then test blocking read EINTR
+    CHECK(r_h->read(full_buf.data(), full_buf.size()) == 4096);
+    CHECK(r_h->read(buf, 1U) == ERR_EINTR);
+
+    // Closing write end -> POLLHUP and EOF (0)
+    w_h->release();
+    CHECK((static_cast<uint16_t>(r_h->poll(POLLIN)) & static_cast<uint16_t>(POLLHUP)) != 0U);
+    CHECK(r_h->read(buf, 4U) == 0);
+    r_h->release();
+
+    // Closing read end -> POLLERR and EPIPE + SIG_PIPE
+    REQUIRE(Kernel::IPC::create_pipe_handles(&r_h, &w_h) == 0);
+    r_h->release();
+    CHECK((static_cast<uint16_t>(w_h->poll(POLLOUT)) & static_cast<uint16_t>(POLLERR)) != 0U);
+    CHECK(w_h->write("x", 1U) == ERR_EPIPE);
+    w_h->release();
+
+    // Endpoint direct guards
+    CHECK(Endpoint::from_handle(nullptr) == nullptr);
+    Endpoint* const ep = Endpoint::create(proc->tgid());
+    REQUIRE(ep != nullptr);
+    ipc_message msg{};
+    CHECK(ep->reply(msg) == ERR_EINVAL);
+    msg.header.reply_token = 12345ULL;
+    CHECK(ep->reply(msg) == ERR_ENOENT);
+    ep->close();
+    CHECK(ep->poll(kPollInOut) == kPollHupErr);
+    ep->release();
+
+    Kernel::Process::Process::set_current(nullptr);
+    Kernel::Process::Process::destroy(*proc);
+    CHECK(Endpoint::active_endpoint_count() == 0U);
+}

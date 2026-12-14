@@ -107,5 +107,31 @@ TEST_CASE("Pl011Uart TX/RX FIFO helpers handle full/empty states, write(), and e
         // Blocking getc() reads immediately when RXFE is clear
         regs.write(UARTDR_OFF, static_cast<uint32_t>('!'));
         CHECK(uart.getc() == static_cast<uint8_t>('!'));
+
+        // Blocking getc() clears error bits when UARTDR_ERROR_MASK is set
+        regs.write(UARTRSR_OFF, 0xFU);
+        regs.write(UARTDR_OFF, static_cast<uint32_t>('E') | UARTDR_FE);
+        CHECK(uart.getc() == static_cast<uint8_t>('E'));
+        CHECK(regs.read(UARTRSR_OFF) == 0U);
+
+        // is_busy() and flush_tx()
+        regs.write(UARTFR_OFF, UARTFR_BUSY);
+        CHECK(uart.is_busy());
+        regs.write(UARTFR_OFF, 0U);
+        CHECK_FALSE(uart.is_busy());
+        uart.flush_tx();
+    }
+
+    SECTION("uninitialized and set_phys_base guards") {
+        Pl011Uart uninit;
+        uninit.init();
+        uninit.putc('X');
+        CHECK(uninit.getc() == 0U);
+        uninit.flush_tx();
+        CHECK(uninit.read_flags() == 0U);
+        CHECK(uninit.read_control() == 0U);
+
+        uninit.set_phys_base(0x09000000ULL);
+        uninit.on_mmu_enabled();
     }
 }

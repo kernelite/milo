@@ -310,3 +310,79 @@ TEST_CASE("VirtioMmioBus rolls back failed driver bindings and rejects legacy de
 
     CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
 }
+
+TEST_CASE("VirtioMmioBus covers bind_all, slot lookups, discover, and error guards",
+          "[virtio][bus][edge]") {
+    SimulatedGic gic{};
+    init_bus_test_env(gic);
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+
+    {
+        auto& bus = VirtioMmioBus::instance();
+        const auto& cbus = bus;
+
+        // Invalid guards
+        CHECK_FALSE(bus.register_slot(VirtioMmioSlotConfig{.base_paddr = 0U, .spi_irq = 48U}));
+        CHECK_FALSE(bus.bind_device(VIRTIO_DEV_ID_INVALID, &MockInputDriver::bind_fn, nullptr));
+        CHECK_FALSE(bus.bind_device(VIRTIO_DEV_ID_NET, nullptr, nullptr));
+        CHECK(bus.bind_all(VIRTIO_DEV_ID_INVALID, &MockInputDriver::bind_fn, nullptr) == 0U);
+        CHECK(bus.bind_all(VIRTIO_DEV_ID_NET, nullptr, nullptr) == 0U);
+        CHECK(bus.slot_at(0U) == nullptr);
+        CHECK(cbus.slot_at(0U) == nullptr);
+        CHECK(bus.find_slot_by_paddr(0x12345000ULL) == nullptr);
+        CHECK(bus.find_unbound_by_device_id(VIRTIO_DEV_ID_NET) == nullptr);
+
+        // Device ID names
+        CHECK(std::strcmp(virtio_device_id_name(VIRTIO_DEV_ID_NET), "virtio-net") == 0);
+        CHECK(std::strcmp(virtio_device_id_name(VIRTIO_DEV_ID_BLK), "virtio-blk") == 0);
+        CHECK(std::strcmp(virtio_device_id_name(VIRTIO_DEV_ID_CONSOLE), "virtio-console") == 0);
+        CHECK(std::strcmp(virtio_device_id_name(VIRTIO_DEV_ID_RNG), "virtio-rng") == 0);
+        CHECK(std::strcmp(virtio_device_id_name(VIRTIO_DEV_ID_GPU), "virtio-gpu") == 0);
+        CHECK(std::strcmp(virtio_device_id_name(VIRTIO_DEV_ID_INPUT), "virtio-input") == 0);
+        CHECK(std::strcmp(virtio_device_id_name(9999U), "virtio-unknown") == 0);
+
+        // Slot-level error guards and bind_all across multiple slots
+        SimulatedMmioSlotDevice dev_ok(VIRTIO_DEV_ID_INPUT, 0x554D4551U, VIRTIO_F_VERSION_1, 1024U);
+        SimulatedMmioSlotDevice dev_fail(VIRTIO_DEV_ID_INPUT, 0x554D4551U, 0ULL, 16U);
+
+        REQUIRE(bus.register_slot(VirtioMmioSlotConfig{
+            .base_paddr = dev_ok.paddr(),
+            .spi_irq = 53U,
+        }));
+        REQUIRE(bus.register_slot(VirtioMmioSlotConfig{
+            .base_paddr = dev_fail.paddr(),
+            .spi_irq = 54U,
+        }));
+
+        CHECK(bus.slot_at(0U) != nullptr);
+        CHECK(cbus.slot_at(0U) != nullptr);
+        CHECK(bus.slot_at(99U) == nullptr);
+        CHECK(cbus.slot_at(99U) == nullptr);
+
+        VirtioMmioSlot* const slot0 = bus.slot_at(0U);
+        REQUIRE(slot0 != nullptr);
+        SplitVirtqueue tmp_vq{};
+        CHECK_FALSE(slot0->configure_queue(0U, tmp_vq, 16U));                // not bound yet
+        CHECK_FALSE(slot0->register_irq(&MockInputDriver::on_irq, nullptr)); // not bound yet
+
+        MockInputDriver drv_ok{&dev_ok};
+        CHECK(bus.bind_all(VIRTIO_DEV_ID_INPUT, &MockInputDriver::bind_fn, &drv_ok) == 1U);
+        CHECK(drv_ok.bound);
+        CHECK_FALSE(slot0->begin_binding(VIRTIO_F_VERSION_1)); // already bound
+        CHECK_FALSE(slot0->configure_queue(0U, tmp_vq, 0U));   // preferred size 0
+        CHECK_FALSE(slot0->register_irq(nullptr, nullptr));    // null handler
+        // Re-registering IRQ unregisters previous handler cleanly
+        CHECK(slot0->register_irq(&MockInputDriver::on_irq, &drv_ok));
+
+        slot0->unbind();
+        drv_ok.cleanup();
+        bus.reset();
+
+        // Discover fallback path (dtb_paddr == 0) + idempotent second call
+        const size_t found = bus.discover(0U);
+        CHECK(bus.discover(0U) == found);
+        bus.reset();
+    }
+
+    CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
+}
