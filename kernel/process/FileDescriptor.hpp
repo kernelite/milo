@@ -20,10 +20,12 @@ constexpr uint32_t FD_FLAG_CLOEXEC = 1U << 3U;
 class FileDescriptor {
   public:
     constexpr FileDescriptor() noexcept = default;
-    constexpr FileDescriptor(Kernel::Core::KernelHandle* handle, uint32_t fd_flags) noexcept
-        : m_handle(handle), m_fd_flags(fd_flags) {}
+    constexpr FileDescriptor(Kernel::Core::KernelHandle* handle, uint32_t fd_flags,
+                             uint64_t generation = 0ULL) noexcept
+        : m_handle(handle), m_generation(generation), m_fd_flags(fd_flags) {}
 
     [[nodiscard]] constexpr Kernel::Core::KernelHandle* handle() const noexcept { return m_handle; }
+    [[nodiscard]] constexpr uint64_t generation() const noexcept { return m_generation; }
     [[nodiscard]] constexpr uint32_t flags() const noexcept { return m_fd_flags; }
 
     [[nodiscard]] constexpr bool has_cloexec() const noexcept {
@@ -40,6 +42,7 @@ class FileDescriptor {
 
     constexpr void reset() noexcept {
         m_handle = nullptr;
+        m_generation = 0ULL;
         m_fd_flags = 0U;
     }
 
@@ -67,6 +70,7 @@ class FileDescriptor {
 
   private:
     Kernel::Core::KernelHandle* m_handle{nullptr};
+    uint64_t m_generation{0ULL};
     uint32_t m_fd_flags{0U};
 };
 

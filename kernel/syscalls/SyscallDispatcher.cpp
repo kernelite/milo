@@ -60,6 +60,7 @@ constexpr uint64_t SYS_FTRUNCATE = 46U;
 constexpr uint64_t SYS_FALLOCATE = 47U;
 constexpr uint64_t SYS_FACCESSAT = 48U;
 constexpr uint64_t SYS_CHDIR = 49U;
+constexpr uint64_t SYS_FCHDIR = 50U;
 constexpr uint64_t SYS_FCHMOD = 52U;
 constexpr uint64_t SYS_FCHMODAT = 53U;
 constexpr uint64_t SYS_FCHOWNAT = 54U;
@@ -345,6 +346,11 @@ class SyscallDispatcher : public HAL::TrapHandler {
 
         case SYS_CHDIR:
             ret_val = sys_chdir(static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 0U)));
+            break;
+
+        case SYS_FCHDIR:
+            ret_val = sys_fchdir(
+                static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))));
             break;
 
         case SYS_MKNODAT:

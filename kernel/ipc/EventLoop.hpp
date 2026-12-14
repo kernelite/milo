@@ -98,7 +98,7 @@ class EpollInstance final {
 
     [[nodiscard]] int32_t ctl(int32_t op, int32_t target_fd,
                               const Kernel::Core::KernelHandle* target_handle,
-                              const linux_epoll_event* event) noexcept;
+                              uint64_t target_generation, const linux_epoll_event* event) noexcept;
     [[nodiscard]] int32_t poll_ready(Kernel::Process::Process& proc, linux_epoll_event* out_events,
                                      size_t max_events) noexcept;
     [[nodiscard]] int16_t poll(int16_t events) noexcept;
@@ -112,6 +112,7 @@ class EpollInstance final {
         bool armed{true};
         int32_t fd{-1};
         const Kernel::Core::KernelHandle* handle{nullptr};
+        uint64_t generation{0ULL};
         uint32_t events{0U};
         uint32_t last_ready{0U};
         uint64_t data{0ULL};

@@ -90,12 +90,21 @@ def run_wayland_session(
 
         stages: List[Tuple[str, bytes]] = [
             ("milo>", b"bash\n"),
-            ("milo-bash#", b"export XDG_RUNTIME_DIR=/tmp\n"),
+            ("milo-bash#", b"export XDG_RUNTIME_DIR=/run/user/0\n"),
             ("milo-bash#", b"/bin/wl_compositor --max-frames 3 --timeout-ms 8000 &\n"),
-            ("Listening on /tmp/wayland-0", b"WAYLAND_DEBUG=1 /usr/bin/wayland-info; echo WL_INFO_RC=$?\n"),
+            (
+                "Listening on /run/user/0/wayland-0",
+                b"WAYLAND_DEBUG=1 /usr/bin/wayland-info; echo WL_INFO_RC=$?\n",
+            ),
             ("WL_INFO_RC=0", b"WAYLAND_DEBUG=1 /usr/bin/weston-simple-shm; echo SIMPLE_SHM_DONE\n"),
-            ("SIMPLE_SHM_DONE", b"rm -f /tmp/wayland-0; /bin/wl_compositor --max-frames 3 --timeout-ms 8000 &\n"),
-            ("Listening on /tmp/wayland-0", b"WAYLAND_DEBUG=1 /usr/bin/weston-simple-damage; echo SIMPLE_DMG_DONE\n"),
+            (
+                "SIMPLE_SHM_DONE",
+                b"rm -f /run/user/0/wayland-0; /bin/wl_compositor --max-frames 3 --timeout-ms 8000 &\n",
+            ),
+            (
+                "Listening on /run/user/0/wayland-0",
+                b"WAYLAND_DEBUG=1 /usr/bin/weston-simple-damage; echo SIMPLE_DMG_DONE\n",
+            ),
             ("SIMPLE_DMG_DONE", b""),
         ]
 
@@ -170,6 +179,9 @@ def main() -> int:
 
     hits = triage_log(output)
     checks = {
+        "xdg-runtime-dir": "Listening on /run/user/0/wayland-0" in output,
+        "wl-seat-input": bool(re.search(r"wl_seat@\d+\.capabilities\(3\)", output))
+        and bool(re.search(r'wl_seat@\d+\.name\("seat0"\)', output)),
         "wayland-info": "WL_INFO_RC=0" in output and "interface: 'xdg_wm_base'" in output,
         "weston-simple-shm": "SIMPLE_SHM_DONE" in output and "Committed frame #3" in output,
         "weston-simple-damage": "SIMPLE_DMG_DONE" in output,

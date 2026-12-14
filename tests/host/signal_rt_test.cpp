@@ -295,3 +295,123 @@ TEST_CASE("rt_sigsuspend, rt_sigpending, rt_sigtimedwait, and rt_sigqueueinfo wo
     CHECK(sys_rt_sigreturn(ctx) == 0);
     CHECK(sp.proc->signals().blocked() == sigusr1_bit);
 }
+
+TEST_CASE("SA_SIGINFO frame exposes AArch64 ucontext and rt_sigreturn restores FP/SIMD and TLS",
+          "[signal][rt_siginfo]") {
+    init_signal_test_env();
+    ScopedSigProc sp;
+    REQUIRE(sp.proc != nullptr);
+    Process::set_current(sp.proc);
+
+    map_rw_page(*sp.proc, kUserDataPage);
+    map_rw_page(*sp.proc, kNormalStackPage);
+    map_rw_page(*sp.proc, kAltStackPage);
+
+    auto& cpu = HAL::get_cpu();
+    HAL::CpuContext ctx{};
+    const uintptr_t orig_sp = kNormalStackPage + 2048U;
+    const uintptr_t orig_pc = 0x00400500ULL;
+    const uintptr_t orig_tls = 0x00778899AABBCCDDULL;
+    cpu.set_user_stack_pointer(ctx, orig_sp);
+    cpu.set_user_pc(ctx, orig_pc);
+    cpu.set_user_tls_pointer(ctx, orig_tls);
+
+    const uintptr_t sa_uaddr = kUserDataPage;
+    const uintptr_t ss_uaddr = kUserDataPage + 64U;
+    const uintptr_t info_uaddr = kUserDataPage + 128U;
+
+    const linux_stack_t alt_ss{
+        .ss_sp = kAltStackPage,
+        .ss_flags = 0,
+        .pad = 0,
+        .ss_size = 4096U,
+    };
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), ss_uaddr, &alt_ss, sizeof(alt_ss)) ==
+            0);
+    REQUIRE(sys_sigaltstack(ctx, ss_uaddr, 0U) == 0);
+
+    const uint64_t initial_mask = (1ULL << (12U - 1U)); // SIGUSR2
+    sp.proc->signals().set_blocked(initial_mask);
+
+    const linux_sigaction sa{
+        .sa_handler = 0x00400880ULL,
+        .sa_flags =
+            Kernel::UAPI::SA_SIGINFO | Kernel::UAPI::SA_ONSTACK | Kernel::UAPI::SA_FLAG_RESTORER,
+        .sa_restorer = 0x00400990ULL,
+        .sa_mask = (1ULL << (10U - 1U)),
+    };
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), sa_uaddr, &sa, sizeof(sa)) == 0);
+    REQUIRE(sys_rt_sigaction(10ULL, sa_uaddr, 0U, sizeof(uint64_t)) == 0);
+
+    linux_siginfo_t q_info{};
+    q_info.si_code = SI_QUEUE;
+    q_info.si_value = 0xDEADBEEFCAFE1234ULL;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), info_uaddr, &q_info,
+                                     sizeof(q_info)) == 0);
+    REQUIRE(sys_rt_sigqueueinfo(static_cast<int32_t>(sp.proc->tgid()), 10ULL, info_uaddr) == 0);
+
+    cpu.set_reg(ctx, 8U, 0x1122334455667788ULL);
+    cpu.set_reg(ctx, 19U, 0x99AABBCCDDEEFF00ULL);
+
+    uint64_t orig_q[64]{};
+    for (size_t i = 0; i < 64U; ++i) {
+        orig_q[i] = 0x1000000000000000ULL + static_cast<uint64_t>(i);
+    }
+    cpu.restore_fp_state(ctx, 0x01020304ULL, 0x0000001FULL, orig_q);
+
+    deliver_pending_signals(ctx);
+    CHECK(cpu.get_user_pc(ctx) == 0x00400880ULL);
+    CHECK(cpu.get_reg(ctx, 0U) == 10ULL);
+    CHECK(cpu.get_reg(ctx, 30U) == 0x00400990ULL);
+
+    const uintptr_t frame_siginfo = static_cast<uintptr_t>(cpu.get_reg(ctx, 1U));
+    const uintptr_t frame_uc = static_cast<uintptr_t>(cpu.get_reg(ctx, 2U));
+    REQUIRE(frame_siginfo != 0U);
+    REQUIRE(frame_uc == frame_siginfo + sizeof(linux_siginfo_t));
+    CHECK(cpu.get_user_stack_pointer(ctx) < kAltStackPage + 4096U);
+    CHECK(cpu.get_user_stack_pointer(ctx) >= kAltStackPage);
+
+    linux_siginfo_t delivered_info{};
+    linux_ucontext_frame delivered_uc{};
+    REQUIRE(Kernel::MM::copy_from_user(sp.proc->address_space(), &delivered_info, frame_siginfo,
+                                       sizeof(delivered_info)) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(sp.proc->address_space(), &delivered_uc, frame_uc,
+                                       sizeof(delivered_uc)) == 0);
+    CHECK(delivered_info.si_signo == 10);
+    CHECK(delivered_info.si_code == SI_QUEUE);
+    CHECK(delivered_info.si_value == 0xDEADBEEFCAFE1234ULL);
+    CHECK(delivered_uc.uc_sigmask == initial_mask);
+    CHECK(delivered_uc.uc_mcontext.sp == orig_sp);
+    CHECK(delivered_uc.uc_mcontext.pc == orig_pc);
+    CHECK(delivered_uc.uc_mcontext.regs[8] == 0x1122334455667788ULL);
+    CHECK(delivered_uc.uc_mcontext.regs[19] == 0x99AABBCCDDEEFF00ULL);
+    CHECK(delivered_uc.uc_mcontext.fpsimd.magic == AARCH64_FPSIMD_MAGIC);
+    CHECK(delivered_uc.uc_mcontext.fpsimd.fpcr == 0x01020304U);
+    CHECK(delivered_uc.uc_mcontext.fpsimd.fpsr == 0x0000001FU);
+    CHECK(delivered_uc.uc_mcontext.fpsimd.vregs[16] == orig_q[16]);
+
+    // Clobber GPRs, SP, PC, TLS, and FP/SIMD inside handler before rt_sigreturn
+    cpu.set_reg(ctx, 8U, 0ULL);
+    cpu.set_reg(ctx, 19U, 0ULL);
+    cpu.set_user_tls_pointer(ctx, 0x1234ULL);
+    const uint64_t zero_q[64]{};
+    cpu.restore_fp_state(ctx, 0ULL, 0ULL, zero_q);
+
+    REQUIRE(sys_rt_sigreturn(ctx) == 0);
+    CHECK(sp.proc->signals().blocked() == initial_mask);
+    CHECK(cpu.get_user_stack_pointer(ctx) == orig_sp);
+    CHECK(cpu.get_user_pc(ctx) == orig_pc);
+    CHECK(cpu.get_user_tls_pointer(ctx) == orig_tls);
+    CHECK(cpu.get_reg(ctx, 8U) == 0x1122334455667788ULL);
+    CHECK(cpu.get_reg(ctx, 19U) == 0x99AABBCCDDEEFF00ULL);
+
+    uint64_t out_fpcr = 0ULL;
+    uint64_t out_fpsr = 0ULL;
+    uint64_t out_q[64]{};
+    cpu.save_fp_state(ctx, out_fpcr, out_fpsr, out_q);
+    CHECK(out_fpcr == 0x01020304ULL);
+    CHECK(out_fpsr == 0x0000001FULL);
+    for (size_t i = 0; i < 64U; ++i) {
+        CHECK(out_q[i] == orig_q[i]);
+    }
+}

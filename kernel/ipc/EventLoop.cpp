@@ -518,7 +518,7 @@ void EpollInstance::release() noexcept {
 
 int32_t EpollInstance::ctl(int32_t op, int32_t target_fd,
                            const Kernel::Core::KernelHandle* target_handle,
-                           const linux_epoll_event* event) noexcept {
+                           uint64_t target_generation, const linux_epoll_event* event) noexcept {
     if (target_fd < 0 || target_handle == nullptr) {
         return static_cast<int32_t>(Kernel::UAPI::ERR_EBADF);
     }
@@ -528,9 +528,17 @@ int32_t EpollInstance::ctl(int32_t op, int32_t target_fd,
     WatchEntry* existing = nullptr;
     WatchEntry* free_slot = nullptr;
     for (auto& slot : m_watches) {
-        if (slot.active && slot.fd == target_fd && slot.handle == target_handle) {
-            existing = &slot;
-            break;
+        if (slot.active && slot.fd == target_fd) {
+            if (slot.handle == target_handle && slot.generation == target_generation) {
+                existing = &slot;
+                break;
+            }
+            // Evict stale watch registered for a previously closed handle on this FD.
+            slot = WatchEntry{};
+            if (free_slot == nullptr) {
+                free_slot = &slot;
+            }
+            continue;
         }
         if (!slot.active && free_slot == nullptr) {
             free_slot = &slot;
@@ -551,6 +559,7 @@ int32_t EpollInstance::ctl(int32_t op, int32_t target_fd,
         free_slot->armed = true;
         free_slot->fd = target_fd;
         free_slot->handle = target_handle;
+        free_slot->generation = target_generation;
         free_slot->events = event->events | Kernel::UAPI::EPOLLERR | Kernel::UAPI::EPOLLHUP;
         free_slot->last_ready = 0U;
         free_slot->data = event->data;
@@ -595,7 +604,8 @@ int32_t EpollInstance::poll_ready(Kernel::Process::Process& proc, linux_epoll_ev
         }
         Kernel::Core::KernelHandle* const cur_handle =
             proc.fds().get_handle(static_cast<uint64_t>(watch.fd));
-        if (cur_handle == nullptr || cur_handle != watch.handle) {
+        const uint64_t cur_gen = proc.fds().get_generation(static_cast<uint64_t>(watch.fd));
+        if (cur_handle == nullptr || cur_handle != watch.handle || cur_gen != watch.generation) {
             // Target FD was closed; auto-evict stale watch
             watch = WatchEntry{};
             continue;

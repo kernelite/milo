@@ -409,8 +409,15 @@ void launch_initrd_shell(const char* bin_path, const char* argv0, const char* sh
     proc->set_user_stack(stack_res.value());
 
     const char* const argv[] = {argv0, nullptr};
-    const char* const envp[] = {
-        "PATH=/bin:/usr/bin", "HOME=/", "TERM=vt100", shell_env, ps1_env, nullptr};
+    const char* const envp[] = {"PATH=/bin:/usr/bin",
+                                "HOME=/",
+                                "TERM=vt100",
+                                "TMPDIR=/tmp",
+                                "XDG_RUNTIME_DIR=/run/user/0",
+                                "HISTFILE=/tmp/.bash_history",
+                                shell_env,
+                                ps1_env,
+                                nullptr};
     if (!Kernel::Process::UserStackBuilder::build_abi_layout(proc->user_stack(), 1, argv, envp,
                                                              auxv, auxv_count)
              .is_ok()) {

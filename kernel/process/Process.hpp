@@ -65,6 +65,7 @@ class Process {
     // --- Static Lifecycle & Global Process Table ---
     [[nodiscard]] static Process* create(uint32_t ppid = 0U) noexcept;
     [[nodiscard]] static Process* create_thread(Process& parent) noexcept;
+    static void reap_zombie_threads() noexcept;
     static void destroy(Process& proc) noexcept;
     [[nodiscard]] static Process* find_by_pid(uint32_t pid) noexcept;
     [[nodiscard]] static Process* list_head() noexcept;

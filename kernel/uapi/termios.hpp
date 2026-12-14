@@ -15,6 +15,7 @@
 #undef TIOCGPGRP
 #undef TIOCSPGRP
 #undef TIOCGWINSZ
+#undef FIONREAD
 #undef INLCR
 #undef IGNCR
 #undef ICRNL
@@ -48,6 +49,7 @@ inline constexpr uint64_t TCSETSF = 0x5404ULL;
 inline constexpr uint64_t TIOCGPGRP = 0x540FULL;
 inline constexpr uint64_t TIOCSPGRP = 0x5410ULL;
 inline constexpr uint64_t TIOCGWINSZ = 0x5413ULL;
+inline constexpr uint64_t FIONREAD = 0x541BULL;
 
 // termios input, output, control, and local flag bits
 inline constexpr uint32_t INLCR = 0x0040U;

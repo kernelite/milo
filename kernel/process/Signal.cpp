@@ -40,7 +40,13 @@ void SignalTable::clear_stop_signals() noexcept {
 }
 
 bool SignalTable::dequeue_next(uint32_t& out_sig) noexcept {
+    linux_siginfo_t unused_info{};
+    return dequeue_next_info(out_sig, unused_info);
+}
+
+bool SignalTable::dequeue_next_info(uint32_t& out_sig, linux_siginfo_t& out_info) noexcept {
     out_sig = 0U;
+    out_info = linux_siginfo_t{};
     if (m_pending == 0ULL) {
         return false;
     }
@@ -53,7 +59,13 @@ bool SignalTable::dequeue_next(uint32_t& out_sig) noexcept {
     for (uint32_t sig_num = 1U; sig_num <= MAX_SIGNALS; ++sig_num) {
         if ((deliverable & sig_bit(sig_num)) != 0ULL) {
             m_pending &= ~sig_bit(sig_num);
-            m_has_pending_info[sig_num - 1U] = false;
+            if (m_has_pending_info[sig_num - 1U]) {
+                out_info = m_pending_info[sig_num - 1U];
+                m_has_pending_info[sig_num - 1U] = false;
+            } else {
+                out_info.si_signo = static_cast<int32_t>(sig_num);
+                out_info.si_code = Kernel::UAPI::SI_USER;
+            }
             out_sig = sig_num;
             return true;
         }
@@ -266,7 +278,8 @@ void deliver_pending_signals(HAL::CpuContext& ctx) noexcept {
     }
 
     uint32_t sig = 0U;
-    if (!proc->signals().dequeue_next(sig)) {
+    linux_siginfo_t pending_info{};
+    if (!proc->signals().dequeue_next_info(sig, pending_info)) {
         proc->signals().restore_saved_mask_if_any();
         return;
     }
@@ -323,14 +336,33 @@ void deliver_pending_signals(HAL::CpuContext& ctx) noexcept {
     const uintptr_t frame_vaddr = (sig_sp_top - sizeof(linux_rt_sigframe)) & ~0xFULL;
     linux_rt_sigframe frame{};
     frame.magic = Kernel::UAPI::RT_SIGFRAME_MAGIC;
-    frame.saved_mask = proc->signals().consume_saved_or_blocked_mask();
+    frame.info = pending_info;
+    frame.info.si_signo = static_cast<int32_t>(sig);
+    frame.uc.uc_flags = 0ULL;
+    frame.uc.uc_link = 0ULL;
+    frame.uc.uc_stack = linux_stack_t{
+        .ss_sp = proc->signals().altstack_sp(),
+        .ss_flags = static_cast<int32_t>(proc->signals().altstack_flags_for_sp(old_sp)),
+        .pad = 0,
+        .ss_size = proc->signals().altstack_size(),
+    };
+    frame.uc.uc_sigmask = proc->signals().consume_saved_or_blocked_mask();
 
     for (size_t i = 0U; i < 31U; ++i) {
-        frame.regs[i] = cpu.get_reg(ctx, i);
+        frame.uc.uc_mcontext.regs[i] = cpu.get_reg(ctx, i);
     }
-    frame.sp_el0 = old_sp;
-    frame.elr_el1 = cpu.get_user_pc(ctx);
-    frame.spsr_el1 = cpu.get_user_pstate(ctx);
+    frame.uc.uc_mcontext.sp = old_sp;
+    frame.uc.uc_mcontext.pc = cpu.get_user_pc(ctx);
+    frame.uc.uc_mcontext.pstate = cpu.get_user_pstate(ctx);
+
+    uint64_t fpcr_val = 0ULL;
+    uint64_t fpsr_val = 0ULL;
+    frame.uc.uc_mcontext.fpsimd.magic = Kernel::UAPI::AARCH64_FPSIMD_MAGIC;
+    frame.uc.uc_mcontext.fpsimd.size = sizeof(linux_fpsimd_context);
+    cpu.save_fp_state(ctx, fpcr_val, fpsr_val, frame.uc.uc_mcontext.fpsimd.vregs);
+    frame.uc.uc_mcontext.fpsimd.fpcr = static_cast<uint32_t>(fpcr_val);
+    frame.uc.uc_mcontext.fpsimd.fpsr = static_cast<uint32_t>(fpsr_val);
+
     frame.tpidr_el0 = cpu.get_user_tls_pointer(ctx);
     cpu.write_sigreturn_trampoline(frame.trampoline,
                                    sizeof(frame.trampoline) / sizeof(frame.trampoline[0]));
@@ -382,8 +414,11 @@ void deliver_pending_signals(HAL::CpuContext& ctx) noexcept {
     cpu.set_user_stack_pointer(ctx, frame_vaddr);
     cpu.set_user_pc(ctx, static_cast<uintptr_t>(act.handler));
     cpu.set_reg(ctx, 0U, sig);
-    cpu.set_reg(ctx, 1U, 0ULL);
-    cpu.set_reg(ctx, 2U, frame_vaddr);
+    cpu.set_reg(ctx, 1U,
+                ((act.flags & Kernel::UAPI::SA_SIGINFO) != 0ULL)
+                    ? (frame_vaddr + offsetof(linux_rt_sigframe, info))
+                    : 0ULL);
+    cpu.set_reg(ctx, 2U, frame_vaddr + offsetof(linux_rt_sigframe, uc));
     cpu.set_reg(ctx, 30U, restorer_lr);
 }
 
@@ -404,21 +439,26 @@ int64_t restore_signal_frame(HAL::CpuContext& ctx) noexcept {
     }
 
     if (frame.magic != Kernel::UAPI::RT_SIGFRAME_MAGIC ||
-        frame.elr_el1 >= MM::user_addr_space_limit()) {
+        frame.uc.uc_mcontext.pc >= MM::user_addr_space_limit()) {
         exit_current_process(128 + static_cast<int64_t>(SIG_KILL));
     }
 
-    proc->signals().set_blocked(frame.saved_mask);
+    proc->signals().set_blocked(frame.uc.uc_sigmask);
 
     for (size_t i = 0U; i < 31U; ++i) {
-        cpu.set_reg(ctx, i, frame.regs[i]);
+        cpu.set_reg(ctx, i, frame.uc.uc_mcontext.regs[i]);
     }
-    cpu.set_user_stack_pointer(ctx, static_cast<uintptr_t>(frame.sp_el0));
-    cpu.set_user_pc(ctx, static_cast<uintptr_t>(frame.elr_el1));
-    cpu.set_user_pstate(ctx, cpu.sanitize_user_pstate(frame.spsr_el1));
+    cpu.set_user_stack_pointer(ctx, static_cast<uintptr_t>(frame.uc.uc_mcontext.sp));
+    cpu.set_user_pc(ctx, static_cast<uintptr_t>(frame.uc.uc_mcontext.pc));
+    cpu.set_user_pstate(ctx, cpu.sanitize_user_pstate(frame.uc.uc_mcontext.pstate));
+    if (frame.uc.uc_mcontext.fpsimd.magic == Kernel::UAPI::AARCH64_FPSIMD_MAGIC &&
+        frame.uc.uc_mcontext.fpsimd.size == sizeof(linux_fpsimd_context)) {
+        cpu.restore_fp_state(ctx, frame.uc.uc_mcontext.fpsimd.fpcr,
+                             frame.uc.uc_mcontext.fpsimd.fpsr, frame.uc.uc_mcontext.fpsimd.vregs);
+    }
     cpu.set_user_tls_pointer(ctx, static_cast<uintptr_t>(frame.tpidr_el0));
 
-    return static_cast<int64_t>(frame.regs[0]);
+    return static_cast<int64_t>(frame.uc.uc_mcontext.regs[0]);
 }
 
 } // namespace Kernel::Process

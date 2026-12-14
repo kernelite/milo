@@ -223,6 +223,7 @@ int64_t Process::execute() noexcept {
 }
 
 Process* Process::create(uint32_t ppid) noexcept {
+    reap_zombie_threads();
     const Sync::IrqGuard irq_guard;
 
     if (active_count() >= default_rlimit_nproc()) {
@@ -310,6 +311,7 @@ Process* Process::create(uint32_t ppid) noexcept {
 }
 
 Process* Process::create_thread(Process& parent) noexcept {
+    reap_zombie_threads();
     const Sync::IrqGuard irq_guard;
 
     if (parent.m_shared == nullptr || active_count() >= default_rlimit_nproc()) {
@@ -367,6 +369,22 @@ Process* Process::create_thread(Process& parent) noexcept {
     g_process_list_tail = thread;
 
     return thread;
+}
+
+void Process::reap_zombie_threads() noexcept {
+    const Sync::IrqGuard irq_guard;
+    bool reaped = true;
+    while (reaped) {
+        reaped = false;
+        for (Process* proc = g_process_list_head; proc != nullptr; proc = proc->m_global_next) {
+            if (proc != g_current_process && proc->m_is_thread &&
+                proc->m_state == ProcessState::Zombie) {
+                destroy(*proc);
+                reaped = true;
+                break;
+            }
+        }
+    }
 }
 
 void Process::destroy(Process& proc) noexcept {

@@ -460,10 +460,14 @@ int32_t rootfs_create_from_cpio(const void* cpio_base, size_t cpio_size,
         }
     }
 
-    // Ensure standard UNIX mountpoint directories exist on rootfs.
+    // Ensure standard UNIX mountpoint and FHS directories exist on rootfs.
     (void)ensure_dir_path(superblock, root_dentry.get(), "dev", nullptr);
+    (void)ensure_dir_path(superblock, root_dentry.get(), "etc", nullptr);
     (void)ensure_dir_path(superblock, root_dentry.get(), "proc", nullptr);
+    (void)ensure_dir_path(superblock, root_dentry.get(), "run", nullptr);
+    (void)ensure_dir_path(superblock, root_dentry.get(), "sys", nullptr);
     (void)ensure_dir_path(superblock, root_dentry.get(), "tmp", nullptr);
+    (void)ensure_dir_path(superblock, root_dentry.get(), "var", nullptr);
     (void)ensure_dir_path(superblock, root_dentry.get(), "mnt/disk", nullptr);
 
     superblock->set_root(root_dentry.detach());

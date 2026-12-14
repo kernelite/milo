@@ -294,6 +294,7 @@ int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_s
         if (child_stack == 0U || child_stack >= Kernel::MM::user_addr_space_limit()) {
             return ERR_EINVAL;
         }
+        Kernel::Process::Process::reap_zombie_threads();
         if (Kernel::Process::Process::active_count() >= parent->rlim_nproc().rlim_cur) {
             return ERR_EAGAIN;
         }
@@ -353,6 +354,7 @@ int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_s
         return ERR_EINVAL;
     }
 
+    Kernel::Process::Process::reap_zombie_threads();
     if (Kernel::Process::Process::active_count() >= parent->rlim_nproc().rlim_cur) {
         return ERR_EAGAIN;
     }

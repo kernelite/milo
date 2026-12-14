@@ -218,6 +218,28 @@ class HostCpuControl final : public HAL::CpuControl {
 
     uint64_t sanitize_user_pstate(uint64_t pstate) const noexcept override { return pstate; }
 
+    void save_fp_state(const HAL::CpuContext& ctx, uint64_t& out_fpcr, uint64_t& out_fpsr,
+                       uint64_t* out_q64) const noexcept override {
+        out_fpcr = ctx.opaque[35];
+        out_fpsr = ctx.opaque[36];
+        if (out_q64 != nullptr) {
+            for (size_t idx = 0U; idx < 64U; ++idx) {
+                out_q64[idx] = ctx.opaque[38U + idx];
+            }
+        }
+    }
+
+    void restore_fp_state(HAL::CpuContext& ctx, uint64_t fpcr, uint64_t fpsr,
+                          const uint64_t* in_q64) const noexcept override {
+        ctx.opaque[35] = fpcr;
+        ctx.opaque[36] = fpsr;
+        if (in_q64 != nullptr) {
+            for (size_t idx = 0U; idx < 64U; ++idx) {
+                ctx.opaque[38U + idx] = in_q64[idx];
+            }
+        }
+    }
+
     void set_single_step(HAL::CpuContext& ctx, bool enable) const noexcept override {
         constexpr uint64_t kSpsrSsBit = 1ULL << 21U;
         if (enable) {
