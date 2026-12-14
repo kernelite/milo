@@ -615,3 +615,28 @@ TEST_CASE("Path-prefix and custom syscall routes dispatch cleanly alongside loca
     CHECK(SyscallRouter::active_proxy_handle_count() == 0U);
     CHECK(Endpoint::active_endpoint_count() == 0U);
 }
+
+TEST_CASE("SyscallRouter registration validation, unknown extended syscall, and cleanup",
+          "[syscall][router][edge]") {
+    init_router_host_env();
+
+    // Unregistered extended syscall returns false
+    uint64_t args[6]{};
+    int64_t ret = 0;
+    CHECK_FALSE(SyscallRouter::dispatch_extended(9999U, args, ret));
+
+    // Register path route & syscall route validation
+    const auto kind0 = static_cast<Kernel::UAPI::ServiceKind>(0);
+    CHECK(SyscallRouter::register_path_route(nullptr, "", kind0, 0U) != 0);
+    CHECK(SyscallRouter::register_syscall_route(1000U, nullptr, kind0, 0U) != 0);
+    CHECK(SyscallRouter::unregister_path_route("/missing", 0U) != 0);
+    CHECK(SyscallRouter::unregister_syscall_route(9999U, 0U) != 0);
+
+    // Cleanup on process exit
+    auto* const p = Kernel::Process::Process::create(0U);
+    REQUIRE(p != nullptr);
+    SyscallRouter::on_process_exit(p->pid());
+    Kernel::Process::Process::destroy(*p);
+    SyscallRouter::reset();
+    ServiceRegistry::reset();
+}

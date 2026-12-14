@@ -387,5 +387,31 @@ TEST_CASE("clone3 argument decoding validates sizes, flags, stacks, and leaks ze
     CHECK(Process::active_count() == baseline_procs);
     CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free);
 
+    // Futex validation, EFAULT, ETIMEDOUT, and requeue paths
+    CHECK(Kernel::Sync::futex_wake_bitset_in_as(sp.proc->address_space(), kUserPage + 1U, 1U, 1U) ==
+          ERR_EINVAL);
+    CHECK(Kernel::Sync::futex_wake_bitset_in_as(sp.proc->address_space(), kUserPage, 1U, 0U) ==
+          ERR_EINVAL);
+    CHECK(Kernel::Sync::futex_wake_bitset_in_as(
+              sp.proc->address_space(), Kernel::MM::user_addr_space_limit(), 1U, 1U) == ERR_EFAULT);
+    CHECK(Kernel::Sync::futex_wake_bitset_in_as(sp.proc->address_space(), kUserPage, 0U, 1U) == 0);
+    CHECK(Kernel::Sync::futex_wake_bitset_in_as(sp.proc->address_space(), 0x30000000ULL, 1U, 1U) ==
+          ERR_EFAULT);
+
+    Process::set_current(sp.proc);
+    const uint32_t word_val = 42U;
+    REQUIRE(Kernel::MM::copy_to_user(sp.proc->address_space(), kUserPage, &word_val,
+                                     sizeof(word_val)) == 0);
+    CHECK(Kernel::Sync::futex_wait(kUserPage, 99U, false, 0ULL, false) == ERR_EAGAIN);
+    CHECK(Kernel::Sync::futex_wait(kUserPage, 42U, true, 0ULL, false) == ERR_ETIMEDOUT);
+
+    CHECK(Kernel::Sync::futex_requeue(kUserPage + 1U, kUserPage, 1U, 1U, false, 0U) == ERR_EINVAL);
+    CHECK(Kernel::Sync::futex_requeue(Kernel::MM::user_addr_space_limit(), kUserPage, 1U, 1U, false,
+                                      0U) == ERR_EFAULT);
+    CHECK(Kernel::Sync::futex_requeue(0x30000000ULL, kUserPage, 1U, 1U, false, 0U) == ERR_EFAULT);
+    CHECK(Kernel::Sync::futex_requeue(kUserPage, kUserPage + 4U, 1U, 1U, true, 99U) == ERR_EAGAIN);
+    CHECK(Kernel::Sync::futex_requeue(kUserPage, kUserPage + 4U, 1U, 1U, true, 42U) == 0);
+    Kernel::Sync::futex_reset();
+
     CHECK(Kernel::MM::pfa_free_pages_count() == base_free);
 }
