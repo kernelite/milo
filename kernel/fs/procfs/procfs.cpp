@@ -35,6 +35,12 @@ enum class ProcNodeKind : uint8_t {
     PidStatus = 11U,
     PidFdDir = 12U,
     PidFdLink = 13U,
+    Cmdline = 14U,
+    Version = 15U,
+    Stat = 16U,
+    PidCmdline = 17U,
+    PidEnviron = 18U,
+    PidAuxv = 19U,
 };
 
 [[nodiscard]] constexpr uint64_t make_proc_ino(ProcNodeKind kind, uint32_t pid = 0U,
@@ -64,6 +70,16 @@ struct TextBuf {
         if (len + 1U < cap) {
             data[len++] = ch;
         }
+    }
+
+    void append_bytes(const void* src, size_t nbytes) noexcept {
+        if (src == nullptr || len >= cap) {
+            return;
+        }
+        const size_t avail = cap - len;
+        const size_t to_copy = (nbytes < avail) ? nbytes : avail;
+        std::memcpy(data + len, src, to_copy);
+        len += to_copy;
     }
 
     void append_sv(StringView sv) noexcept {
@@ -215,6 +231,73 @@ size_t format_proc_file(uint64_t ino, char* buf, size_t cap) noexcept {
     }
     case ProcNodeKind::Mounts: {
         return vfs_format_mounts(buf, cap);
+    }
+    case ProcNodeKind::Cmdline: {
+        tb.append_sv("console=ttyAMA0 root=/dev/ram0 rw\n");
+        break;
+    }
+    case ProcNodeKind::Version: {
+        tb.append_sv("Linux version 6.6.0-milo (aarch64) #1 SMP PREEMPT\n");
+        break;
+    }
+    case ProcNodeKind::Stat: {
+        size_t proc_count = 0U;
+        for (auto* p = Kernel::Process::Process::list_head(); p != nullptr; p = p->next_global()) {
+            if (p->state() != Kernel::Process::ProcessState::Unused && !p->is_thread()) {
+                ++proc_count;
+            }
+        }
+        tb.append_sv("cpu  0 0 0 0 0 0 0 0 0 0\n"
+                     "cpu0 0 0 0 0 0 0 0 0 0 0\n"
+                     "intr 0\nctxt 0\nbtime 0\nprocesses ");
+        tb.append_u64(proc_count);
+        tb.append_sv("\nprocs_running 1\nprocs_blocked 0\n");
+        break;
+    }
+    case ProcNodeKind::PidCmdline: {
+        const auto* const proc = Kernel::Process::Process::find_by_pid(pid);
+        if (proc == nullptr) {
+            break;
+        }
+        const char* exe = proc->exe_path();
+        if (exe == nullptr || exe[0] == '\0') {
+            exe = "milo";
+        }
+        tb.append_cstr(exe);
+        tb.append_bytes("", 1U);
+        return tb.len;
+    }
+    case ProcNodeKind::PidEnviron: {
+        const auto* const proc = Kernel::Process::Process::find_by_pid(pid);
+        if (proc == nullptr) {
+            break;
+        }
+        constexpr char kDefaultEnv[] = "PATH=/bin:/usr/bin";
+        tb.append_bytes(kDefaultEnv, sizeof(kDefaultEnv));
+        return tb.len;
+    }
+    case ProcNodeKind::PidAuxv: {
+        const auto* const proc = Kernel::Process::Process::find_by_pid(pid);
+        if (proc == nullptr) {
+            break;
+        }
+        struct AuxPair {
+            uint64_t type;
+            uint64_t val;
+        };
+        const AuxPair pairs[] = {
+            {16ULL /*AT_HWCAP*/, 0x3ULL},
+            {6ULL /*AT_PAGESZ*/, HAL::get_platform_info().page_size},
+            {17ULL /*AT_CLKTCK*/, 100ULL},
+            {11ULL /*AT_UID*/, proc->uid()},
+            {12ULL /*AT_EUID*/, proc->euid()},
+            {13ULL /*AT_GID*/, proc->gid()},
+            {14ULL /*AT_EGID*/, proc->egid()},
+            {23ULL /*AT_SECURE*/, 0ULL},
+            {0ULL /*AT_NULL*/, 0ULL},
+        };
+        tb.append_bytes(pairs, sizeof(pairs));
+        return tb.len;
     }
     case ProcNodeKind::PidMaps: {
         const auto* const proc = Kernel::Process::Process::find_by_pid(pid);
@@ -373,6 +456,12 @@ int32_t procfs_lookup(Inode* dir, Dentry* target) noexcept {
             child_kind = ProcNodeKind::Uptime;
         } else if (name == "mounts") {
             child_kind = ProcNodeKind::Mounts;
+        } else if (name == "cmdline") {
+            child_kind = ProcNodeKind::Cmdline;
+        } else if (name == "version") {
+            child_kind = ProcNodeKind::Version;
+        } else if (name == "stat") {
+            child_kind = ProcNodeKind::Stat;
         }
         if (child_kind != ProcNodeKind::Root) {
             Inode* const ino = make_proc_inode(sb, kModeReg | 0444U, make_proc_ino(child_kind),
@@ -434,6 +523,12 @@ int32_t procfs_lookup(Inode* dir, Dentry* target) noexcept {
             child_kind = ProcNodeKind::PidStat;
         } else if (name == "status") {
             child_kind = ProcNodeKind::PidStatus;
+        } else if (name == "cmdline") {
+            child_kind = ProcNodeKind::PidCmdline;
+        } else if (name == "environ") {
+            child_kind = ProcNodeKind::PidEnviron;
+        } else if (name == "auxv") {
+            child_kind = ProcNodeKind::PidAuxv;
         }
         if (child_kind != ProcNodeKind::Root) {
             Inode* const ino = make_proc_inode(sb, kModeReg | 0444U, make_proc_ino(child_kind, pid),
@@ -575,6 +670,9 @@ int32_t procfs_readdir(File* file, DirEntryInfo* out_entry) noexcept {
             {"cpuinfo", ProcNodeKind::Cpuinfo, kModeReg},
             {"uptime", ProcNodeKind::Uptime, kModeReg},
             {"mounts", ProcNodeKind::Mounts, kModeReg},
+            {"cmdline", ProcNodeKind::Cmdline, kModeReg},
+            {"version", ProcNodeKind::Version, kModeReg},
+            {"stat", ProcNodeKind::Stat, kModeReg},
         };
         constexpr size_t kNumStatic = sizeof(kStatic) / sizeof(kStatic[0]);
         if (idx < kNumStatic) {
@@ -617,6 +715,9 @@ int32_t procfs_readdir(File* file, DirEntryInfo* out_entry) noexcept {
             {"maps", ProcNodeKind::PidMaps, kModeReg},
             {"stat", ProcNodeKind::PidStat, kModeReg},
             {"status", ProcNodeKind::PidStatus, kModeReg},
+            {"cmdline", ProcNodeKind::PidCmdline, kModeReg},
+            {"environ", ProcNodeKind::PidEnviron, kModeReg},
+            {"auxv", ProcNodeKind::PidAuxv, kModeReg},
             {"fd", ProcNodeKind::PidFdDir, kModeDir},
         };
         constexpr size_t kNumEntries = sizeof(kEntries) / sizeof(kEntries[0]);

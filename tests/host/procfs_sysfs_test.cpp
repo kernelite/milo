@@ -82,6 +82,16 @@ TEST_CASE("procfs exposes meminfo, cpuinfo, uptime, mounts, and per-process node
         REQUIRE(std::strstr(buf, "proc /proc proc ro") != nullptr);
         REQUIRE(std::strstr(buf, "sysfs /sys sysfs ro") != nullptr);
 
+        read_whole_file("/proc/cmdline", buf, sizeof(buf), len);
+        REQUIRE(std::strstr(buf, "console=ttyAMA0") != nullptr);
+
+        read_whole_file("/proc/version", buf, sizeof(buf), len);
+        REQUIRE(std::strstr(buf, "Linux version") != nullptr);
+
+        read_whole_file("/proc/stat", buf, sizeof(buf), len);
+        REQUIRE(std::strstr(buf, "cpu  0") != nullptr);
+        REQUIRE(std::strstr(buf, "processes ") != nullptr);
+
         Kernel::FS::Dentry* d = nullptr;
         REQUIRE(Kernel::FS::vfs_namei("/proc", nullptr, &d) == Kernel::FS::kOk);
         Kernel::FS::VfsStatfs st{};
@@ -109,6 +119,18 @@ TEST_CASE("procfs exposes meminfo, cpuinfo, uptime, mounts, and per-process node
 
         read_whole_file("/proc/self/status", buf, sizeof(buf), len);
         REQUIRE(std::strstr(buf, "Name:\twayland-info") != nullptr);
+
+        read_whole_file("/proc/self/cmdline", buf, sizeof(buf), len);
+        REQUIRE(len == sizeof("/usr/bin/wayland-info"));
+        REQUIRE(std::strcmp(buf, "/usr/bin/wayland-info") == 0);
+
+        read_whole_file("/proc/self/environ", buf, sizeof(buf), len);
+        REQUIRE(len == sizeof("PATH=/bin:/usr/bin"));
+        REQUIRE(std::strcmp(buf, "PATH=/bin:/usr/bin") == 0);
+
+        read_whole_file("/proc/self/auxv", buf, sizeof(buf), len);
+        REQUIRE(len >= 32U);
+        REQUIRE((len % 16U) == 0U);
     }
 
     SECTION("read-only enforcement and ENOENT") {
