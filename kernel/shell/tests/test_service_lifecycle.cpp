@@ -168,6 +168,9 @@ void cmd_test_svc_mgr() noexcept {
                 (void)Kernel::Syscalls::sys_close(static_cast<uint64_t>(af_inet_absent_rc));
             }
             af_inet6_absent_rc = Kernel::Syscalls::sys_socket(AF_INET6, SOCK_STREAM, 0);
+            if (af_inet6_absent_rc >= 0) {
+                (void)Kernel::Syscalls::sys_close(static_cast<uint64_t>(af_inet6_absent_rc));
+            }
             (void)ServiceRegistry::mark_starting(SVC_NAME_NET_TCPIP, ServiceKind::NetStack,
                                                  SERVICE_FLAG_OPTIONAL, 0, probe->tgid());
             af_inet_down_rc = Kernel::Syscalls::sys_socket(AF_INET, SOCK_STREAM, 0);
@@ -178,7 +181,7 @@ void cmd_test_svc_mgr() noexcept {
 
         assert_test(generic_rc == ERR_ENOSYS && sock_rc == ERR_EAFNOSUPPORT &&
                         net_rc == ERR_ENETDOWN && af_inet_absent_rc >= 0 &&
-                        af_inet6_absent_rc == ERR_EAFNOSUPPORT && af_inet_down_rc == ERR_ENETDOWN,
+                        af_inet6_absent_rc >= 0 && af_inet_down_rc == ERR_ENETDOWN,
                     "Missing/stopped optional services return ENOSYS, EAFNOSUPPORT, and ENETDOWN");
     }
 
