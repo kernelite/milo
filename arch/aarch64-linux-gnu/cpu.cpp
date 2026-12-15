@@ -27,7 +27,7 @@ constexpr uintptr_t AARCH64_HIGHER_HALF_OFFSET = 0xFFFF800000000000ULL;
 constexpr uintptr_t AARCH64_USER_VA_LIMIT = 0x0000000100000000ULL;
 constexpr uintptr_t AARCH64_USER_STACK_TOP = 0x000000003FFF0000ULL;
 constexpr uintptr_t AARCH64_USER_BRK_BASE = 0x0000000010000000ULL;
-constexpr uintptr_t AARCH64_USER_MMAP_BASE = 0x000000003FFE0000ULL;
+constexpr uintptr_t AARCH64_USER_MMAP_BASE = 0x000000003F000000ULL;
 
 constinit HAL::PlatformInfo g_platform_info{
     .ram_base = Arch::AArch64::RAM_BASE,

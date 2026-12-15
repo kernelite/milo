@@ -14,7 +14,7 @@
 
 namespace Kernel::Net {
 
-inline constexpr size_t kInetStreamBufSize = 8192U;
+inline constexpr size_t kInetStreamBufSize = 65535U;
 inline constexpr size_t kInetMaxBacklog = 16U;
 inline constexpr size_t kInetMaxDgrams = 16U;
 inline constexpr size_t kInetMaxDgramPayload = 1500U;
@@ -175,6 +175,7 @@ class InetSocket final {
     bool m_bound{false};
     bool m_has_peer{false};
     bool m_ipv6_v6only{false};
+    bool m_ip_recverr{false};
 
     uint32_t m_local_ip{0U};
     uint16_t m_local_port{0U};

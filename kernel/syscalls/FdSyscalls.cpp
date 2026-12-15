@@ -191,6 +191,25 @@ int64_t sys_fcntl(uint64_t raw_fd, uint64_t cmd, uint64_t arg) noexcept {
         return 0;
     }
 
+    case F_GETLK:
+    case F_OFD_GETLK: {
+        if (arg == 0ULL) {
+            return ERR_EFAULT;
+        }
+        const int16_t unlck = F_UNLCK;
+        return Kernel::MM::copy_to_user(proc->address_space(), static_cast<uintptr_t>(arg), &unlck,
+                                        sizeof(unlck));
+    }
+
+    case F_SETLK:
+    case F_SETLKW:
+    case F_OFD_SETLK:
+    case F_OFD_SETLKW:
+        if (arg == 0ULL) {
+            return ERR_EFAULT;
+        }
+        return 0;
+
     default:
         return ERR_EINVAL;
     }

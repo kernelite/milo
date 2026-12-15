@@ -1430,6 +1430,13 @@ int32_t devfs_init_and_mount() noexcept {
     return kOk;
 }
 
+int32_t devfs_mount_at(StringView target_path) noexcept {
+    if (g_devfs_sb == nullptr) {
+        return kEnodev;
+    }
+    return vfs_mount(target_path, g_devfs_sb);
+}
+
 int32_t devfs_open_console(uint32_t flags, File** out_file) noexcept {
     if (out_file == nullptr) {
         return kEinval;

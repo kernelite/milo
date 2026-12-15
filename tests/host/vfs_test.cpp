@@ -312,8 +312,12 @@ TEST_CASE("vfs namei path resolution and dot-dot clamping", "[vfs][namei]") {
         REQUIRE(vfs_namei("/does_not_exist", nullptr, &dentry) == kEnoent);
         REQUIRE(vfs_namei("/dir/subdir/hello.txt/child", nullptr, &dentry) == kEnotdir);
 
-        Kernel::FS::StringView long_name =
-            "/012345678901234567890123456789012345678901234567890123456789012345";
+        char long_buf[262]{};
+        long_buf[0] = '/';
+        for (size_t idx = 1U; idx < sizeof(long_buf) - 1U; ++idx) {
+            long_buf[idx] = 'a';
+        }
+        Kernel::FS::StringView long_name(long_buf);
         REQUIRE(vfs_namei(long_name, nullptr, &dentry) == kEnametoolong);
     }
 }

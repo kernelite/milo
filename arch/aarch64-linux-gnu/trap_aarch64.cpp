@@ -275,8 +275,13 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
             }
         }
 
-        Kernel::Log::warn("trap", "Data/Instruction Abort Trap Captured! FAR={:x} ESR={:x}",
-                          Kernel::Log::hex(far), Kernel::Log::hex(esr));
+        Kernel::Log::warn("trap",
+                          "Data/Instruction Abort Trap Captured! FAR={:x} ESR={:x} ELR={:x} PID={}",
+                          Kernel::Log::hex(far), Kernel::Log::hex(esr),
+                          Kernel::Log::hex(arch_ctx != nullptr ? arch_ctx->elr_el1 : 0ULL),
+                          Kernel::Process::Process::current() != nullptr
+                              ? Kernel::Process::Process::current()->pid()
+                              : 0U);
 
         if (!Kernel::Log::is_console_muted()) {
             dump_registers(arch_ctx);

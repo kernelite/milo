@@ -21,6 +21,7 @@ void devfs_reset() noexcept;
 
 // Initializes devfs, mounts it at `/dev`, and registers `/dev/console`, `/dev/tty`, `/dev/null`.
 [[nodiscard]] int32_t devfs_init_and_mount() noexcept;
+[[nodiscard]] int32_t devfs_mount_at(StringView target_path) noexcept;
 
 // Ensures a subdirectory exists under `/dev` (for example `/dev/input`) and returns its Dentry.
 [[nodiscard]] Dentry* devfs_ensure_subdir(StringView name, uint32_t mode = 0755U) noexcept;

@@ -148,6 +148,11 @@ void yield() noexcept {
     schedule();
 }
 
+bool has_ready_processes() noexcept {
+    const Sync::IrqGuard irq_guard;
+    return !g_runqueue.empty();
+}
+
 bool is_in_atomic_context() noexcept {
     return g_in_schedule || !HAL::get_cpu().interrupts_enabled();
 }

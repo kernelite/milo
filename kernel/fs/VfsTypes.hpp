@@ -254,7 +254,7 @@ inline constexpr uint32_t kDentryRoot = (1U << 0U);
 inline constexpr uint32_t kDentryMounted = (1U << 1U);
 
 // Static pool limits (zero dynamic heap allocations).
-inline constexpr size_t kMaxNameLen = 63U;
+inline constexpr size_t kMaxNameLen = 255U;
 inline constexpr size_t kMaxSuperblocks = 16U;
 inline constexpr size_t kMaxMounts = 16U;
 inline constexpr size_t kMaxInodes = 1024U;
