@@ -19,6 +19,7 @@
 #undef SOCK_RAW
 #undef SOCK_NONBLOCK
 #undef SOCK_CLOEXEC
+#undef MSG_PEEK
 #undef MSG_DONTWAIT
 #undef MSG_NOSIGNAL
 #undef MSG_CTRUNC
@@ -42,6 +43,7 @@
 #undef SO_SNDBUF
 #undef SO_RCVBUF
 #undef SO_KEEPALIVE
+#undef SO_LINGER
 #undef TCP_NODELAY
 #undef NETLINK_ROUTE
 #undef NETLINK_KOBJECT_UEVENT
@@ -91,6 +93,7 @@ inline constexpr int32_t SOCK_NONBLOCK = 0x800;
 inline constexpr int32_t SOCK_CLOEXEC = 0x80000;
 
 // Message flags
+inline constexpr int32_t MSG_PEEK = 0x02;
 inline constexpr int32_t MSG_CTRUNC = 0x08;
 inline constexpr int32_t MSG_DONTWAIT = 0x40;
 inline constexpr int32_t MSG_NOSIGNAL = 0x4000;
@@ -118,6 +121,7 @@ inline constexpr int32_t SO_ERROR = 4;
 inline constexpr int32_t SO_SNDBUF = 7;
 inline constexpr int32_t SO_RCVBUF = 8;
 inline constexpr int32_t SO_KEEPALIVE = 9;
+inline constexpr int32_t SO_LINGER = 13;
 inline constexpr int32_t TCP_NODELAY = 1;
 
 // IP protocols
@@ -177,6 +181,14 @@ inline constexpr size_t UNIX_PATH_MAX = 108U;
 
 using linux_sa_family_t = uint16_t;
 using linux_socklen_t = uint32_t;
+
+extern "C" struct linux_linger {
+    int32_t l_onoff;
+    int32_t l_linger;
+};
+static_assert(std::is_standard_layout_v<linux_linger>, "linux_linger must be standard layout");
+static_assert(std::is_trivial_v<linux_linger>, "linux_linger must be trivial");
+static_assert(sizeof(linux_linger) == 8U, "linux_linger must be 8 bytes");
 
 extern "C" struct linux_in_addr {
     uint32_t s_addr;
