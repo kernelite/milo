@@ -634,8 +634,8 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
     auto load_res = Kernel::Loader::load_elf(exec_bytes, exec_file_size);
     Kernel::MM::free_frames(exec_buf_paddr, exec_buf_pages);
     if (!load_res.is_ok()) {
-        Kernel::Log::error(kSysProcTag, "sys_execve load_elf failed pid={} path={}", proc->pid(),
-                           exec_binary_path);
+        Kernel::Log::error(kSysProcTag, "sys_execve load_elf failed pid={} path={} err={}",
+                           proc->pid(), exec_binary_path, static_cast<int>(load_res.error()));
         Kernel::MM::free_frame(scratch_paddr);
         return (load_res.error() == Kernel::Loader::ElfLoaderError::OutOfMemory) ? ERR_ENOMEM
                                                                                  : ERR_ENOEXEC;

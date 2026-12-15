@@ -26,6 +26,7 @@ BASH_CPIO                 := $(INITRDS_DIR)/bash.cpio
 DEBIAN_BASH_CPIO          := $(INITRDS_DIR)/debian-bash.cpio
 DEBIAN_WAYLAND_CPIO       := $(INITRDS_DIR)/debian-wayland.cpio
 DEBIAN_APT_IMG            := $(BUILD_DIR)/debian-apt.img
+DEBIAN_CHROMIUM_IMG       := $(BUILD_DIR)/debian-chromium.img
 INITRD                 ?= $(BUSYBOX_CPIO)
 
 # Freestanding C++ flags
@@ -446,9 +447,10 @@ distclean:
 # QEMU Executable & Flags
 QEMU             ?= qemu-system-aarch64
 QEMU_VNC_DISPLAY ?= 0.0.0.0:0
+QEMU_MEM ?= 256M
 QEMU_COMMON_FLAGS := -M virt \
                      -cpu cortex-a57 \
-                     -m 256M \
+                     -m $(QEMU_MEM) \
                      -kernel $(BUILD_DIR)/$(TARGET) \
                      -initrd $(INITRD) \
                      -global virtio-mmio.force-legacy=false \
@@ -466,13 +468,13 @@ GDB       ?= gdb-multiarch
 DISK_IMG ?= disk.img
 DISK_SIZE_MB ?= 4
 
-ifneq ($(DISK_IMG),$(DEBIAN_APT_IMG))
+ifeq ($(filter $(DISK_IMG),$(DEBIAN_APT_IMG) $(DEBIAN_CHROMIUM_IMG)),)
 $(DISK_IMG):
 	dd if=/dev/zero of=$@ bs=1M count=$(DISK_SIZE_MB)
 	mkfs.ext2 -F -q -b 1024 $@
 endif
 
-.PHONY: disk setup-debian-apt-disk
+.PHONY: disk setup-debian-apt-disk setup-debian-chromium-disk
 disk: $(DISK_IMG)
 
 $(DEBIAN_APT_IMG): scripts/lib/debian_stage.sh scripts/setup_debian_apt_disk.sh
@@ -480,8 +482,16 @@ $(DEBIAN_APT_IMG): scripts/lib/debian_stage.sh scripts/setup_debian_apt_disk.sh
 
 setup-debian-apt-disk: $(DEBIAN_APT_IMG)
 
+$(DEBIAN_CHROMIUM_IMG): scripts/lib/debian_stage.sh scripts/setup_debian_chromium_disk.sh
+	@bash scripts/setup_debian_chromium_disk.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_CHROMIUM_IMG)
+
+setup-debian-chromium-disk: $(DEBIAN_CHROMIUM_IMG)
+
 run-debian-apt: $(BUILD_DIR)/$(TARGET) $(DEBIAN_BASH_CPIO) $(DEBIAN_APT_IMG)
 	@$(MAKE) run INITRD=$(DEBIAN_BASH_CPIO) DISK_IMG=$(DEBIAN_APT_IMG)
+
+run-debian-chromium: $(BUILD_DIR)/$(TARGET) $(DEBIAN_BASH_CPIO) $(DEBIAN_CHROMIUM_IMG)
+	@$(MAKE) run INITRD=$(DEBIAN_BASH_CPIO) DISK_IMG=$(DEBIAN_CHROMIUM_IMG) QEMU_MEM=1024M
 
 run: $(BUILD_DIR)/$(TARGET) $(INITRD) $(DISK_IMG)
 	$(QEMU) $(QEMUFLAGS)
