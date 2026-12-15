@@ -8,7 +8,9 @@
 #include "hal/cpu.hpp"
 #include "hal/platform.hpp"
 #include "mm/AddressSpace.hpp"
+#if !defined(MILO_ENABLE_AF_UNIX) || MILO_ENABLE_AF_UNIX
 #include "net/InetSocket.hpp"
+#endif
 #include "process/Process.hpp"
 #include "sync/IrqGuard.hpp"
 #include "time/Duration.hpp"
@@ -229,7 +231,9 @@ void on_timer_tick(bool from_user) noexcept {
         const uint64_t now_ns =
             Time::Duration::from_ticks(HAL::Platform::timer_counter_ticks(), freq).nanoseconds();
         Process::Process::process_timers_on_tick(now_ns);
+#if !defined(MILO_ENABLE_AF_UNIX) || MILO_ENABLE_AF_UNIX
         Net::InetSocket::tick_timers(now_ns);
+#endif
     }
 
     auto* const current = Process::Process::current();
