@@ -865,3 +865,17 @@ TEST_CASE("AF_INET6 loopback ::1 TCP/UDP and IPV6_V6ONLY dual-stack ABI", "[net]
     CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(cli_fd)) == 0);
     CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(srv_fd)) == 0);
 }
+
+TEST_CASE("QEMU user-net default IPv4 and DNS configuration", "[net][inet][dns]") {
+    auto& stack = Ipv4Stack::instance();
+    CHECK(kDefaultNicIp == 0x0A00020FU);
+    CHECK(kDefaultNicMask == 0xFFFFFF00U);
+    CHECK(kDefaultGatewayIp == 0x0A000202U);
+    CHECK(kDefaultDnsIp == 0x0A000203U);
+    CHECK(stack.dns_ip() == kDefaultDnsIp);
+
+    stack.set_dns_ip(0x01010101U);
+    CHECK(stack.dns_ip() == 0x01010101U);
+    stack.set_dns_ip(kDefaultDnsIp);
+    CHECK(stack.dns_ip() == kDefaultDnsIp);
+}

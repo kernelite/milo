@@ -345,6 +345,8 @@ FULL_INITRD_USER_BINS   := $(DEBIAN_COMMON_USER_BINS) root_vfs_server net_tcpip_
 define stage_initrd_base
 	@rm -rf $(1)
 	@mkdir -p $(INITRDS_DIR) $(1)/bin $(1)/lib $(1)/dev $(1)/etc $(1)/proc $(1)/run $(1)/sys $(1)/tmp $(1)/var
+	@printf "127.0.0.1 localhost\n::1 localhost\n" > $(1)/etc/hosts
+	@printf "nameserver 10.0.2.3\n" > $(1)/etc/resolv.conf
 	@echo "milo-initrd-v1" > $(1)/init.txt
 	@install -m 0755 $(BUILD_DIR)/user/hello $(1)/bin/hello
 	@for bin in $(2); do \
