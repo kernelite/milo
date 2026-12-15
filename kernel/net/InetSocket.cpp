@@ -1321,8 +1321,8 @@ int32_t InetSocket::ioctl(uint64_t request, uint64_t arg) noexcept {
             return Kernel::FS::kEfault;
         }
         ifr.ifr_name[Kernel::UAPI::IFNAMSIZ - 1U] = '\0';
-        const bool is_lo = (std::strcmp(ifr.ifr_name, "lo") == 0);
-        const bool is_eth0 = has_nic && (std::strcmp(ifr.ifr_name, "eth0") == 0);
+        const bool is_lo = (std::memcmp(ifr.ifr_name, "lo", 3U) == 0);
+        const bool is_eth0 = has_nic && (std::memcmp(ifr.ifr_name, "eth0", 5U) == 0);
         if (!is_lo && !is_eth0) {
             return -19; // ENODEV
         }
