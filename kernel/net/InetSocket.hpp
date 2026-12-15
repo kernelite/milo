@@ -48,7 +48,7 @@ struct InetDgramMessage {
 
 class InetSocket final {
   public:
-    InetSocket(int32_t type, int32_t protocol) noexcept;
+    InetSocket(int32_t type, int32_t protocol, int32_t domain = Kernel::UAPI::AF_INET) noexcept;
     ~InetSocket() noexcept;
 
     InetSocket(const InetSocket&) = delete;
@@ -62,19 +62,25 @@ class InetSocket final {
         return m_refs.load(std::memory_order_acquire);
     }
 
+    [[nodiscard]] int32_t domain() const noexcept { return m_domain; }
     [[nodiscard]] int32_t sock_type() const noexcept { return m_type; }
     [[nodiscard]] int32_t protocol() const noexcept { return m_protocol; }
     [[nodiscard]] InetSocketState state() const noexcept { return m_state; }
 
     [[nodiscard]] int32_t bind(const linux_sockaddr_in& addr) noexcept;
+    [[nodiscard]] int32_t bind6(const linux_sockaddr_in6& addr) noexcept;
     [[nodiscard]] int32_t listen(int32_t backlog) noexcept;
     [[nodiscard]] int32_t connect(const linux_sockaddr_in& addr, bool nonblock) noexcept;
+    [[nodiscard]] int32_t connect6(const linux_sockaddr_in6& addr, bool nonblock) noexcept;
     [[nodiscard]] int32_t accept(InetSocket*& out_accepted, bool nonblock) noexcept;
     [[nodiscard]] int32_t shutdown_rw(int32_t how) noexcept;
     void close_endpoint() noexcept;
 
     [[nodiscard]] int32_t getsockname(linux_sockaddr_in& out_addr) const noexcept;
+    [[nodiscard]] int32_t getsockname6(linux_sockaddr_in6& out_addr) const noexcept;
     [[nodiscard]] int32_t getpeername(linux_sockaddr_in& out_addr) const noexcept;
+    [[nodiscard]] int32_t getpeername6(linux_sockaddr_in6& out_addr) const noexcept;
+    [[nodiscard]] int32_t ioctl(uint64_t request, uint64_t arg) noexcept;
     [[nodiscard]] int32_t setsockopt(int32_t level, int32_t optname, const void* optval,
                                      size_t optlen) noexcept;
     [[nodiscard]] int32_t getsockopt(int32_t level, int32_t optname, void* optval,
@@ -87,8 +93,14 @@ class InetSocket final {
     [[nodiscard]] int64_t dgram_sendto(const void* src, size_t len,
                                        const linux_sockaddr_in* dest_addr, bool has_dest,
                                        bool nonblock, bool nosignal) noexcept;
+    [[nodiscard]] int64_t dgram_sendto6(const void* src, size_t len,
+                                        const linux_sockaddr_in6* dest_addr, bool has_dest,
+                                        bool nonblock, bool nosignal) noexcept;
     [[nodiscard]] int64_t dgram_recvfrom(void* dst, size_t max_len, linux_sockaddr_in* out_src_addr,
                                          bool nonblock, bool peek = false) noexcept;
+    [[nodiscard]] int64_t dgram_recvfrom6(void* dst, size_t max_len,
+                                          linux_sockaddr_in6* out_src_addr, bool nonblock,
+                                          bool peek = false) noexcept;
     [[nodiscard]] int16_t poll(int16_t events) noexcept;
 
     static void deliver_udp(uint32_t src_ip, uint16_t src_port, uint32_t dst_ip, uint16_t dst_port,
@@ -156,11 +168,13 @@ class InetSocket final {
     [[nodiscard]] static uint16_t alloc_ephemeral_port(uint32_t local_ip, int32_t type) noexcept;
 
     std::atomic<uint32_t> m_refs{1U};
+    int32_t m_domain{Kernel::UAPI::AF_INET};
     int32_t m_type{0};
     int32_t m_protocol{0};
     InetSocketState m_state{InetSocketState::Closed};
     bool m_bound{false};
     bool m_has_peer{false};
+    bool m_ipv6_v6only{false};
 
     uint32_t m_local_ip{0U};
     uint16_t m_local_port{0U};

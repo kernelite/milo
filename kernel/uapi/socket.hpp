@@ -34,6 +34,15 @@
 #undef IPPROTO_ICMP
 #undef IPPROTO_TCP
 #undef IPPROTO_UDP
+#undef IPPROTO_IPV6
+#undef IPV6_V6ONLY
+#undef SIOCGIFCONF
+#undef SIOCGIFFLAGS
+#undef SIOCGIFADDR
+#undef SIOCGIFNETMASK
+#undef SIOCGIFMTU
+#undef SIOCGIFINDEX
+#undef IFNAMSIZ
 #undef INADDR_ANY
 #undef INADDR_LOOPBACK
 #undef INADDR_BROADCAST
@@ -129,6 +138,17 @@ inline constexpr int32_t IPPROTO_IP = 0;
 inline constexpr int32_t IPPROTO_ICMP = 1;
 inline constexpr int32_t IPPROTO_TCP = 6;
 inline constexpr int32_t IPPROTO_UDP = 17;
+inline constexpr int32_t IPPROTO_IPV6 = 41;
+inline constexpr int32_t IPV6_V6ONLY = 26;
+
+// Socket ioctl commands
+inline constexpr uint64_t SIOCGIFCONF = 0x8912U;
+inline constexpr uint64_t SIOCGIFFLAGS = 0x8913U;
+inline constexpr uint64_t SIOCGIFADDR = 0x8915U;
+inline constexpr uint64_t SIOCGIFNETMASK = 0x891BU;
+inline constexpr uint64_t SIOCGIFMTU = 0x8921U;
+inline constexpr uint64_t SIOCGIFINDEX = 0x8933U;
+inline constexpr size_t IFNAMSIZ = 16U;
 
 // IPv4 special addresses (host byte order)
 inline constexpr uint32_t INADDR_ANY = 0x00000000U;
@@ -211,6 +231,56 @@ static_assert(offsetof(linux_sockaddr_in, sin_family) == 0U);
 static_assert(offsetof(linux_sockaddr_in, sin_port) == 2U);
 static_assert(offsetof(linux_sockaddr_in, sin_addr) == 4U);
 static_assert(offsetof(linux_sockaddr_in, sin_zero) == 8U);
+
+extern "C" struct linux_in6_addr {
+    uint8_t s6_addr[16];
+};
+static_assert(std::is_standard_layout_v<linux_in6_addr>, "linux_in6_addr must be standard layout");
+static_assert(std::is_trivial_v<linux_in6_addr>, "linux_in6_addr must be trivial");
+static_assert(sizeof(linux_in6_addr) == 16U, "linux_in6_addr must be 16 bytes");
+
+extern "C" struct linux_sockaddr_in6 {
+    linux_sa_family_t sin6_family;
+    uint16_t sin6_port;
+    uint32_t sin6_flowinfo;
+    linux_in6_addr sin6_addr;
+    uint32_t sin6_scope_id;
+};
+static_assert(std::is_standard_layout_v<linux_sockaddr_in6>,
+              "linux_sockaddr_in6 must be standard layout");
+static_assert(std::is_trivial_v<linux_sockaddr_in6>, "linux_sockaddr_in6 must be trivial");
+static_assert(sizeof(linux_sockaddr_in6) == 28U, "linux_sockaddr_in6 must be 28 bytes");
+static_assert(offsetof(linux_sockaddr_in6, sin6_family) == 0U);
+static_assert(offsetof(linux_sockaddr_in6, sin6_port) == 2U);
+static_assert(offsetof(linux_sockaddr_in6, sin6_flowinfo) == 4U);
+static_assert(offsetof(linux_sockaddr_in6, sin6_addr) == 8U);
+static_assert(offsetof(linux_sockaddr_in6, sin6_scope_id) == 24U);
+
+extern "C" struct linux_ifreq {
+    char ifr_name[16];
+    union {
+        linux_sockaddr_in ifr_addr;
+        int32_t ifr_flags;
+        int32_t ifr_ifindex;
+        int32_t ifr_mtu;
+        uint8_t raw[24];
+    } ifr_ifru;
+};
+static_assert(std::is_standard_layout_v<linux_ifreq>, "linux_ifreq must be standard layout");
+static_assert(std::is_trivial_v<linux_ifreq>, "linux_ifreq must be trivial");
+static_assert(sizeof(linux_ifreq) == 40U, "linux_ifreq must be 40 bytes");
+
+extern "C" struct linux_ifconf {
+    int32_t ifc_len;
+    uint32_t _pad;
+    union {
+        void* ifc_buf;
+        linux_ifreq* ifc_req;
+    } ifc_ifcu;
+};
+static_assert(std::is_standard_layout_v<linux_ifconf>, "linux_ifconf must be standard layout");
+static_assert(std::is_trivial_v<linux_ifconf>, "linux_ifconf must be trivial");
+static_assert(sizeof(linux_ifconf) == 16U, "linux_ifconf must be 16 bytes");
 
 extern "C" struct linux_sockaddr_nl {
     linux_sa_family_t nl_family;

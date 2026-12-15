@@ -144,6 +144,45 @@ int64_t marshal_sockaddr_in_from_user(uintptr_t root_paddr, uintptr_t user_addr,
     return 0;
 }
 
+int64_t marshal_sockaddr_in6_from_user(uintptr_t root_paddr, uintptr_t user_addr,
+                                       uint64_t raw_addrlen,
+                                       linux_sockaddr_in6& out_sin6) noexcept {
+    if (user_addr == 0U) {
+        return ERR_EFAULT;
+    }
+    if (raw_addrlen < sizeof(linux_sockaddr_in6)) {
+        return ERR_EINVAL;
+    }
+    std::memset(&out_sin6, 0, sizeof(out_sin6));
+    if (Kernel::MM::copy_from_user(root_paddr, &out_sin6, user_addr, sizeof(out_sin6)) < 0) {
+        return ERR_EFAULT;
+    }
+    return 0;
+}
+
+int64_t write_sockaddr_in6_to_user(uintptr_t root_paddr, uintptr_t user_addr,
+                                   uintptr_t user_addrlen,
+                                   const linux_sockaddr_in6& sin6) noexcept {
+    if (user_addr == 0U || user_addrlen == 0U) {
+        return ERR_EFAULT;
+    }
+    linux_socklen_t caller_len = 0U;
+    if (Kernel::MM::copy_from_user(root_paddr, &caller_len, user_addrlen, sizeof(caller_len)) < 0) {
+        return ERR_EFAULT;
+    }
+    const size_t copy_n = (static_cast<size_t>(caller_len) < sizeof(sin6))
+                              ? static_cast<size_t>(caller_len)
+                              : sizeof(sin6);
+    if (copy_n > 0U && Kernel::MM::copy_to_user(root_paddr, user_addr, &sin6, copy_n) < 0) {
+        return ERR_EFAULT;
+    }
+    const linux_socklen_t actual_len = sizeof(linux_sockaddr_in6);
+    if (Kernel::MM::copy_to_user(root_paddr, user_addrlen, &actual_len, sizeof(actual_len)) < 0) {
+        return ERR_EFAULT;
+    }
+    return 0;
+}
+
 int64_t write_sockaddr_in_to_user(uintptr_t root_paddr, uintptr_t user_addr,
                                   uintptr_t user_addrlen_ptr,
                                   const linux_sockaddr_in& src_sin) noexcept {
@@ -294,7 +333,9 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
         return ERR_EINVAL;
     }
 
-    if (domain == Kernel::UAPI::AF_INET6) {
+    if (domain == Kernel::UAPI::AF_INET6 &&
+        Kernel::IPC::ServiceRegistry::query_state(Kernel::UAPI::SVC_NAME_NET_TCPIP) !=
+            Kernel::UAPI::ServiceState::Absent) {
         return SyscallRouter::route_socket_create(*proc, domain, raw_type, protocol);
     }
 
@@ -305,7 +346,7 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
     }
 
     if (domain != Kernel::UAPI::AF_UNIX && domain != Kernel::UAPI::AF_INET &&
-        domain != Kernel::UAPI::AF_NETLINK) {
+        domain != Kernel::UAPI::AF_INET6 && domain != Kernel::UAPI::AF_NETLINK) {
         return ERR_EAFNOSUPPORT;
     }
 
@@ -356,7 +397,7 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
         return ERR_EPROTONOSUPPORT;
     }
 
-    if (domain == Kernel::UAPI::AF_INET) {
+    if (domain == Kernel::UAPI::AF_INET || domain == Kernel::UAPI::AF_INET6) {
         int32_t eff_proto = protocol;
         if (eff_proto == 0) {
             eff_proto = (base_type == Kernel::UAPI::SOCK_STREAM) ? Kernel::UAPI::IPPROTO_TCP
@@ -372,7 +413,8 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
             return slot;
         }
 
-        auto* const inet_sock = new (std::nothrow) Kernel::Net::InetSocket(base_type, eff_proto);
+        auto* const inet_sock =
+            new (std::nothrow) Kernel::Net::InetSocket(base_type, eff_proto, domain);
         if (inet_sock == nullptr) {
             return ERR_ENOMEM;
         }
@@ -549,6 +591,15 @@ int64_t sys_bind(uint64_t raw_fd, uintptr_t user_addr, uint64_t raw_addrlen) noe
     }
 
     if (inet_sock != nullptr) {
+        if (inet_sock->domain() == Kernel::UAPI::AF_INET6) {
+            linux_sockaddr_in6 sin6{};
+            const int64_t m_rc = marshal_sockaddr_in6_from_user(proc->address_space().root_paddr(),
+                                                                user_addr, raw_addrlen, sin6);
+            if (m_rc < 0) {
+                return m_rc;
+            }
+            return inet_sock->bind6(sin6);
+        }
         linux_sockaddr_in sin{};
         const int64_t m_rc = marshal_sockaddr_in_from_user(proc->address_space().root_paddr(),
                                                            user_addr, raw_addrlen, sin);
@@ -653,10 +704,16 @@ int64_t sys_accept4(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_addrlen
             return (acc_rc != Kernel::FS::kOk) ? acc_rc : ERR_EAGAIN;
         }
         if (user_addr != 0U && user_addrlen != 0U) {
-            linux_sockaddr_in peer_sin{};
-            (void)accepted_inet->getpeername(peer_sin);
-            const int64_t w_rc =
-                write_sockaddr_in_to_user(root_paddr, user_addr, user_addrlen, peer_sin);
+            int64_t w_rc = 0;
+            if (accepted_inet->domain() == Kernel::UAPI::AF_INET6) {
+                linux_sockaddr_in6 peer_sin6{};
+                (void)accepted_inet->getpeername6(peer_sin6);
+                w_rc = write_sockaddr_in6_to_user(root_paddr, user_addr, user_addrlen, peer_sin6);
+            } else {
+                linux_sockaddr_in peer_sin{};
+                (void)accepted_inet->getpeername(peer_sin);
+                w_rc = write_sockaddr_in_to_user(root_paddr, user_addr, user_addrlen, peer_sin);
+            }
             if (w_rc < 0) {
                 accepted_inet->close_endpoint();
                 accepted_inet->release();
@@ -743,13 +800,22 @@ int64_t sys_connect(uint64_t raw_fd, uintptr_t user_addr, uint64_t raw_addrlen) 
     }
 
     if (inet_sock != nullptr) {
+        const bool nonblock = (file_flags & Kernel::FS::kOpenNonBlock) != 0U;
+        if (inet_sock->domain() == Kernel::UAPI::AF_INET6) {
+            linux_sockaddr_in6 sin6{};
+            const int64_t m_rc = marshal_sockaddr_in6_from_user(proc->address_space().root_paddr(),
+                                                                user_addr, raw_addrlen, sin6);
+            if (m_rc < 0) {
+                return m_rc;
+            }
+            return inet_sock->connect6(sin6, nonblock);
+        }
         linux_sockaddr_in sin{};
         const int64_t m_rc = marshal_sockaddr_in_from_user(proc->address_space().root_paddr(),
                                                            user_addr, raw_addrlen, sin);
         if (m_rc < 0) {
             return m_rc;
         }
-        const bool nonblock = (file_flags & Kernel::FS::kOpenNonBlock) != 0U;
         return inet_sock->connect(sin, nonblock);
     }
 
@@ -798,6 +864,15 @@ int64_t sys_getsockname(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_add
                                          user_addrlen, nl);
     }
     if (inet_sock != nullptr) {
+        if (inet_sock->domain() == Kernel::UAPI::AF_INET6) {
+            linux_sockaddr_in6 sin6{};
+            const int32_t g_rc = inet_sock->getsockname6(sin6);
+            if (g_rc < 0) {
+                return g_rc;
+            }
+            return write_sockaddr_in6_to_user(proc->address_space().root_paddr(), user_addr,
+                                              user_addrlen, sin6);
+        }
         linux_sockaddr_in sin{};
         const int32_t g_rc = inet_sock->getsockname(sin);
         if (g_rc < 0) {
@@ -828,6 +903,15 @@ int64_t sys_getpeername(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_add
         return s_rc;
     }
     if (inet_sock != nullptr) {
+        if (inet_sock->domain() == Kernel::UAPI::AF_INET6) {
+            linux_sockaddr_in6 sin6{};
+            const int32_t g_rc = inet_sock->getpeername6(sin6);
+            if (g_rc < 0) {
+                return g_rc;
+            }
+            return write_sockaddr_in6_to_user(proc->address_space().root_paddr(), user_addr,
+                                              user_addrlen, sin6);
+        }
         linux_sockaddr_in sin{};
         const int32_t g_rc = inet_sock->getpeername(sin);
         if (g_rc < 0) {
@@ -903,21 +987,28 @@ int64_t sys_sendto(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int32_
     }
 
     if (inet_sock != nullptr) {
+        const bool is_v6 = (inet_sock->domain() == Kernel::UAPI::AF_INET6);
         linux_sockaddr_in dest_sin{};
+        linux_sockaddr_in6 dest_sin6{};
         const bool has_dest = (user_dest_addr != 0U) || (raw_addrlen != 0ULL);
         if (has_dest) {
-            const int64_t m_rc =
-                marshal_sockaddr_in_from_user(root_paddr, user_dest_addr, raw_addrlen, dest_sin);
+            const int64_t m_rc = is_v6 ? marshal_sockaddr_in6_from_user(root_paddr, user_dest_addr,
+                                                                        raw_addrlen, dest_sin6)
+                                       : marshal_sockaddr_in_from_user(root_paddr, user_dest_addr,
+                                                                       raw_addrlen, dest_sin);
             if (m_rc < 0) {
                 return m_rc;
             }
         }
         uint8_t kbuf[Kernel::Net::kInetMaxDgramPayload]{};
         if (len == 0U) {
-            return (inet_sock->sock_type() == Kernel::UAPI::SOCK_DGRAM)
-                       ? inet_sock->dgram_sendto(nullptr, 0U, has_dest ? &dest_sin : nullptr,
-                                                 has_dest, nonblock, nosignal)
-                       : inet_sock->stream_write(nullptr, 0U, nonblock, nosignal);
+            if (inet_sock->sock_type() != Kernel::UAPI::SOCK_DGRAM) {
+                return inet_sock->stream_write(nullptr, 0U, nonblock, nosignal);
+            }
+            return is_v6 ? inet_sock->dgram_sendto6(nullptr, 0U, has_dest ? &dest_sin6 : nullptr,
+                                                    has_dest, nonblock, nosignal)
+                         : inet_sock->dgram_sendto(nullptr, 0U, has_dest ? &dest_sin : nullptr,
+                                                   has_dest, nonblock, nosignal);
         }
         size_t total_sent = 0U;
         while (total_sent < len) {
@@ -926,11 +1017,16 @@ int64_t sys_sendto(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int32_
             if (Kernel::MM::copy_from_user(root_paddr, kbuf, user_buf + total_sent, chunk) < 0) {
                 return (total_sent > 0U) ? static_cast<int64_t>(total_sent) : ERR_EFAULT;
             }
-            const int64_t sent =
-                (inet_sock->sock_type() == Kernel::UAPI::SOCK_DGRAM)
-                    ? inet_sock->dgram_sendto(kbuf, chunk, has_dest ? &dest_sin : nullptr, has_dest,
-                                              nonblock, nosignal)
-                    : inet_sock->stream_write(kbuf, chunk, nonblock, nosignal);
+            int64_t sent = 0;
+            if (inet_sock->sock_type() == Kernel::UAPI::SOCK_DGRAM) {
+                sent = is_v6
+                           ? inet_sock->dgram_sendto6(kbuf, chunk, has_dest ? &dest_sin6 : nullptr,
+                                                      has_dest, nonblock, nosignal)
+                           : inet_sock->dgram_sendto(kbuf, chunk, has_dest ? &dest_sin : nullptr,
+                                                     has_dest, nonblock, nosignal);
+            } else {
+                sent = inet_sock->stream_write(kbuf, chunk, nonblock, nosignal);
+            }
             if (sent < 0) {
                 return (total_sent > 0U) ? static_cast<int64_t>(total_sent) : sent;
             }
@@ -1076,11 +1172,16 @@ int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int3
     }
 
     if (inet_sock != nullptr) {
+        const bool is_v6 = (inet_sock->domain() == Kernel::UAPI::AF_INET6);
         uint8_t kbuf[Kernel::Net::kInetMaxDgramPayload]{};
         if (inet_sock->sock_type() == Kernel::UAPI::SOCK_DGRAM) {
             linux_sockaddr_in src_sin{};
-            const int64_t recvd = inet_sock->dgram_recvfrom(
-                kbuf, (len < sizeof(kbuf)) ? len : sizeof(kbuf), &src_sin, nonblock, peek);
+            linux_sockaddr_in6 src_sin6{};
+            const int64_t recvd =
+                is_v6 ? inet_sock->dgram_recvfrom6(kbuf, (len < sizeof(kbuf)) ? len : sizeof(kbuf),
+                                                   &src_sin6, nonblock, peek)
+                      : inet_sock->dgram_recvfrom(kbuf, (len < sizeof(kbuf)) ? len : sizeof(kbuf),
+                                                  &src_sin, nonblock, peek);
             if (recvd < 0) {
                 return recvd;
             }
@@ -1089,8 +1190,10 @@ int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int3
                 return ERR_EFAULT;
             }
             if (user_src_addr != 0U && user_addrlen != 0U) {
-                const int64_t w_rc =
-                    write_sockaddr_in_to_user(root_paddr, user_src_addr, user_addrlen, src_sin);
+                const int64_t w_rc = is_v6 ? write_sockaddr_in6_to_user(root_paddr, user_src_addr,
+                                                                        user_addrlen, src_sin6)
+                                           : write_sockaddr_in_to_user(root_paddr, user_src_addr,
+                                                                       user_addrlen, src_sin);
                 if (w_rc < 0) {
                     return w_rc;
                 }
