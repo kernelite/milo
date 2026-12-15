@@ -130,7 +130,11 @@ TEST_CASE("Missing optional servers return clean ENOSYS, EAFNOSUPPORT, and ENETD
     if (inet_fd >= 0) {
         CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(inet_fd)) == 0);
     }
-    CHECK(Kernel::Syscalls::sys_socket(AF_INET6, SOCK_DGRAM, 0) == ERR_EAFNOSUPPORT);
+    const int64_t inet6_fd = Kernel::Syscalls::sys_socket(AF_INET6, SOCK_DGRAM, 0);
+    CHECK(inet6_fd >= 0);
+    if (inet6_fd >= 0) {
+        CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(inet6_fd)) == 0);
+    }
 
     // Syscall lookup for absent services returns clean fallbacks without hanging
     const char kGenericName[] = "opt.custom";
