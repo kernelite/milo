@@ -45,7 +45,9 @@ int64_t sys_brk(uintptr_t addr) noexcept {
     const uintptr_t stack_floor =
         platform.user_stack_top - Kernel::Process::DEFAULT_USER_STACK_SIZE;
     uintptr_t brk_ceiling = (MMAP_ARENA_FLOOR < stack_floor) ? MMAP_ARENA_FLOOR : stack_floor;
-    if (proc->mmap_next_vaddr() != 0U && proc->mmap_next_vaddr() < brk_ceiling) {
+    if (proc->brk_start() >= 0x80000000ULL) {
+        brk_ceiling = 0xF0000000ULL;
+    } else if (proc->mmap_next_vaddr() != 0U && proc->mmap_next_vaddr() < brk_ceiling) {
         brk_ceiling = proc->mmap_next_vaddr();
     }
 

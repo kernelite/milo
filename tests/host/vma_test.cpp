@@ -293,9 +293,9 @@ TEST_CASE("sys_mmap edge cases: closing fd, MAP_FIXED overwrite, overflow, and l
     REQUIRE(map_a_ret > 0);
     const auto addr_a = static_cast<uintptr_t>(map_a_ret);
 
-    // Lazy mapping: 4 PFA frames are used for the VMA table; no L3 PTEs are mapped yet
+    // Lazy mapping: 16 PFA frames are used for the VMA table; no L3 PTEs are mapped yet
     const size_t free_with_vma_table = Kernel::MM::pfa_free_pages_count();
-    CHECK(free_with_vma_table == free_before_mmap - 4U);
+    CHECK(free_with_vma_table == free_before_mmap - 16U);
     uintptr_t dummy_paddr = 0U;
     HAL::PageFlags dummy_flags = HAL::PageFlags::None;
     CHECK_FALSE(proc->address_space().query_user_page(addr_a, dummy_paddr, dummy_flags));

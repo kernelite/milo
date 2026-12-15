@@ -89,7 +89,7 @@ void AddressSpace::clear_vmas() noexcept {
             release_vma_backing(m_vmas[idx]);
             m_vmas[idx] = Vma{};
         }
-        static constexpr size_t kVmaTablePages = 4U;
+        static constexpr size_t kVmaTablePages = 16U;
         Kernel::MM::free_frames(virt_to_phys(reinterpret_cast<uintptr_t>(m_vmas)), kVmaTablePages);
         m_vmas = nullptr;
     }
@@ -104,7 +104,7 @@ bool AddressSpace::add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::Page
     }
 
     if (m_vmas == nullptr) {
-        static constexpr size_t kVmaTablePages = 4U;
+        static constexpr size_t kVmaTablePages = 16U;
         static_assert(MAX_VMAS * sizeof(Vma) <= kVmaTablePages * 4096U,
                       "VMA table must fit in allocated pages");
         const uintptr_t vma_page_paddr = Kernel::MM::alloc_frames(kVmaTablePages);

@@ -13,6 +13,8 @@ namespace {
 
 constexpr size_t MAX_TRACKED_SEGMENTS = 32U;
 constexpr uintptr_t PIE_DEFAULT_LOAD_BIAS = 0x0000000000400000ULL;
+constexpr uintptr_t PIE_HIGH_LOAD_BIAS = 0x0000000080000000ULL;
+constexpr uintptr_t UART_GUARD_VA = 0x09000000ULL;
 constexpr uintptr_t INTERP_DEFAULT_BASE = 0x0000000028000000ULL;
 constexpr uintptr_t INTERP_SEARCH_STEP = 0x0000000000200000ULL; // 2 MiB alignment
 constexpr uintptr_t RESERVED_KERNEL_RAM_START = 0x0000000040000000ULL;
@@ -122,9 +124,6 @@ bool map_elf_segment(MM::AddressSpace& address_space, const Elf64Segment& seg, u
             copy_segment_slice_to_page(reinterpret_cast<uint8_t*>(kva), page_vaddr, page_size,
                                        seg_vaddr, seg, false);
             HAL::get_cpu().flush_dcache_range(kva, page_size);
-            if ((seg.flags & PF_X) != 0U) {
-                HAL::get_cpu().invalidate_icache();
-            }
             if (!address_space.protect_user_page(page_vaddr, existing_flags | page_flags)) {
                 out_error = ElfLoaderError::PageMappingFailed;
                 return false;
@@ -143,9 +142,6 @@ bool map_elf_segment(MM::AddressSpace& address_space, const Elf64Segment& seg, u
             }
             copy_segment_slice_to_page(page_kva, page_vaddr, page_size, seg_vaddr, seg, true);
             HAL::get_cpu().flush_dcache_range(kva, page_size);
-            if ((seg.flags & PF_X) != 0U) {
-                HAL::get_cpu().invalidate_icache();
-            }
 
             if (!address_space.map_user_page(page_vaddr, page_paddr, page_flags)) {
                 const bool oom = (Kernel::MM::pfa_free_pages_count() == 0U);
@@ -156,6 +152,10 @@ bool map_elf_segment(MM::AddressSpace& address_space, const Elf64Segment& seg, u
         }
 
         rec.end_page = page_vaddr + page_size;
+    }
+
+    if ((seg.flags & PF_X) != 0U) {
+        HAL::get_cpu().invalidate_icache();
     }
 
     return true;
@@ -312,7 +312,19 @@ Result<LoadedElf, ElfLoaderError> load_elf(const uint8_t* elf_data, size_t elf_s
     MM::AddressSpace address_space = static_cast<MM::AddressSpace&&>(as_res.value());
 
     const size_t page_size = HAL::get_platform_info().page_size;
-    const uintptr_t load_bias = elf.is_position_independent() ? PIE_DEFAULT_LOAD_BIAS : 0U;
+    uintptr_t load_bias = 0U;
+    if (elf.is_position_independent()) {
+        bool crosses_uart_guard = false;
+        elf.for_each_load_segment([&](const Elf64Segment& seg) -> bool {
+            if (seg.memsz > 0U && (seg.vaddr > UART_GUARD_VA - PIE_DEFAULT_LOAD_BIAS ||
+                                   seg.memsz > UART_GUARD_VA - PIE_DEFAULT_LOAD_BIAS - seg.vaddr)) {
+                crosses_uart_guard = true;
+                return false;
+            }
+            return true;
+        });
+        load_bias = crosses_uart_guard ? PIE_HIGH_LOAD_BIAS : PIE_DEFAULT_LOAD_BIAS;
+    }
 
     SegmentMapRecord tracked_segments[MAX_TRACKED_SEGMENTS];
     size_t tracked_count = 0U;
