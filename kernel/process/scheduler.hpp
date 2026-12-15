@@ -43,6 +43,7 @@ void init() noexcept;
 void enqueue(Process::Process* proc) noexcept;
 void remove(Process::Process* proc) noexcept;
 void yield() noexcept;
+[[nodiscard]] bool has_ready_processes() noexcept;
 [[nodiscard]] bool is_in_atomic_context() noexcept;
 void schedule() noexcept;
 void on_timer_tick(bool from_user) noexcept;

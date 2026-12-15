@@ -454,7 +454,7 @@ class SyscallDispatcher : public HAL::TrapHandler {
             ret_val = sys_fchmodat(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
-                cpu.get_syscall_arg(ctx, 3U));
+                0ULL);
             break;
 
         case SYS_FCHOWNAT:

@@ -384,6 +384,7 @@ int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_s
     child->signals().clone_from(parent->signals());
     child->set_cwd(parent->cwd());
     child->set_exe_path(parent->exe_path());
+    child->set_root_dentry(parent->root_dentry());
     child->copy_attributes_from(*parent);
 
     if (!child->fds().clone_from(parent->fds())) {
@@ -692,6 +693,16 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
     }
 
     auto new_stack = stack_res.value();
+    constexpr size_t kStackGrowthLimit = 8UL * 1024UL * 1024UL;
+    if (new_stack.virt_top > kStackGrowthLimit &&
+        new_stack.virt_base > (new_stack.virt_top - kStackGrowthLimit)) {
+        const uintptr_t growth_start = new_stack.virt_top - kStackGrowthLimit;
+        (void)loaded.address_space.add_vma(
+            growth_start, new_stack.virt_base,
+            HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write,
+            0x3ULL /* PROT_READ | PROT_WRITE */, 0x22ULL /* MAP_PRIVATE | MAP_ANONYMOUS */, nullptr,
+            0ULL);
+    }
     Kernel::Loader::Elf64_auxv_t auxv[Kernel::Process::INTERP_AUXV_COUNT]{};
     const size_t auxv_count = Kernel::Process::populate_standard_auxv(
         loaded, auxv, Kernel::Process::INTERP_AUXV_COUNT, at_base);

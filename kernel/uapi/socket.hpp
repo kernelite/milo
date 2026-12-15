@@ -31,10 +31,12 @@
 #undef SOL_TCP
 #undef SCM_RIGHTS
 #undef IPPROTO_IP
+#undef IP_RECVERR
 #undef IPPROTO_ICMP
 #undef IPPROTO_TCP
 #undef IPPROTO_UDP
 #undef IPPROTO_IPV6
+#undef IPV6_RECVERR
 #undef IPV6_V6ONLY
 #undef SIOCGIFCONF
 #undef SIOCGIFFLAGS
@@ -135,10 +137,12 @@ inline constexpr int32_t TCP_NODELAY = 1;
 
 // IP protocols
 inline constexpr int32_t IPPROTO_IP = 0;
+inline constexpr int32_t IP_RECVERR = 11;
 inline constexpr int32_t IPPROTO_ICMP = 1;
 inline constexpr int32_t IPPROTO_TCP = 6;
 inline constexpr int32_t IPPROTO_UDP = 17;
 inline constexpr int32_t IPPROTO_IPV6 = 41;
+inline constexpr int32_t IPV6_RECVERR = 25;
 inline constexpr int32_t IPV6_V6ONLY = 26;
 
 // Socket ioctl commands

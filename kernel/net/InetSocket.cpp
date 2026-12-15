@@ -729,8 +729,16 @@ int32_t InetSocket::setsockopt(int32_t level, int32_t optname, const void* optva
         m_tcp_nodelay = (val != 0);
         return Kernel::FS::kOk;
     }
+    if (level == Kernel::UAPI::IPPROTO_IP && optname == Kernel::UAPI::IP_RECVERR) {
+        m_ip_recverr = (val != 0);
+        return Kernel::FS::kOk;
+    }
     if (level == Kernel::UAPI::IPPROTO_IPV6 && optname == Kernel::UAPI::IPV6_V6ONLY) {
         m_ipv6_v6only = (val != 0);
+        return Kernel::FS::kOk;
+    }
+    if (level == Kernel::UAPI::IPPROTO_IPV6 && optname == Kernel::UAPI::IPV6_RECVERR) {
+        m_ip_recverr = (val != 0);
         return Kernel::FS::kOk;
     }
     return Kernel::FS::kEinval;
@@ -787,8 +795,12 @@ int32_t InetSocket::getsockopt(int32_t level, int32_t optname, void* optval,
             }
         } else if (level == Kernel::UAPI::SOL_TCP && optname == Kernel::UAPI::TCP_NODELAY) {
             val = m_tcp_nodelay ? 1 : 0;
+        } else if (level == Kernel::UAPI::IPPROTO_IP && optname == Kernel::UAPI::IP_RECVERR) {
+            val = m_ip_recverr ? 1 : 0;
         } else if (level == Kernel::UAPI::IPPROTO_IPV6 && optname == Kernel::UAPI::IPV6_V6ONLY) {
             val = m_ipv6_v6only ? 1 : 0;
+        } else if (level == Kernel::UAPI::IPPROTO_IPV6 && optname == Kernel::UAPI::IPV6_RECVERR) {
+            val = m_ip_recverr ? 1 : 0;
         } else {
             return Kernel::FS::kEinval;
         }
@@ -814,7 +826,9 @@ int32_t InetSocket::transmit_raw_tcp_segment(uint32_t seq, uint8_t flags, const 
     seg_buf[13] = flags;
     const size_t avail_win =
         (m_rx_ring != nullptr) ? (kInetStreamBufSize - m_rx_ring->count) : kInetStreamBufSize;
-    write_be16(seg_buf + 14, static_cast<uint16_t>(avail_win));
+    const uint16_t clamped_win =
+        (avail_win > 0xFFFFU) ? static_cast<uint16_t>(0xFFFFU) : static_cast<uint16_t>(avail_win);
+    write_be16(seg_buf + 14, clamped_win);
     write_be16(seg_buf + 16, 0U);
     write_be16(seg_buf + 18, 0U);
 
@@ -976,9 +990,12 @@ int64_t InetSocket::stream_read(void* dst, size_t count, bool nonblock, bool pee
     }
 
     for (;;) {
+        bool send_win_update = false;
+        size_t bytes_read = 0U;
         {
             const Sync::IrqGuard irq_guard;
             if (m_rx_ring != nullptr && m_rx_ring->count > 0U) {
+                const size_t space_before = kInetStreamBufSize - m_rx_ring->count;
                 const size_t to_read = (count < m_rx_ring->count) ? count : m_rx_ring->count;
                 auto* const out = static_cast<uint8_t*>(dst);
                 size_t cursor = m_rx_ring->head;
@@ -990,22 +1007,33 @@ int64_t InetSocket::stream_read(void* dst, size_t count, bool nonblock, bool pee
                     m_rx_ring->head = cursor;
                     m_rx_ring->count -= to_read;
                     m_write_wq.wake_all();
+                    const size_t space_after = kInetStreamBufSize - m_rx_ring->count;
+                    if (space_before < 4096U && space_after >= 4096U &&
+                        (m_state == InetSocketState::Established ||
+                         m_state == InetSocketState::CloseWait)) {
+                        send_win_update = true;
+                    }
                 }
-                return static_cast<int64_t>(to_read);
-            }
-            if (m_peer_rst) {
+                bytes_read = to_read;
+            } else if (m_peer_rst) {
                 return (m_so_error == Kernel::FS::kEtimedout) ? Kernel::FS::kEtimedout
                                                               : Kernel::FS::kEconnreset;
-            }
-            if (m_read_shutdown || m_peer_fin || m_state == InetSocketState::Closed ||
-                m_state == InetSocketState::CloseWait || m_state == InetSocketState::LastAck ||
-                m_state == InetSocketState::TimeWait) {
+            } else if (m_read_shutdown || m_peer_fin || m_state == InetSocketState::Closed ||
+                       m_state == InetSocketState::CloseWait ||
+                       m_state == InetSocketState::LastAck ||
+                       m_state == InetSocketState::TimeWait) {
                 return 0;
-            }
-            if (m_state != InetSocketState::Established && m_state != InetSocketState::FinWait1 &&
-                m_state != InetSocketState::FinWait2) {
+            } else if (m_state != InetSocketState::Established &&
+                       m_state != InetSocketState::FinWait1 &&
+                       m_state != InetSocketState::FinWait2) {
                 return Kernel::FS::kEnotconn;
             }
+        }
+        if (bytes_read > 0U) {
+            if (send_win_update) {
+                (void)send_tcp_segment(TCP_ACK);
+            }
+            return static_cast<int64_t>(bytes_read);
         }
 
         (void)Ipv4Stack::instance().poll_nic();

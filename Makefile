@@ -25,6 +25,7 @@ BUSYBOX_CPIO              := $(INITRDS_DIR)/busybox.cpio
 BASH_CPIO                 := $(INITRDS_DIR)/bash.cpio
 DEBIAN_BASH_CPIO          := $(INITRDS_DIR)/debian-bash.cpio
 DEBIAN_WAYLAND_CPIO       := $(INITRDS_DIR)/debian-wayland.cpio
+DEBIAN_APT_IMG            := $(BUILD_DIR)/debian-apt.img
 INITRD                 ?= $(BUSYBOX_CPIO)
 
 # Freestanding C++ flags
@@ -451,7 +452,7 @@ QEMU_COMMON_FLAGS := -M virt \
                      -kernel $(BUILD_DIR)/$(TARGET) \
                      -initrd $(INITRD) \
                      -global virtio-mmio.force-legacy=false \
-                     -drive file=disk.img,format=raw,if=none,id=hd0 \
+                     -drive file=$(DISK_IMG),format=raw,if=none,id=hd0 \
                      -device virtio-blk-device,drive=hd0 \
                      -netdev user,id=net0 \
                      -device virtio-net-device,netdev=net0 \
@@ -465,12 +466,22 @@ GDB       ?= gdb-multiarch
 DISK_IMG ?= disk.img
 DISK_SIZE_MB ?= 4
 
+ifneq ($(DISK_IMG),$(DEBIAN_APT_IMG))
 $(DISK_IMG):
 	dd if=/dev/zero of=$@ bs=1M count=$(DISK_SIZE_MB)
 	mkfs.ext2 -F -q -b 1024 $@
+endif
 
-.PHONY: disk
+.PHONY: disk setup-debian-apt-disk
 disk: $(DISK_IMG)
+
+$(DEBIAN_APT_IMG): scripts/lib/debian_stage.sh scripts/setup_debian_apt_disk.sh
+	@bash scripts/setup_debian_apt_disk.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_APT_IMG)
+
+setup-debian-apt-disk: $(DEBIAN_APT_IMG)
+
+run-debian-apt: $(BUILD_DIR)/$(TARGET) $(DEBIAN_BASH_CPIO) $(DEBIAN_APT_IMG)
+	@$(MAKE) run INITRD=$(DEBIAN_BASH_CPIO) DISK_IMG=$(DEBIAN_APT_IMG)
 
 run: $(BUILD_DIR)/$(TARGET) $(INITRD) $(DISK_IMG)
 	$(QEMU) $(QEMUFLAGS)

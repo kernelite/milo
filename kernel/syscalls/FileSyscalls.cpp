@@ -677,13 +677,36 @@ int64_t sys_fchownat(int32_t dirfd, uintptr_t user_pathname, uint32_t owner, uin
     return res;
 }
 
+namespace {
+
+bool fill_stat_for_handle(Kernel::Core::KernelHandle* handle, linux_stat& out) noexcept {
+    if (handle == nullptr) {
+        return false;
+    }
+    Kernel::FS::File* file = Kernel::FS::File::from_handle(handle);
+    if (file != nullptr && file->get_inode() != nullptr) {
+        out = inode_to_linux_stat(*file->get_inode());
+        return true;
+    }
+    out = linux_stat{};
+    out.st_nlink = 1U;
+    out.st_blksize = 4096;
+    if (handle->handle_kind() == Kernel::Core::HandleKind::PipeEnd) {
+        out.st_mode = 0010600U; // S_IFIFO | 0600
+    } else {
+        out.st_mode = 0020600U; // S_IFCHR | 0600
+    }
+    return true;
+}
+
+} // namespace
+
 int64_t sys_fstat(uint64_t raw_fd, uintptr_t user_statbuf) noexcept {
     auto* const proc = Kernel::Process::Process::current();
-    Kernel::FS::File* file = Kernel::FS::File::from_handle(get_proc_handle(proc, raw_fd));
-    if (file == nullptr || file->get_inode() == nullptr) {
+    linux_stat stat{};
+    if (!fill_stat_for_handle(get_proc_handle(proc, raw_fd), stat)) {
         return ERR_EBADF;
     }
-    const linux_stat stat = inode_to_linux_stat(*file->get_inode());
     return Kernel::MM::copy_to_user(proc->address_space(), user_statbuf, &stat, sizeof(stat));
 }
 
@@ -703,12 +726,10 @@ int64_t sys_newfstatat(int32_t dirfd, uintptr_t user_pathname, uintptr_t user_st
     }
 
     if (path_len == 0U && (flags & AT_EMPTY_PATH) != 0ULL) {
-        Kernel::FS::File* file =
-            Kernel::FS::File::from_handle(get_proc_handle(proc, static_cast<uint64_t>(dirfd)));
-        if (file == nullptr || file->get_inode() == nullptr) {
+        linux_stat stat{};
+        if (!fill_stat_for_handle(get_proc_handle(proc, static_cast<uint64_t>(dirfd)), stat)) {
             return ERR_EBADF;
         }
-        const linux_stat stat = inode_to_linux_stat(*file->get_inode());
         return Kernel::MM::copy_to_user(proc->address_space(), user_statbuf, &stat, sizeof(stat));
     }
 
@@ -1838,7 +1859,7 @@ int64_t sys_mount(uintptr_t /*user_source*/, uintptr_t user_target, uintptr_t us
         if (target_sv == "/dev") {
             return Kernel::FS::devfs_init_and_mount();
         }
-        return ERR_ENODEV;
+        return Kernel::FS::devfs_mount_at(target_sv);
     }
 
     Kernel::FS::Superblock* sb = nullptr;

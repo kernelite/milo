@@ -33,6 +33,13 @@
 #undef F_SETFD
 #undef F_GETFL
 #undef F_SETFL
+#undef F_GETLK
+#undef F_SETLK
+#undef F_SETLKW
+#undef F_OFD_GETLK
+#undef F_OFD_SETLK
+#undef F_OFD_SETLKW
+#undef F_UNLCK
 #undef F_DUPFD_CLOEXEC
 #undef SEEK_SET
 #undef SEEK_CUR
@@ -189,6 +196,13 @@ inline constexpr uint64_t F_GETFD = 1ULL;
 inline constexpr uint64_t F_SETFD = 2ULL;
 inline constexpr uint64_t F_GETFL = 3ULL;
 inline constexpr uint64_t F_SETFL = 4ULL;
+inline constexpr uint64_t F_GETLK = 5ULL;
+inline constexpr uint64_t F_SETLK = 6ULL;
+inline constexpr uint64_t F_SETLKW = 7ULL;
+inline constexpr uint64_t F_OFD_GETLK = 36ULL;
+inline constexpr uint64_t F_OFD_SETLK = 37ULL;
+inline constexpr uint64_t F_OFD_SETLKW = 38ULL;
+inline constexpr int16_t F_UNLCK = 2;
 inline constexpr uint64_t F_DUPFD_CLOEXEC = 1030ULL;
 inline constexpr uint64_t FD_CLOEXEC_BIT = 1ULL;
 

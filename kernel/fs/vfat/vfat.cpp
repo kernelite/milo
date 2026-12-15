@@ -448,8 +448,9 @@ struct FoundDirEntry {
     uint32_t cur = dir_cluster;
     uint32_t prev = 0U;
     size_t run_len = 0U;
-    uint64_t slot_offs[8]{};
-    static_assert(8U >= ((kMaxNameLen + 12U) / 13U) + 1U, "slot_offs too small");
+    constexpr size_t kVfatMaxSlots = ((kMaxNameLen + 12U) / 13U) + 1U;
+    uint64_t slot_offs[kVfatMaxSlots]{};
+    static_assert(kVfatMaxSlots >= ((kMaxNameLen + 12U) / 13U) + 1U, "slot_offs too small");
 
     while (true) {
         if (cur < 2U || cur >= fs->total_clusters + 2U) {
