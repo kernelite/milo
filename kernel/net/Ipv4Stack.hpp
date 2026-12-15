@@ -99,12 +99,14 @@ struct IcmpEchoInfo {
 
 struct NetStackStats {
     uint64_t rx_frames{0ULL};
+    uint64_t rx_bytes{0ULL};
     uint64_t rx_dropped{0ULL};
     uint64_t rx_arp{0ULL};
     uint64_t rx_icmp{0ULL};
     uint64_t rx_udp{0ULL};
     uint64_t rx_tcp{0ULL};
     uint64_t tx_frames{0ULL};
+    uint64_t tx_bytes{0ULL};
 };
 
 class Ipv4Stack final {

@@ -158,6 +158,7 @@ bool Ipv4Stack::lookup_arp(uint32_t ip_host, MacAddress& out_mac) const noexcept
 
 void Ipv4Stack::rx_frame(const uint8_t* frame, size_t len) noexcept {
     ++m_stats.rx_frames;
+    m_stats.rx_bytes += len;
     if (frame == nullptr || len < ETH_HEADER_LEN || len > ETH_MAX_FRAME_LEN + 4U) {
         ++m_stats.rx_dropped;
         return;
@@ -405,6 +406,7 @@ int32_t Ipv4Stack::send_arp_packet(uint16_t op, const MacAddress& target_mac,
     const int rc = m_nic->send_frame(frame, sizeof(frame));
     if (rc == 0) {
         ++m_stats.tx_frames;
+        m_stats.tx_bytes += sizeof(frame);
     }
     return rc;
 }
@@ -486,6 +488,7 @@ int32_t Ipv4Stack::send_ipv4_packet(uint32_t src_ip_host, uint32_t dst_ip_host, 
     const int rc = m_nic->send_frame(frame, frame_len);
     if (rc == 0) {
         ++m_stats.tx_frames;
+        m_stats.tx_bytes += frame_len;
     }
     return rc;
 }

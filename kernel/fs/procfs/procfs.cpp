@@ -11,6 +11,7 @@
 #include "hal/platform.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
+#include "net/Ipv4Stack.hpp"
 #include "process/Process.hpp"
 
 #include <cstddef>
@@ -41,6 +42,7 @@ enum class ProcNodeKind : uint8_t {
     PidCmdline = 17U,
     PidEnviron = 18U,
     PidAuxv = 19U,
+    NetDev = 20U,
 };
 
 [[nodiscard]] constexpr uint64_t make_proc_ino(ProcNodeKind kind, uint32_t pid = 0U,
@@ -238,6 +240,27 @@ size_t format_proc_file(uint64_t ino, char* buf, size_t cap) noexcept {
     }
     case ProcNodeKind::Version: {
         tb.append_sv("Linux version 6.6.0-milo (aarch64) #1 SMP PREEMPT\n");
+        break;
+    }
+    case ProcNodeKind::NetDev: {
+        const auto st = Kernel::Net::Ipv4Stack::instance().stats();
+        tb.append_sv(
+            "Inter-|   Receive                                                |  Transmit\n"
+            " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets "
+            "errs drop fifo colls carrier compressed\n"
+            "    lo: 0       0    0    0    0     0          0         0        0       0    0    "
+            "0    0     0       0          0\n"
+            "  eth0: ");
+        tb.append_u64(st.rx_bytes);
+        tb.append_char(' ');
+        tb.append_u64(st.rx_frames);
+        tb.append_sv(" 0 ");
+        tb.append_u64(st.rx_dropped);
+        tb.append_sv(" 0 0 0 0 ");
+        tb.append_u64(st.tx_bytes);
+        tb.append_char(' ');
+        tb.append_u64(st.tx_frames);
+        tb.append_sv(" 0 0 0 0 0 0\n");
         break;
     }
     case ProcNodeKind::Stat: {
@@ -462,6 +485,8 @@ int32_t procfs_lookup(Inode* dir, Dentry* target) noexcept {
             child_kind = ProcNodeKind::Version;
         } else if (name == "stat") {
             child_kind = ProcNodeKind::Stat;
+        } else if (name == "net_dev") {
+            child_kind = ProcNodeKind::NetDev;
         }
         if (child_kind != ProcNodeKind::Root) {
             Inode* const ino = make_proc_inode(sb, kModeReg | 0444U, make_proc_ino(child_kind),
@@ -673,6 +698,7 @@ int32_t procfs_readdir(File* file, DirEntryInfo* out_entry) noexcept {
             {"cmdline", ProcNodeKind::Cmdline, kModeReg},
             {"version", ProcNodeKind::Version, kModeReg},
             {"stat", ProcNodeKind::Stat, kModeReg},
+            {"net_dev", ProcNodeKind::NetDev, kModeReg},
         };
         constexpr size_t kNumStatic = sizeof(kStatic) / sizeof(kStatic[0]);
         if (idx < kNumStatic) {
