@@ -16,6 +16,7 @@
 #include "uapi/fs.hpp"
 #include "uapi/socket.hpp"
 #include "uapi/sys.hpp"
+#include "uapi/termios.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -478,4 +479,403 @@ TEST_CASE("InetSocket UDP bind/sendto/recvfrom/connect/shutdown and Ipv4Stack ba
     bad_ipv4[14] = 0x65U; // version 6 instead of 4
     stack.rx_frame(bad_ipv4, sizeof(bad_ipv4));
     stack.set_nic(nullptr);
+}
+
+TEST_CASE("TCP retransmissions, exponential backoff timeout, TIME_WAIT, and window flow control",
+          "[net][inet][tcp][retx]") {
+    init_inet_test_env();
+
+    MockNic nic;
+    auto& stack = Ipv4Stack::instance();
+    stack.set_nic(&nic);
+    const MacAddress gw_mac{.bytes = {0x52U, 0x54U, 0x00U, 0xAAU, 0xBBU, 0xCCU}};
+    stack.set_arp_entry(kDefaultGatewayIp, gw_mac);
+
+    // 1) SYN retransmission + exponential RTO backoff -> ETIMEDOUT
+    auto* const syn_sock = new InetSocket(Kernel::UAPI::SOCK_STREAM, Kernel::UAPI::IPPROTO_TCP);
+    REQUIRE(syn_sock != nullptr);
+    linux_sockaddr_in remote{};
+    remote.sin_family = static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET);
+    remote.sin_port = htons(8080U);
+    remote.sin_addr.s_addr = htonl(0x01010101U);
+
+    CHECK(syn_sock->connect(remote, /*nonblock=*/true) == Kernel::FS::kEinprogress);
+    CHECK(syn_sock->state() == InetSocketState::SynSent);
+    CHECK(nic.tx_count == 1U);
+
+    uint64_t now_ns = 300'000'000ULL;
+    for (uint8_t r = 0U; r < kTcpMaxRetries; ++r) {
+        InetSocket::tick_timers(now_ns);
+        CHECK(nic.tx_count == static_cast<size_t>(2U + r));
+        now_ns += 10'000'000'000ULL;
+    }
+
+    // Exceeding kTcpMaxRetries transitions to Closed with ETIMEDOUT
+    InetSocket::tick_timers(now_ns);
+    CHECK(syn_sock->state() == InetSocketState::Closed);
+    char tmp_rx[8]{};
+    CHECK(syn_sock->stream_read(tmp_rx, sizeof(tmp_rx), true) == Kernel::FS::kEtimedout);
+    int32_t so_err = 0;
+    size_t so_err_len = sizeof(so_err);
+    REQUIRE(syn_sock->getsockopt(Kernel::UAPI::SOL_SOCKET, Kernel::UAPI::SO_ERROR, &so_err,
+                                 so_err_len) == Kernel::FS::kOk);
+    CHECK(so_err == -Kernel::FS::kEtimedout);
+    syn_sock->close_endpoint();
+    syn_sock->release();
+    stack.set_nic(nullptr);
+
+    // 2) Loopback flow control (zero window -> EAGAIN -> window reopen) + TIME_WAIT & SO_REUSEADDR
+    auto* const listener = new InetSocket(Kernel::UAPI::SOCK_STREAM, Kernel::UAPI::IPPROTO_TCP);
+    auto* const client = new InetSocket(Kernel::UAPI::SOCK_STREAM, Kernel::UAPI::IPPROTO_TCP);
+    REQUIRE(listener != nullptr);
+    REQUIRE(client != nullptr);
+
+    linux_sockaddr_in srv_addr{};
+    srv_addr.sin_family = static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET);
+    srv_addr.sin_port = htons(9090U);
+    srv_addr.sin_addr.s_addr = htonl(kLoopbackIp);
+    REQUIRE(listener->bind(srv_addr) == Kernel::FS::kOk);
+    REQUIRE(listener->listen(4) == Kernel::FS::kOk);
+    REQUIRE(client->connect(srv_addr, false) == Kernel::FS::kOk);
+
+    InetSocket* accepted = nullptr;
+    REQUIRE(listener->accept(accepted, true) == Kernel::FS::kOk);
+    REQUIRE(accepted != nullptr);
+
+    linux_sockaddr_in cli_addr{};
+    REQUIRE(client->getsockname(cli_addr) == Kernel::FS::kOk);
+
+    // Peer advertises 0-byte receive window -> stream_write returns kEagain
+    TcpSegmentView zero_win{};
+    zero_win.src_ip = kLoopbackIp;
+    zero_win.dst_ip = kLoopbackIp;
+    zero_win.src_port = 9090U;
+    zero_win.dst_port = ntohs(cli_addr.sin_port);
+    zero_win.flags = TCP_ACK;
+    zero_win.window = 0U;
+    InetSocket::deliver_tcp(zero_win);
+    CHECK(client->stream_write("abc", 3U, /*nonblock=*/true, true) == Kernel::FS::kEagain);
+
+    // Peer reopens receive window -> stream_write succeeds
+    zero_win.window = 4096U;
+    InetSocket::deliver_tcp(zero_win);
+    CHECK(client->stream_write("abc", 3U, /*nonblock=*/true, true) == 3);
+
+    // Graceful close on both sides -> client enters TimeWait
+    REQUIRE(client->shutdown_rw(Kernel::UAPI::SHUT_WR) == Kernel::FS::kOk);
+    REQUIRE(accepted->shutdown_rw(Kernel::UAPI::SHUT_WR) == Kernel::FS::kOk);
+    CHECK(client->state() == InetSocketState::TimeWait);
+
+    // SO_REUSEADDR allows binding a new socket while client is in TimeWait
+    auto* const reuser = new InetSocket(Kernel::UAPI::SOCK_STREAM, Kernel::UAPI::IPPROTO_TCP);
+    REQUIRE(reuser != nullptr);
+    int32_t reuse = 1;
+    CHECK(reuser->setsockopt(Kernel::UAPI::SOL_SOCKET, Kernel::UAPI::SO_REUSEADDR, &reuse,
+                             sizeof(reuse)) == Kernel::FS::kOk);
+    CHECK(reuser->bind(cli_addr) == Kernel::FS::kOk);
+    reuser->close_endpoint();
+    reuser->release();
+
+    // TimeWait expires after kTcpTimeWaitNs
+    InetSocket::tick_timers(100'000'000'000ULL);
+    CHECK(client->state() == InetSocketState::Closed);
+
+    accepted->close_endpoint();
+    accepted->release();
+    client->close_endpoint();
+    client->release();
+    listener->close_endpoint();
+    listener->release();
+}
+
+TEST_CASE("InetSocket SO_LINGER and MSG_PEEK / MSG_DONTWAIT via syscalls", "[net][inet][sockopt]") {
+    init_inet_test_env();
+    ScopedProc scoped;
+    auto* const proc = scoped.proc;
+    REQUIRE(proc != nullptr);
+    Kernel::Process::Process::set_current(proc);
+
+    const uintptr_t user_page = map_rw_page(*proc, 0x0000000010000000ULL);
+
+    const int64_t srv_fd =
+        Kernel::Syscalls::sys_socket(Kernel::UAPI::AF_INET, Kernel::UAPI::SOCK_STREAM, 0);
+    const int64_t cli_fd =
+        Kernel::Syscalls::sys_socket(Kernel::UAPI::AF_INET, Kernel::UAPI::SOCK_STREAM, 0);
+    REQUIRE(srv_fd >= 0);
+    REQUIRE(cli_fd >= 0);
+
+    // SO_LINGER round-trip
+    linux_linger linger_in{.l_onoff = 1, .l_linger = 5};
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page, &linger_in,
+                                     sizeof(linger_in)) >= 0);
+    CHECK(Kernel::Syscalls::sys_setsockopt(static_cast<uint64_t>(cli_fd), Kernel::UAPI::SOL_SOCKET,
+                                           Kernel::UAPI::SO_LINGER, user_page,
+                                           sizeof(linger_in)) == 0);
+    linux_socklen_t llen = sizeof(linux_linger);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page + 16U, &llen,
+                                     sizeof(llen)) >= 0);
+    CHECK(Kernel::Syscalls::sys_getsockopt(static_cast<uint64_t>(cli_fd), Kernel::UAPI::SOL_SOCKET,
+                                           Kernel::UAPI::SO_LINGER, user_page + 32U,
+                                           user_page + 16U) == 0);
+    linux_linger linger_out{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space().root_paddr(), &linger_out,
+                                       user_page + 32U, sizeof(linger_out)) >= 0);
+    CHECK(linger_out.l_onoff == 1);
+    CHECK(linger_out.l_linger == 5);
+
+    // Stream MSG_PEEK + MSG_DONTWAIT
+    linux_sockaddr_in addr{};
+    addr.sin_family = static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET);
+    addr.sin_port = htons(19091U);
+    addr.sin_addr.s_addr = htonl(kLoopbackIp);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page, &addr,
+                                     sizeof(addr)) >= 0);
+    REQUIRE(Kernel::Syscalls::sys_bind(static_cast<uint64_t>(srv_fd), user_page, sizeof(addr)) ==
+            0);
+    REQUIRE(Kernel::Syscalls::sys_listen(static_cast<uint64_t>(srv_fd), 4) == 0);
+    REQUIRE(Kernel::Syscalls::sys_connect(static_cast<uint64_t>(cli_fd), user_page, sizeof(addr)) ==
+            0);
+    const int64_t acc_fd = Kernel::Syscalls::sys_accept(static_cast<uint64_t>(srv_fd), 0U, 0U);
+    REQUIRE(acc_fd >= 0);
+
+    const char msg[] = "peek-tcp";
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page + 64U, msg,
+                                     sizeof(msg)) >= 0);
+    CHECK(Kernel::Syscalls::sys_sendto(static_cast<uint64_t>(cli_fd), user_page + 64U, sizeof(msg),
+                                       0, 0U, 0U) == static_cast<int64_t>(sizeof(msg)));
+
+    const int32_t peek_flags =
+        static_cast<int32_t>(static_cast<uint32_t>(Kernel::UAPI::MSG_PEEK) |
+                             static_cast<uint32_t>(Kernel::UAPI::MSG_DONTWAIT));
+    CHECK(Kernel::Syscalls::sys_recvfrom(static_cast<uint64_t>(acc_fd), user_page + 128U,
+                                         sizeof(msg), peek_flags, 0U,
+                                         0U) == static_cast<int64_t>(sizeof(msg)));
+    CHECK(Kernel::Syscalls::sys_recvfrom(static_cast<uint64_t>(acc_fd), user_page + 128U,
+                                         sizeof(msg), Kernel::UAPI::MSG_DONTWAIT, 0U,
+                                         0U) == static_cast<int64_t>(sizeof(msg)));
+    CHECK(Kernel::Syscalls::sys_recvfrom(static_cast<uint64_t>(acc_fd), user_page + 128U,
+                                         sizeof(msg), Kernel::UAPI::MSG_DONTWAIT, 0U,
+                                         0U) == Kernel::UAPI::ERR_EAGAIN);
+
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(acc_fd)) == 0);
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(cli_fd)) == 0);
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(srv_fd)) == 0);
+
+    // Datagram MSG_PEEK
+    const int64_t udp_srv =
+        Kernel::Syscalls::sys_socket(Kernel::UAPI::AF_INET, Kernel::UAPI::SOCK_DGRAM, 0);
+    const int64_t udp_cli =
+        Kernel::Syscalls::sys_socket(Kernel::UAPI::AF_INET, Kernel::UAPI::SOCK_DGRAM, 0);
+    REQUIRE(udp_srv >= 0);
+    REQUIRE(udp_cli >= 0);
+    addr.sin_port = htons(19092U);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page, &addr,
+                                     sizeof(addr)) >= 0);
+    REQUIRE(Kernel::Syscalls::sys_bind(static_cast<uint64_t>(udp_srv), user_page, sizeof(addr)) ==
+            0);
+    REQUIRE(Kernel::Syscalls::sys_sendto(static_cast<uint64_t>(udp_cli), user_page + 64U,
+                                         sizeof(msg), 0, user_page,
+                                         sizeof(addr)) == static_cast<int64_t>(sizeof(msg)));
+    CHECK(Kernel::Syscalls::sys_recvfrom(static_cast<uint64_t>(udp_srv), user_page + 128U,
+                                         sizeof(msg), peek_flags, 0U,
+                                         0U) == static_cast<int64_t>(sizeof(msg)));
+    CHECK(Kernel::Syscalls::sys_recvfrom(static_cast<uint64_t>(udp_srv), user_page + 128U,
+                                         sizeof(msg), Kernel::UAPI::MSG_DONTWAIT, 0U,
+                                         0U) == static_cast<int64_t>(sizeof(msg)));
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(udp_cli)) == 0);
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(udp_srv)) == 0);
+}
+
+TEST_CASE("Socket ioctl SIOCGIF* and FIONREAD on AF_INET sockets", "[net][inet][ioctl]") {
+    init_inet_test_env();
+    ScopedProc scoped;
+    auto* const proc = scoped.proc;
+    REQUIRE(proc != nullptr);
+    Kernel::Process::Process::set_current(proc);
+
+    const uintptr_t user_page = map_rw_page(*proc, 0x0000000010000000ULL);
+    MockNic nic;
+    Ipv4Stack::instance().set_nic(&nic);
+
+    const int64_t srv_fd =
+        Kernel::Syscalls::sys_socket(Kernel::UAPI::AF_INET, Kernel::UAPI::SOCK_STREAM, 0);
+    const int64_t cli_fd =
+        Kernel::Syscalls::sys_socket(Kernel::UAPI::AF_INET, Kernel::UAPI::SOCK_STREAM, 0);
+    REQUIRE(srv_fd >= 0);
+    REQUIRE(cli_fd >= 0);
+
+    // SIOCGIFCONF returns lo + eth0
+    linux_ifconf ifc{};
+    ifc.ifc_len = static_cast<int32_t>(2U * sizeof(linux_ifreq));
+    ifc.ifc_ifcu.ifc_req = reinterpret_cast<linux_ifreq*>(user_page + 64U);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page, &ifc,
+                                     sizeof(ifc)) >= 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(static_cast<uint64_t>(cli_fd), Kernel::UAPI::SIOCGIFCONF,
+                                      user_page) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space().root_paddr(), &ifc, user_page,
+                                       sizeof(ifc)) >= 0);
+    CHECK(ifc.ifc_len == static_cast<int32_t>(2U * sizeof(linux_ifreq)));
+
+    linux_ifreq ifs[2]{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space().root_paddr(), ifs, user_page + 64U,
+                                       sizeof(ifs)) >= 0);
+    CHECK(std::strcmp(ifs[0].ifr_name, "lo") == 0);
+    CHECK(std::strcmp(ifs[1].ifr_name, "eth0") == 0);
+
+    // SIOCGIFFLAGS / SIOCGIFADDR / SIOCGIFNETMASK / SIOCGIFMTU / SIOCGIFINDEX on lo
+    linux_ifreq ifr{};
+    std::memcpy(ifr.ifr_name, "lo", 3U);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page, &ifr,
+                                     sizeof(ifr)) >= 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(static_cast<uint64_t>(cli_fd), Kernel::UAPI::SIOCGIFFLAGS,
+                                      user_page) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space().root_paddr(), &ifr, user_page,
+                                       sizeof(ifr)) >= 0);
+    CHECK((static_cast<uint32_t>(ifr.ifr_ifru.ifr_flags) & Kernel::UAPI::IFF_LOOPBACK) != 0U);
+
+    CHECK(Kernel::Syscalls::sys_ioctl(static_cast<uint64_t>(cli_fd), Kernel::UAPI::SIOCGIFADDR,
+                                      user_page) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space().root_paddr(), &ifr, user_page,
+                                       sizeof(ifr)) >= 0);
+    CHECK(ntohl(ifr.ifr_ifru.ifr_addr.sin_addr.s_addr) == kLoopbackIp);
+
+    CHECK(Kernel::Syscalls::sys_ioctl(static_cast<uint64_t>(cli_fd), Kernel::UAPI::SIOCGIFMTU,
+                                      user_page) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space().root_paddr(), &ifr, user_page,
+                                       sizeof(ifr)) >= 0);
+    CHECK(ifr.ifr_ifru.ifr_mtu == 65536);
+
+    // Unknown interface -> -ENODEV, unknown ioctl -> -ENOTTY
+    std::memcpy(ifr.ifr_name, "eth9", 5U);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page, &ifr,
+                                     sizeof(ifr)) >= 0);
+    CHECK(Kernel::Syscalls::sys_ioctl(static_cast<uint64_t>(cli_fd), Kernel::UAPI::SIOCGIFFLAGS,
+                                      user_page) == -19);
+    CHECK(Kernel::Syscalls::sys_ioctl(static_cast<uint64_t>(cli_fd), 0x1234U, user_page) == -25);
+
+    // FIONREAD on connected TCP stream
+    linux_sockaddr_in addr{};
+    addr.sin_family = static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET);
+    addr.sin_port = htons(19100U);
+    addr.sin_addr.s_addr = htonl(kLoopbackIp);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page, &addr,
+                                     sizeof(addr)) >= 0);
+    REQUIRE(Kernel::Syscalls::sys_bind(static_cast<uint64_t>(srv_fd), user_page, sizeof(addr)) ==
+            0);
+    REQUIRE(Kernel::Syscalls::sys_listen(static_cast<uint64_t>(srv_fd), 4) == 0);
+    REQUIRE(Kernel::Syscalls::sys_connect(static_cast<uint64_t>(cli_fd), user_page, sizeof(addr)) ==
+            0);
+    const int64_t acc_fd = Kernel::Syscalls::sys_accept(static_cast<uint64_t>(srv_fd), 0U, 0U);
+    REQUIRE(acc_fd >= 0);
+
+    const char msg[] = "fionread";
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page + 64U, msg,
+                                     sizeof(msg)) >= 0);
+    REQUIRE(Kernel::Syscalls::sys_sendto(static_cast<uint64_t>(cli_fd), user_page + 64U,
+                                         sizeof(msg), 0, 0U,
+                                         0U) == static_cast<int64_t>(sizeof(msg)));
+    int32_t avail = -1;
+    CHECK(Kernel::Syscalls::sys_ioctl(static_cast<uint64_t>(acc_fd), Kernel::UAPI::FIONREAD,
+                                      user_page + 128U) == 0);
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space().root_paddr(), &avail, user_page + 128U,
+                                       sizeof(avail)) >= 0);
+    CHECK(avail == static_cast<int32_t>(sizeof(msg)));
+
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(acc_fd)) == 0);
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(cli_fd)) == 0);
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(srv_fd)) == 0);
+    Ipv4Stack::instance().set_nic(nullptr);
+}
+
+TEST_CASE("AF_INET6 loopback ::1 TCP/UDP and IPV6_V6ONLY dual-stack ABI", "[net][inet6][syscall]") {
+    init_inet_test_env();
+    ScopedProc scoped;
+    auto* const proc = scoped.proc;
+    REQUIRE(proc != nullptr);
+    Kernel::Process::Process::set_current(proc);
+
+    const uintptr_t user_page = map_rw_page(*proc, 0x0000000010000000ULL);
+
+    const int64_t srv_fd =
+        Kernel::Syscalls::sys_socket(Kernel::UAPI::AF_INET6, Kernel::UAPI::SOCK_STREAM, 0);
+    const int64_t cli_fd =
+        Kernel::Syscalls::sys_socket(Kernel::UAPI::AF_INET6, Kernel::UAPI::SOCK_STREAM, 0);
+    REQUIRE(srv_fd >= 0);
+    REQUIRE(cli_fd >= 0);
+
+    // IPV6_V6ONLY round-trip
+    int32_t v6only = 1;
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page, &v6only,
+                                     sizeof(v6only)) >= 0);
+    CHECK(Kernel::Syscalls::sys_setsockopt(static_cast<uint64_t>(srv_fd),
+                                           Kernel::UAPI::IPPROTO_IPV6, Kernel::UAPI::IPV6_V6ONLY,
+                                           user_page, sizeof(v6only)) == 0);
+    linux_socklen_t optlen = sizeof(int32_t);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page + 16U, &optlen,
+                                     sizeof(optlen)) >= 0);
+    CHECK(Kernel::Syscalls::sys_getsockopt(static_cast<uint64_t>(srv_fd),
+                                           Kernel::UAPI::IPPROTO_IPV6, Kernel::UAPI::IPV6_V6ONLY,
+                                           user_page + 32U, user_page + 16U) == 0);
+    int32_t got_v6only = 0;
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space().root_paddr(), &got_v6only,
+                                       user_page + 32U, sizeof(got_v6only)) >= 0);
+    CHECK(got_v6only == 1);
+
+    // Bind, listen, connect, accept on ::1
+    linux_sockaddr_in6 addr6{};
+    addr6.sin6_family = static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET6);
+    addr6.sin6_port = htons(19200U);
+    addr6.sin6_addr.s6_addr[15] = 1U; // ::1
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page, &addr6,
+                                     sizeof(addr6)) >= 0);
+    REQUIRE(Kernel::Syscalls::sys_bind(static_cast<uint64_t>(srv_fd), user_page, sizeof(addr6)) ==
+            0);
+    REQUIRE(Kernel::Syscalls::sys_listen(static_cast<uint64_t>(srv_fd), 4) == 0);
+    REQUIRE(Kernel::Syscalls::sys_connect(static_cast<uint64_t>(cli_fd), user_page,
+                                          sizeof(addr6)) == 0);
+
+    linux_socklen_t alen = sizeof(addr6);
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page + 64U, &alen,
+                                     sizeof(alen)) >= 0);
+    const int64_t acc_fd = Kernel::Syscalls::sys_accept(static_cast<uint64_t>(srv_fd),
+                                                        user_page + 128U, user_page + 64U);
+    REQUIRE(acc_fd >= 0);
+
+    linux_sockaddr_in6 peer6{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space().root_paddr(), &peer6, user_page + 128U,
+                                       sizeof(peer6)) >= 0);
+    CHECK(peer6.sin6_family == static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET6));
+    CHECK(peer6.sin6_addr.s6_addr[15] == 1U);
+
+    const char msg[] = "hello-v6";
+    REQUIRE(Kernel::MM::copy_to_user(proc->address_space().root_paddr(), user_page + 256U, msg,
+                                     sizeof(msg)) >= 0);
+    CHECK(Kernel::Syscalls::sys_sendto(static_cast<uint64_t>(cli_fd), user_page + 256U, sizeof(msg),
+                                       0, 0U, 0U) == static_cast<int64_t>(sizeof(msg)));
+    CHECK(Kernel::Syscalls::sys_recvfrom(static_cast<uint64_t>(acc_fd), user_page + 320U,
+                                         sizeof(msg), 0, 0U,
+                                         0U) == static_cast<int64_t>(sizeof(msg)));
+
+    char rx[16]{};
+    REQUIRE(Kernel::MM::copy_from_user(proc->address_space().root_paddr(), rx, user_page + 320U,
+                                       sizeof(msg)) >= 0);
+    CHECK(std::memcmp(rx, msg, sizeof(msg)) == 0);
+
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(acc_fd)) == 0);
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(cli_fd)) == 0);
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(srv_fd)) == 0);
+}
+
+TEST_CASE("QEMU user-net default IPv4 and DNS configuration", "[net][inet][dns]") {
+    auto& stack = Ipv4Stack::instance();
+    CHECK(kDefaultNicIp == 0x0A00020FU);
+    CHECK(kDefaultNicMask == 0xFFFFFF00U);
+    CHECK(kDefaultGatewayIp == 0x0A000202U);
+    CHECK(kDefaultDnsIp == 0x0A000203U);
+    CHECK(stack.dns_ip() == kDefaultDnsIp);
+
+    stack.set_dns_ip(0x01010101U);
+    CHECK(stack.dns_ip() == 0x01010101U);
+    stack.set_dns_ip(kDefaultDnsIp);
+    CHECK(stack.dns_ip() == kDefaultDnsIp);
 }

@@ -37,10 +37,11 @@ inline constexpr size_t kUdpHeaderLen = 8U;
 inline constexpr size_t kTcpHeaderMinLen = 20U;
 inline constexpr size_t kTcpDefaultMss = 1460U;
 
-// Default QEMU user-net configuration (10.0.2.15/24, gateway 10.0.2.2)
+// Default QEMU user-net configuration (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3)
 inline constexpr uint32_t kDefaultNicIp = 0x0A00020FU;
 inline constexpr uint32_t kDefaultNicMask = 0xFFFFFF00U;
 inline constexpr uint32_t kDefaultGatewayIp = 0x0A000202U;
+inline constexpr uint32_t kDefaultDnsIp = 0x0A000203U;
 inline constexpr uint32_t kLoopbackIp = 0x7F000001U;
 
 [[nodiscard]] constexpr uint16_t bswap16(uint16_t v) noexcept {
@@ -98,12 +99,14 @@ struct IcmpEchoInfo {
 
 struct NetStackStats {
     uint64_t rx_frames{0ULL};
+    uint64_t rx_bytes{0ULL};
     uint64_t rx_dropped{0ULL};
     uint64_t rx_arp{0ULL};
     uint64_t rx_icmp{0ULL};
     uint64_t rx_udp{0ULL};
     uint64_t rx_tcp{0ULL};
     uint64_t tx_frames{0ULL};
+    uint64_t tx_bytes{0ULL};
 };
 
 class Ipv4Stack final {
@@ -150,6 +153,8 @@ class Ipv4Stack final {
     [[nodiscard]] IcmpEchoInfo last_echo_reply() const noexcept { return m_last_echo_reply; }
     void clear_last_echo_reply() noexcept { m_last_echo_reply = IcmpEchoInfo{}; }
     [[nodiscard]] NetStackStats stats() const noexcept { return m_stats; }
+    [[nodiscard]] uint32_t dns_ip() const noexcept { return m_dns_ip; }
+    void set_dns_ip(uint32_t dns_ip_host) noexcept { m_dns_ip = dns_ip_host; }
 
   private:
     static constexpr size_t kArpCacheSize = 16U;
@@ -176,6 +181,7 @@ class Ipv4Stack final {
     uint32_t m_nic_ip{kDefaultNicIp};
     uint32_t m_nic_mask{kDefaultNicMask};
     uint32_t m_gateway_ip{kDefaultGatewayIp};
+    uint32_t m_dns_ip{kDefaultDnsIp};
     ArpEntry m_arp_cache[kArpCacheSize]{};
     uint16_t m_next_ip_id{1U};
     IcmpEchoInfo m_last_echo_reply{};

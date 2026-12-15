@@ -4,9 +4,13 @@
 #include "net/InetSocket.hpp"
 
 #include "fs/Vfs.hpp"
+#include "hal/platform.hpp"
+#include "mm/AddressSpace.hpp"
 #include "process/Process.hpp"
 #include "process/Signal.hpp"
 #include "sync/IrqGuard.hpp"
+#include "time/Duration.hpp"
+#include "uapi/termios.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -49,6 +53,95 @@ void emit_sigpipe_if_needed(bool nosignal) noexcept {
 uint32_t alloc_tcp_isn() noexcept {
     g_next_tcp_isn += 0x00010001U;
     return g_next_tcp_isn;
+}
+
+uint64_t current_monotonic_ns() noexcept {
+    const uint64_t freq = HAL::Platform::timer_frequency_hz();
+    if (freq == 0ULL) {
+        return 0ULL;
+    }
+    return Time::Duration::from_ticks(HAL::Platform::timer_counter_ticks(), freq).nanoseconds();
+}
+
+bool seq_le(uint32_t lhs, uint32_t rhs) noexcept {
+    return static_cast<int32_t>(lhs - rhs) <= 0;
+}
+
+bool seq_gt(uint32_t lhs, uint32_t rhs) noexcept {
+    return static_cast<int32_t>(lhs - rhs) > 0;
+}
+
+bool is_ipv6_unspecified(const linux_in6_addr& addr) noexcept {
+    return std::ranges::all_of(addr.s6_addr, [](uint8_t byte) { return byte == 0U; });
+}
+
+bool is_ipv6_loopback(const linux_in6_addr& addr) noexcept {
+    for (size_t idx = 0U; idx < 15U; ++idx) {
+        if (addr.s6_addr[idx] != 0U) {
+            return false;
+        }
+    }
+    return addr.s6_addr[15] == 1U;
+}
+
+bool is_ipv4_mapped_ipv6(const linux_in6_addr& addr, uint32_t& out_ip_host) noexcept {
+    for (size_t idx = 0U; idx < 10U; ++idx) {
+        if (addr.s6_addr[idx] != 0U) {
+            return false;
+        }
+    }
+    if (addr.s6_addr[10] != 0xFFU || addr.s6_addr[11] != 0xFFU) {
+        return false;
+    }
+    out_ip_host = (static_cast<uint32_t>(addr.s6_addr[12]) << 24U) |
+                  (static_cast<uint32_t>(addr.s6_addr[13]) << 16U) |
+                  (static_cast<uint32_t>(addr.s6_addr[14]) << 8U) |
+                  static_cast<uint32_t>(addr.s6_addr[15]);
+    return true;
+}
+
+int32_t sockaddr_in6_to_in(const linux_sockaddr_in6& addr6, bool v6only,
+                           linux_sockaddr_in& out_addr4) noexcept {
+    if (addr6.sin6_family != static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET6)) {
+        return Kernel::FS::kEinval;
+    }
+    std::memset(&out_addr4, 0, sizeof(out_addr4));
+    out_addr4.sin_family = static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET);
+    out_addr4.sin_port = addr6.sin6_port;
+    uint32_t mapped_ip = 0U;
+    if (is_ipv6_unspecified(addr6.sin6_addr)) {
+        out_addr4.sin_addr.s_addr = htonl(Kernel::UAPI::INADDR_ANY);
+        return Kernel::FS::kOk;
+    }
+    if (is_ipv6_loopback(addr6.sin6_addr)) {
+        out_addr4.sin_addr.s_addr = htonl(kLoopbackIp);
+        return Kernel::FS::kOk;
+    }
+    if (!v6only && is_ipv4_mapped_ipv6(addr6.sin6_addr, mapped_ip)) {
+        out_addr4.sin_addr.s_addr = htonl(mapped_ip);
+        return Kernel::FS::kOk;
+    }
+    return Kernel::FS::kEaddrnotavail;
+}
+
+void in_to_sockaddr_in6(uint32_t ip_host, uint16_t port_host,
+                        linux_sockaddr_in6& out_addr6) noexcept {
+    std::memset(&out_addr6, 0, sizeof(out_addr6));
+    out_addr6.sin6_family = static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET6);
+    out_addr6.sin6_port = htons(port_host);
+    if (ip_host == Kernel::UAPI::INADDR_ANY) {
+        return;
+    }
+    if (ip_host == kLoopbackIp) {
+        out_addr6.sin6_addr.s6_addr[15] = 1U;
+        return;
+    }
+    out_addr6.sin6_addr.s6_addr[10] = 0xFFU;
+    out_addr6.sin6_addr.s6_addr[11] = 0xFFU;
+    out_addr6.sin6_addr.s6_addr[12] = static_cast<uint8_t>((ip_host >> 24U) & 0xFFU);
+    out_addr6.sin6_addr.s6_addr[13] = static_cast<uint8_t>((ip_host >> 16U) & 0xFFU);
+    out_addr6.sin6_addr.s6_addr[14] = static_cast<uint8_t>((ip_host >> 8U) & 0xFFU);
+    out_addr6.sin6_addr.s6_addr[15] = static_cast<uint8_t>(ip_host & 0xFFU);
 }
 
 int64_t inet_file_read(Kernel::FS::File* file, void* buf, size_t count,
@@ -101,13 +194,21 @@ int16_t inet_file_poll(Kernel::FS::File* file, int16_t events) noexcept {
     return sock->poll(events);
 }
 
+int32_t inet_file_ioctl(Kernel::FS::File* file, uint64_t request, uint64_t arg) noexcept {
+    if (file == nullptr || file->get_private_data() == nullptr) {
+        return Kernel::FS::kEbadf;
+    }
+    auto* const sock = static_cast<InetSocket*>(file->get_private_data());
+    return sock->ioctl(request, arg);
+}
+
 const Kernel::FS::FileOperations kInetSocketFileOps{
     .read = inet_file_read,
     .write = inet_file_write,
     .open = nullptr,
     .release = inet_file_release,
     .lseek = inet_file_lseek,
-    .ioctl = nullptr,
+    .ioctl = inet_file_ioctl,
     .fsync = nullptr,
     .readdir = nullptr,
     .poll = inet_file_poll,
@@ -120,8 +221,8 @@ const Kernel::FS::FileOperations& inet_socket_file_ops() noexcept {
     return kInetSocketFileOps;
 }
 
-InetSocket::InetSocket(int32_t type, int32_t protocol) noexcept
-    : m_type(type), m_protocol(protocol) {
+InetSocket::InetSocket(int32_t type, int32_t protocol, int32_t domain) noexcept
+    : m_domain(domain), m_type(type), m_protocol(protocol) {
     if (m_type == Kernel::UAPI::SOCK_DGRAM) {
         m_dgram_queue = new (std::nothrow) DgramQueue{};
     } else if (m_type == Kernel::UAPI::SOCK_STREAM) {
@@ -136,6 +237,8 @@ InetSocket::~InetSocket() noexcept {
     m_rx_ring = nullptr;
     delete m_dgram_queue;
     m_dgram_queue = nullptr;
+    delete m_retx_queue;
+    m_retx_queue = nullptr;
 }
 
 void InetSocket::retain() noexcept {
@@ -184,13 +287,16 @@ void InetSocket::unregister_socket(const InetSocket* sock) noexcept {
 }
 
 bool InetSocket::is_port_in_use(uint32_t local_ip, uint16_t port, int32_t type,
-                                const InetSocket* exclude) noexcept {
+                                const InetSocket* exclude, bool allow_time_wait) noexcept {
     if (port == 0U) {
         return false;
     }
     return std::ranges::any_of(
-        g_inet_registry, [local_ip, port, type, exclude](const InetSocket* entry) {
+        g_inet_registry, [local_ip, port, type, exclude, allow_time_wait](const InetSocket* entry) {
             if (entry == nullptr || entry == exclude || !entry->m_bound || entry->m_type != type) {
+                return false;
+            }
+            if (allow_time_wait && entry->m_state == InetSocketState::TimeWait) {
                 return false;
             }
             if (entry->m_local_port != port) {
@@ -265,7 +371,7 @@ int32_t InetSocket::bind(const linux_sockaddr_in& addr) noexcept {
         if (req_port == 0U) {
             return Kernel::FS::kEaddrinuse;
         }
-    } else if (!m_reuse_addr && is_port_in_use(req_ip, req_port, m_type, this)) {
+    } else if (is_port_in_use(req_ip, req_port, m_type, this, m_reuse_addr)) {
         return Kernel::FS::kEaddrinuse;
     }
 
@@ -363,21 +469,7 @@ int32_t InetSocket::connect(const linux_sockaddr_in& addr, bool nonblock) noexce
 
     // SYN consumes 1 sequence number (m_snd_una) while m_snd_nxt is already m_snd_una + 1.
     const uint32_t syn_seq = m_snd_una;
-    uint8_t tcp_pkt[kTcpHeaderMinLen]{};
-    write_be16(tcp_pkt + 0, m_local_port);
-    write_be16(tcp_pkt + 2, m_peer_port);
-    write_be32(tcp_pkt + 4, syn_seq);
-    write_be32(tcp_pkt + 8, 0U);
-    tcp_pkt[12] = 0x50U;
-    tcp_pkt[13] = TCP_SYN;
-    write_be16(tcp_pkt + 14, static_cast<uint16_t>(kInetStreamBufSize));
-    write_be16(tcp_pkt + 16, 0U);
-    write_be16(tcp_pkt + 18, 0U);
-    write_be16(tcp_pkt + 16, pseudo_header_checksum(m_local_ip, m_peer_ip, IP_PROTO_TCP,
-                                                    kTcpHeaderMinLen, tcp_pkt));
-
-    const int32_t tx_rc = Ipv4Stack::instance().send_ipv4_packet(
-        m_local_ip, m_peer_ip, IP_PROTO_TCP, tcp_pkt, sizeof(tcp_pkt));
+    const int32_t tx_rc = transmit_raw_tcp_segment(syn_seq, TCP_SYN, nullptr, 0U);
     if (tx_rc < 0) {
         const Sync::IrqGuard irq_guard;
         m_state = InetSocketState::Bound;
@@ -390,6 +482,10 @@ int32_t InetSocket::connect(const linux_sockaddr_in& addr, bool nonblock) noexce
     }
     if (m_peer_rst || m_so_error != 0) {
         return (m_so_error != 0) ? m_so_error : Kernel::FS::kEconnrefused;
+    }
+    if (m_state == InetSocketState::SynSent) {
+        const Sync::IrqGuard irq_guard;
+        enqueue_retx_segment(syn_seq, syn_seq + 1U, TCP_SYN, nullptr, 0U);
     }
     if (nonblock) {
         return Kernel::FS::kEinprogress;
@@ -543,6 +639,39 @@ int32_t InetSocket::getsockname(linux_sockaddr_in& out_addr) const noexcept {
     return Kernel::FS::kOk;
 }
 
+int32_t InetSocket::bind6(const linux_sockaddr_in6& addr) noexcept {
+    linux_sockaddr_in addr4{};
+    const int32_t rc = sockaddr_in6_to_in(addr, m_ipv6_v6only, addr4);
+    if (rc < 0) {
+        return rc;
+    }
+    return bind(addr4);
+}
+
+int32_t InetSocket::connect6(const linux_sockaddr_in6& addr, bool nonblock) noexcept {
+    linux_sockaddr_in addr4{};
+    const int32_t rc = sockaddr_in6_to_in(addr, m_ipv6_v6only, addr4);
+    if (rc < 0) {
+        return rc;
+    }
+    return connect(addr4, nonblock);
+}
+
+int32_t InetSocket::getsockname6(linux_sockaddr_in6& out_addr) const noexcept {
+    const Sync::IrqGuard irq_guard;
+    in_to_sockaddr_in6(m_local_ip, m_local_port, out_addr);
+    return Kernel::FS::kOk;
+}
+
+int32_t InetSocket::getpeername6(linux_sockaddr_in6& out_addr) const noexcept {
+    const Sync::IrqGuard irq_guard;
+    if (!m_has_peer) {
+        return Kernel::FS::kEnotconn;
+    }
+    in_to_sockaddr_in6(m_peer_ip, m_peer_port, out_addr);
+    return Kernel::FS::kOk;
+}
+
 int32_t InetSocket::getpeername(linux_sockaddr_in& out_addr) const noexcept {
     const Sync::IrqGuard irq_guard;
     if (!m_has_peer) {
@@ -557,7 +686,21 @@ int32_t InetSocket::getpeername(linux_sockaddr_in& out_addr) const noexcept {
 
 int32_t InetSocket::setsockopt(int32_t level, int32_t optname, const void* optval,
                                size_t optlen) noexcept {
-    if (optval == nullptr || optlen < sizeof(int32_t)) {
+    if (optval == nullptr) {
+        return Kernel::FS::kEinval;
+    }
+    if (level == Kernel::UAPI::SOL_SOCKET && optname == Kernel::UAPI::SO_LINGER) {
+        if (optlen < sizeof(linux_linger)) {
+            return Kernel::FS::kEinval;
+        }
+        linux_linger linger{};
+        std::memcpy(&linger, optval, sizeof(linger));
+        const Sync::IrqGuard irq_guard;
+        m_linger_on = (linger.l_onoff != 0);
+        m_linger_sec = (linger.l_linger > 0) ? linger.l_linger : 0;
+        return Kernel::FS::kOk;
+    }
+    if (optlen < sizeof(int32_t)) {
         return Kernel::FS::kEinval;
     }
     int32_t val = 0;
@@ -586,12 +729,33 @@ int32_t InetSocket::setsockopt(int32_t level, int32_t optname, const void* optva
         m_tcp_nodelay = (val != 0);
         return Kernel::FS::kOk;
     }
+    if (level == Kernel::UAPI::IPPROTO_IPV6 && optname == Kernel::UAPI::IPV6_V6ONLY) {
+        m_ipv6_v6only = (val != 0);
+        return Kernel::FS::kOk;
+    }
     return Kernel::FS::kEinval;
 }
 
 int32_t InetSocket::getsockopt(int32_t level, int32_t optname, void* optval,
                                size_t& optlen) noexcept {
-    if (optval == nullptr || optlen < sizeof(int32_t)) {
+    if (optval == nullptr) {
+        return Kernel::FS::kEinval;
+    }
+    if (level == Kernel::UAPI::SOL_SOCKET && optname == Kernel::UAPI::SO_LINGER) {
+        if (optlen < sizeof(linux_linger)) {
+            return Kernel::FS::kEinval;
+        }
+        linux_linger linger{};
+        {
+            const Sync::IrqGuard irq_guard;
+            linger.l_onoff = m_linger_on ? 1 : 0;
+            linger.l_linger = m_linger_sec;
+        }
+        std::memcpy(optval, &linger, sizeof(linger));
+        optlen = sizeof(linger);
+        return Kernel::FS::kOk;
+    }
+    if (optlen < sizeof(int32_t)) {
         return Kernel::FS::kEinval;
     }
     int32_t val = 0;
@@ -623,6 +787,8 @@ int32_t InetSocket::getsockopt(int32_t level, int32_t optname, void* optval,
             }
         } else if (level == Kernel::UAPI::SOL_TCP && optname == Kernel::UAPI::TCP_NODELAY) {
             val = m_tcp_nodelay ? 1 : 0;
+        } else if (level == Kernel::UAPI::IPPROTO_IPV6 && optname == Kernel::UAPI::IPV6_V6ONLY) {
+            val = m_ipv6_v6only ? 1 : 0;
         } else {
             return Kernel::FS::kEinval;
         }
@@ -632,13 +798,12 @@ int32_t InetSocket::getsockopt(int32_t level, int32_t optname, void* optval,
     return Kernel::FS::kOk;
 }
 
-int32_t InetSocket::send_tcp_segment(uint8_t flags, const uint8_t* payload,
-                                     size_t payload_len) noexcept {
+int32_t InetSocket::transmit_raw_tcp_segment(uint32_t seq, uint8_t flags, const uint8_t* payload,
+                                             size_t payload_len) noexcept {
     if (payload_len > kTcpDefaultMss) {
         return Kernel::FS::kEmsgsize;
     }
     uint8_t seg_buf[kTcpHeaderMinLen + kTcpDefaultMss]{};
-    const uint32_t seq = m_snd_nxt;
     const uint32_t ack = ((flags & TCP_ACK) != 0U) ? m_rcv_nxt : 0U;
 
     write_be16(seg_buf + 0, m_local_port);
@@ -661,16 +826,145 @@ int32_t InetSocket::send_tcp_segment(uint8_t flags, const uint8_t* payload,
     write_be16(seg_buf + 16, pseudo_header_checksum(m_local_ip, m_peer_ip, IP_PROTO_TCP,
                                                     static_cast<uint16_t>(total_len), seg_buf));
 
+    return Ipv4Stack::instance().send_ipv4_packet(m_local_ip, m_peer_ip, IP_PROTO_TCP, seg_buf,
+                                                  total_len);
+}
+
+void InetSocket::enqueue_retx_segment(uint32_t seq, uint32_t end_seq, uint8_t flags,
+                                      const uint8_t* payload, size_t payload_len) noexcept {
+    if (payload_len > kTcpDefaultMss) {
+        return;
+    }
+    if (m_retx_queue == nullptr) {
+        m_retx_queue = new (std::nothrow) RetxQueue{};
+        if (m_retx_queue == nullptr) {
+            return;
+        }
+        for (RetxEntry& entry : m_retx_queue->entries) {
+            entry.active = false;
+        }
+    }
+    for (RetxEntry& entry : m_retx_queue->entries) {
+        if (entry.active) {
+            continue;
+        }
+        entry.active = true;
+        entry.flags = flags;
+        entry.retries = 0U;
+        entry.payload_len = static_cast<uint16_t>(payload_len);
+        entry.seq = seq;
+        entry.end_seq = end_seq;
+        entry.rto_ms = kTcpInitialRtoMs;
+        entry.next_retx_ns =
+            current_monotonic_ns() + (static_cast<uint64_t>(kTcpInitialRtoMs) * 1'000'000ULL);
+        if (payload != nullptr && payload_len > 0U) {
+            std::memcpy(entry.payload, payload, payload_len);
+        }
+        return;
+    }
+}
+
+void InetSocket::ack_retx_segments(uint32_t ack_num) noexcept {
+    if (m_retx_queue == nullptr) {
+        return;
+    }
+    for (RetxEntry& entry : m_retx_queue->entries) {
+        if (entry.active && seq_le(entry.end_seq, ack_num)) {
+            entry.active = false;
+        }
+    }
+}
+
+void InetSocket::clear_retx_queue() noexcept {
+    if (m_retx_queue == nullptr) {
+        return;
+    }
+    for (RetxEntry& entry : m_retx_queue->entries) {
+        entry.active = false;
+    }
+}
+
+void InetSocket::tick_socket_timers(uint64_t now_ns) noexcept {
+    if (m_type != Kernel::UAPI::SOCK_STREAM) {
+        return;
+    }
+    if (m_state == InetSocketState::TimeWait) {
+        if (now_ns >= m_time_wait_deadline_ns) {
+            m_state = InetSocketState::Closed;
+            m_bound = false;
+            clear_retx_queue();
+            wake_all_waiters();
+            unregister_socket(this);
+        }
+        return;
+    }
+    if (m_retx_queue == nullptr || m_state == InetSocketState::Closed ||
+        m_state == InetSocketState::Listen) {
+        return;
+    }
+    for (RetxEntry& entry : m_retx_queue->entries) {
+        if (!entry.active || now_ns < entry.next_retx_ns) {
+            continue;
+        }
+        if (entry.retries >= kTcpMaxRetries) {
+            m_so_error = Kernel::FS::kEtimedout;
+            m_peer_rst = true;
+            m_state = InetSocketState::Closed;
+            clear_retx_queue();
+            wake_all_waiters();
+            return;
+        }
+        ++entry.retries;
+        const uint32_t doubled = entry.rto_ms * 2U;
+        entry.rto_ms = (doubled > kTcpMaxRtoMs) ? kTcpMaxRtoMs : doubled;
+        entry.next_retx_ns = now_ns + (static_cast<uint64_t>(entry.rto_ms) * 1'000'000ULL);
+        (void)transmit_raw_tcp_segment(entry.seq, entry.flags,
+                                       (entry.payload_len > 0U) ? entry.payload : nullptr,
+                                       entry.payload_len);
+    }
+}
+
+void InetSocket::tick_timers(uint64_t now_ns) noexcept {
+    InetSocket* snapshot[kMaxInetSockets]{};
+    size_t count = 0U;
+    {
+        const Sync::IrqGuard irq_guard;
+        for (InetSocket* const sock : g_inet_registry) {
+            if (sock != nullptr) {
+                sock->retain();
+                snapshot[count++] = sock;
+            }
+        }
+    }
+    for (size_t idx = 0U; idx < count; ++idx) {
+        {
+            const Sync::IrqGuard irq_guard;
+            snapshot[idx]->tick_socket_timers(now_ns);
+        }
+        snapshot[idx]->release();
+    }
+}
+
+int32_t InetSocket::send_tcp_segment(uint8_t flags, const uint8_t* payload,
+                                     size_t payload_len) noexcept {
+    if (payload_len > kTcpDefaultMss) {
+        return Kernel::FS::kEmsgsize;
+    }
+    const uint32_t seq = m_snd_nxt;
     const uint32_t syn_fin_mask = static_cast<uint32_t>(TCP_SYN) | static_cast<uint32_t>(TCP_FIN);
     const uint32_t seq_advance = static_cast<uint32_t>(payload_len) +
                                  (((static_cast<uint32_t>(flags) & syn_fin_mask) != 0U) ? 1U : 0U);
     m_snd_nxt += seq_advance;
 
-    return Ipv4Stack::instance().send_ipv4_packet(m_local_ip, m_peer_ip, IP_PROTO_TCP, seg_buf,
-                                                  total_len);
+    const int32_t rc = transmit_raw_tcp_segment(seq, flags, payload, payload_len);
+    if (rc >= 0 && seq_advance > 0U && m_state != InetSocketState::Closed &&
+        seq_gt(m_snd_nxt, m_snd_una)) {
+        enqueue_retx_segment(seq, m_snd_nxt, flags, payload, payload_len);
+    }
+    return rc;
 }
 
-int64_t InetSocket::stream_read(void* dst, size_t count, bool nonblock) noexcept {
+int64_t InetSocket::stream_read(void* dst, size_t count, bool nonblock, bool peek) noexcept {
     if (m_type != Kernel::UAPI::SOCK_STREAM) {
         return Kernel::FS::kEopnotsupp;
     }
@@ -687,19 +981,25 @@ int64_t InetSocket::stream_read(void* dst, size_t count, bool nonblock) noexcept
             if (m_rx_ring != nullptr && m_rx_ring->count > 0U) {
                 const size_t to_read = (count < m_rx_ring->count) ? count : m_rx_ring->count;
                 auto* const out = static_cast<uint8_t*>(dst);
+                size_t cursor = m_rx_ring->head;
                 for (size_t idx = 0U; idx < to_read; ++idx) {
-                    out[idx] = m_rx_ring->data[m_rx_ring->head];
-                    m_rx_ring->head = (m_rx_ring->head + 1U) % kInetStreamBufSize;
+                    out[idx] = m_rx_ring->data[cursor];
+                    cursor = (cursor + 1U) % kInetStreamBufSize;
                 }
-                m_rx_ring->count -= to_read;
-                m_write_wq.wake_all();
+                if (!peek) {
+                    m_rx_ring->head = cursor;
+                    m_rx_ring->count -= to_read;
+                    m_write_wq.wake_all();
+                }
                 return static_cast<int64_t>(to_read);
             }
             if (m_peer_rst) {
-                return Kernel::FS::kEconnreset;
+                return (m_so_error == Kernel::FS::kEtimedout) ? Kernel::FS::kEtimedout
+                                                              : Kernel::FS::kEconnreset;
             }
             if (m_read_shutdown || m_peer_fin || m_state == InetSocketState::Closed ||
-                m_state == InetSocketState::CloseWait || m_state == InetSocketState::LastAck) {
+                m_state == InetSocketState::CloseWait || m_state == InetSocketState::LastAck ||
+                m_state == InetSocketState::TimeWait) {
                 return 0;
             }
             if (m_state != InetSocketState::Established && m_state != InetSocketState::FinWait1 &&
@@ -756,8 +1056,39 @@ int64_t InetSocket::stream_write(const void* src, size_t count, bool nonblock,
     const auto* const bytes = static_cast<const uint8_t*>(src);
     size_t sent = 0U;
     while (sent < count) {
-        const size_t remain = count - sent;
-        const size_t chunk = (remain > kTcpDefaultMss) ? kTcpDefaultMss : remain;
+        size_t chunk = 0U;
+        {
+            const Sync::IrqGuard irq_guard;
+            if (m_write_shutdown || m_peer_rst || m_state == InetSocketState::Closed) {
+                if (sent > 0U) {
+                    return static_cast<int64_t>(sent);
+                }
+                emit_sigpipe_if_needed(nosignal);
+                return Kernel::FS::kEpipe;
+            }
+            const uint32_t in_flight = m_snd_nxt - m_snd_una;
+            const size_t peer_avail =
+                (m_peer_wnd > in_flight) ? static_cast<size_t>(m_peer_wnd - in_flight) : 0U;
+            if (peer_avail == 0U) {
+                if (nonblock) {
+                    return (sent > 0U) ? static_cast<int64_t>(sent) : Kernel::FS::kEagain;
+                }
+                if (has_signal_interrupt()) {
+                    return (sent > 0U) ? static_cast<int64_t>(sent) : Kernel::FS::kEintr;
+                }
+            } else {
+                const size_t remain = count - sent;
+                chunk = (remain > kTcpDefaultMss) ? kTcpDefaultMss : remain;
+                if (chunk > peer_avail) {
+                    chunk = peer_avail;
+                }
+            }
+        }
+        if (chunk == 0U) {
+            (void)Ipv4Stack::instance().poll_nic();
+            m_write_wq.sleep();
+            continue;
+        }
         const int32_t rc = send_tcp_segment(TCP_PSH | TCP_ACK, bytes + sent, chunk);
         if (rc < 0) {
             if (sent > 0U) {
@@ -838,7 +1169,7 @@ int64_t InetSocket::dgram_sendto(const void* src, size_t len, const linux_sockad
 }
 
 int64_t InetSocket::dgram_recvfrom(void* dst, size_t max_len, linux_sockaddr_in* out_src_addr,
-                                   bool nonblock) noexcept {
+                                   bool nonblock, bool peek) noexcept {
     if (m_type != Kernel::UAPI::SOCK_DGRAM) {
         return Kernel::FS::kEopnotsupp;
     }
@@ -862,8 +1193,10 @@ int64_t InetSocket::dgram_recvfrom(void* dst, size_t max_len, linux_sockaddr_in*
                     out_src_addr->sin_port = htons(msg.src_port);
                     out_src_addr->sin_addr.s_addr = htonl(msg.src_ip);
                 }
-                m_dgram_queue->head = (m_dgram_queue->head + 1U) % kInetMaxDgrams;
-                --m_dgram_queue->count;
+                if (!peek) {
+                    m_dgram_queue->head = (m_dgram_queue->head + 1U) % kInetMaxDgrams;
+                    --m_dgram_queue->count;
+                }
                 return static_cast<int64_t>(copy_len);
             }
             if (m_read_shutdown) {
@@ -886,6 +1219,141 @@ int64_t InetSocket::dgram_recvfrom(void* dst, size_t max_len, linux_sockaddr_in*
         }
         m_read_wq.sleep();
     }
+}
+
+int64_t InetSocket::dgram_sendto6(const void* src, size_t len, const linux_sockaddr_in6* dest_addr,
+                                  bool has_dest, bool nonblock, bool nosignal) noexcept {
+    if (!has_dest || dest_addr == nullptr) {
+        return dgram_sendto(src, len, nullptr, false, nonblock, nosignal);
+    }
+    linux_sockaddr_in addr4{};
+    const int32_t rc = sockaddr_in6_to_in(*dest_addr, m_ipv6_v6only, addr4);
+    if (rc < 0) {
+        return rc;
+    }
+    return dgram_sendto(src, len, &addr4, true, nonblock, nosignal);
+}
+
+int64_t InetSocket::dgram_recvfrom6(void* dst, size_t max_len, linux_sockaddr_in6* out_src_addr,
+                                    bool nonblock, bool peek) noexcept {
+    linux_sockaddr_in addr4{};
+    const int64_t rc =
+        dgram_recvfrom(dst, max_len, (out_src_addr != nullptr) ? &addr4 : nullptr, nonblock, peek);
+    if (rc >= 0 && out_src_addr != nullptr) {
+        in_to_sockaddr_in6(ntohl(addr4.sin_addr.s_addr), ntohs(addr4.sin_port), *out_src_addr);
+    }
+    return rc;
+}
+
+int32_t InetSocket::ioctl(uint64_t request, uint64_t arg) noexcept {
+    auto* const proc = Kernel::Process::Process::current();
+    if (proc == nullptr) {
+        return Kernel::FS::kEinval;
+    }
+    const uintptr_t root_paddr = proc->address_space().root_paddr();
+    const auto user_arg = static_cast<uintptr_t>(arg);
+    if (user_arg == 0U) {
+        return Kernel::FS::kEfault;
+    }
+
+    if (request == Kernel::UAPI::FIONREAD) {
+        int32_t avail = 0;
+        {
+            const Sync::IrqGuard irq_guard;
+            if (m_type == Kernel::UAPI::SOCK_STREAM && m_rx_ring != nullptr) {
+                avail = static_cast<int32_t>(m_rx_ring->count);
+            } else if (m_type == Kernel::UAPI::SOCK_DGRAM && m_dgram_queue != nullptr &&
+                       m_dgram_queue->count > 0U) {
+                avail = static_cast<int32_t>(m_dgram_queue->msgs[m_dgram_queue->head].len);
+            }
+        }
+        return (Kernel::MM::copy_to_user(root_paddr, user_arg, &avail, sizeof(avail)) < 0)
+                   ? Kernel::FS::kEfault
+                   : Kernel::FS::kOk;
+    }
+
+    const bool has_nic = (Ipv4Stack::instance().nic() != nullptr);
+    const uint32_t eth0_ip = Ipv4Stack::instance().nic_ip();
+    const uint32_t eth0_mask = Ipv4Stack::instance().nic_mask();
+
+    if (request == Kernel::UAPI::SIOCGIFCONF) {
+        linux_ifconf ifc{};
+        if (Kernel::MM::copy_from_user(root_paddr, &ifc, user_arg, sizeof(ifc)) < 0) {
+            return Kernel::FS::kEfault;
+        }
+        if (ifc.ifc_len < 0 || ifc.ifc_ifcu.ifc_req == nullptr) {
+            return Kernel::FS::kEinval;
+        }
+        const size_t max_entries = static_cast<size_t>(ifc.ifc_len) / sizeof(linux_ifreq);
+        const size_t total_ifaces = has_nic ? 2U : 1U;
+        const size_t to_write = (max_entries < total_ifaces) ? max_entries : total_ifaces;
+
+        linux_ifreq entries[2]{};
+        std::memcpy(entries[0].ifr_name, "lo", 3U);
+        entries[0].ifr_ifru.ifr_addr.sin_family =
+            static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET);
+        entries[0].ifr_ifru.ifr_addr.sin_addr.s_addr = htonl(kLoopbackIp);
+
+        if (has_nic) {
+            std::memcpy(entries[1].ifr_name, "eth0", 5U);
+            entries[1].ifr_ifru.ifr_addr.sin_family =
+                static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET);
+            entries[1].ifr_ifru.ifr_addr.sin_addr.s_addr = htonl(eth0_ip);
+        }
+
+        const size_t bytes = to_write * sizeof(linux_ifreq);
+        if (bytes > 0U &&
+            Kernel::MM::copy_to_user(root_paddr, reinterpret_cast<uintptr_t>(ifc.ifc_ifcu.ifc_req),
+                                     entries, bytes) < 0) {
+            return Kernel::FS::kEfault;
+        }
+        ifc.ifc_len = static_cast<int32_t>(bytes);
+        return (Kernel::MM::copy_to_user(root_paddr, user_arg, &ifc, sizeof(ifc)) < 0)
+                   ? Kernel::FS::kEfault
+                   : Kernel::FS::kOk;
+    }
+
+    if (request == Kernel::UAPI::SIOCGIFFLAGS || request == Kernel::UAPI::SIOCGIFADDR ||
+        request == Kernel::UAPI::SIOCGIFNETMASK || request == Kernel::UAPI::SIOCGIFMTU ||
+        request == Kernel::UAPI::SIOCGIFINDEX) {
+        linux_ifreq ifr{};
+        if (Kernel::MM::copy_from_user(root_paddr, &ifr, user_arg, sizeof(ifr)) < 0) {
+            return Kernel::FS::kEfault;
+        }
+        ifr.ifr_name[Kernel::UAPI::IFNAMSIZ - 1U] = '\0';
+        const bool is_lo = (std::memcmp(ifr.ifr_name, "lo", 3U) == 0);
+        const bool is_eth0 = has_nic && (std::memcmp(ifr.ifr_name, "eth0", 5U) == 0);
+        if (!is_lo && !is_eth0) {
+            return -19; // ENODEV
+        }
+
+        if (request == Kernel::UAPI::SIOCGIFFLAGS) {
+            ifr.ifr_ifru.ifr_flags =
+                static_cast<int32_t>(is_lo ? (Kernel::UAPI::IFF_UP | Kernel::UAPI::IFF_LOOPBACK |
+                                              Kernel::UAPI::IFF_RUNNING)
+                                           : (Kernel::UAPI::IFF_UP | Kernel::UAPI::IFF_RUNNING));
+        } else if (request == Kernel::UAPI::SIOCGIFADDR) {
+            std::memset(&ifr.ifr_ifru.ifr_addr, 0, sizeof(ifr.ifr_ifru.ifr_addr));
+            ifr.ifr_ifru.ifr_addr.sin_family =
+                static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET);
+            ifr.ifr_ifru.ifr_addr.sin_addr.s_addr = htonl(is_lo ? kLoopbackIp : eth0_ip);
+        } else if (request == Kernel::UAPI::SIOCGIFNETMASK) {
+            std::memset(&ifr.ifr_ifru.ifr_addr, 0, sizeof(ifr.ifr_ifru.ifr_addr));
+            ifr.ifr_ifru.ifr_addr.sin_family =
+                static_cast<linux_sa_family_t>(Kernel::UAPI::AF_INET);
+            ifr.ifr_ifru.ifr_addr.sin_addr.s_addr = htonl(is_lo ? 0xFF000000U : eth0_mask);
+        } else if (request == Kernel::UAPI::SIOCGIFMTU) {
+            ifr.ifr_ifru.ifr_mtu = is_lo ? 65536 : static_cast<int32_t>(ETH_DEFAULT_MTU);
+        } else {
+            ifr.ifr_ifru.ifr_ifindex = is_lo ? 1 : 2;
+        }
+
+        return (Kernel::MM::copy_to_user(root_paddr, user_arg, &ifr, sizeof(ifr)) < 0)
+                   ? Kernel::FS::kEfault
+                   : Kernel::FS::kOk;
+    }
+
+    return -25; // ENOTTY
 }
 
 int16_t InetSocket::poll(int16_t events) noexcept {
@@ -987,6 +1455,7 @@ void InetSocket::handle_listen_syn(const TcpSegmentView& seg) noexcept {
     if (child == nullptr) {
         return;
     }
+    child->m_domain = m_domain;
     child->m_bound = true;
     child->m_has_peer = true;
     child->m_local_ip = seg.dst_ip;
@@ -996,6 +1465,7 @@ void InetSocket::handle_listen_syn(const TcpSegmentView& seg) noexcept {
     child->m_rcv_nxt = seg.seq + 1U;
     child->m_snd_una = alloc_tcp_isn();
     child->m_snd_nxt = child->m_snd_una;
+    child->m_peer_wnd = seg.window;
     child->m_state = InetSocketState::SynReceived;
     child->m_parent_listener = this;
 
@@ -1017,14 +1487,18 @@ void InetSocket::handle_tcp_segment(const TcpSegmentView& seg) noexcept {
         m_peer_rst = true;
         m_so_error = Kernel::FS::kEconnreset;
         m_state = InetSocketState::Closed;
+        clear_retx_queue();
         wake_all_waiters();
         return;
     }
+
+    m_peer_wnd = seg.window;
 
     if (m_state == InetSocketState::SynSent) {
         const uint32_t syn_ack = static_cast<uint32_t>(TCP_SYN) | static_cast<uint32_t>(TCP_ACK);
         if ((static_cast<uint32_t>(seg.flags) & syn_ack) == syn_ack && seg.ack == m_snd_nxt) {
             m_snd_una = seg.ack;
+            ack_retx_segments(seg.ack);
             m_rcv_nxt = seg.seq + 1U;
             m_state = InetSocketState::Established;
             wake_all_waiters();
@@ -1036,6 +1510,7 @@ void InetSocket::handle_tcp_segment(const TcpSegmentView& seg) noexcept {
     if (m_state == InetSocketState::SynReceived) {
         if ((seg.flags & TCP_ACK) != 0U && seg.ack == m_snd_nxt) {
             m_snd_una = seg.ack;
+            ack_retx_segments(seg.ack);
             m_state = InetSocketState::Established;
             if (m_parent_listener != nullptr) {
                 m_parent_listener->m_accept_wq.wake_one();
@@ -1047,11 +1522,16 @@ void InetSocket::handle_tcp_segment(const TcpSegmentView& seg) noexcept {
 
     bool need_ack = false;
     if ((seg.flags & TCP_ACK) != 0U) {
-        m_snd_una = seg.ack;
-        if (m_state == InetSocketState::FinWait1) {
+        if (seq_gt(seg.ack, m_snd_una) && seq_le(seg.ack, m_snd_nxt)) {
+            m_snd_una = seg.ack;
+            ack_retx_segments(seg.ack);
+            m_write_wq.wake_all();
+        }
+        if (m_state == InetSocketState::FinWait1 && m_snd_una == m_snd_nxt) {
             m_state = InetSocketState::FinWait2;
-        } else if (m_state == InetSocketState::LastAck) {
+        } else if (m_state == InetSocketState::LastAck && m_snd_una == m_snd_nxt) {
             m_state = InetSocketState::Closed;
+            clear_retx_queue();
         }
     }
 
@@ -1078,7 +1558,8 @@ void InetSocket::handle_tcp_segment(const TcpSegmentView& seg) noexcept {
         if (m_state == InetSocketState::Established) {
             m_state = InetSocketState::CloseWait;
         } else if (m_state == InetSocketState::FinWait1 || m_state == InetSocketState::FinWait2) {
-            m_state = InetSocketState::Closed;
+            m_state = InetSocketState::TimeWait;
+            m_time_wait_deadline_ns = current_monotonic_ns() + kTcpTimeWaitNs;
         }
         need_ack = true;
         wake_all_waiters();
