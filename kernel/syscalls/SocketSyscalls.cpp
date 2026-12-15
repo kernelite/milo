@@ -1050,6 +1050,8 @@ int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int3
     const bool nonblock = ((static_cast<uint32_t>(flags) &
                             static_cast<uint32_t>(Kernel::UAPI::MSG_DONTWAIT)) != 0U) ||
                           ((file_flags & Kernel::FS::kOpenNonBlock) != 0U);
+    const bool peek =
+        (static_cast<uint32_t>(flags) & static_cast<uint32_t>(Kernel::UAPI::MSG_PEEK)) != 0U;
 
     if (nl_sock != nullptr) {
         uint8_t nl_kbuf[Kernel::Net::kNlMaxMsgBytes]{};
@@ -1078,7 +1080,7 @@ int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int3
         if (inet_sock->sock_type() == Kernel::UAPI::SOCK_DGRAM) {
             linux_sockaddr_in src_sin{};
             const int64_t recvd = inet_sock->dgram_recvfrom(
-                kbuf, (len < sizeof(kbuf)) ? len : sizeof(kbuf), &src_sin, nonblock);
+                kbuf, (len < sizeof(kbuf)) ? len : sizeof(kbuf), &src_sin, nonblock, peek);
             if (recvd < 0) {
                 return recvd;
             }
@@ -1100,7 +1102,7 @@ int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int3
         while (total_read < len) {
             const size_t rem = len - total_read;
             const size_t chunk = (rem < sizeof(kbuf)) ? rem : sizeof(kbuf);
-            const int64_t nread = inet_sock->stream_read(kbuf, chunk, nonblock);
+            const int64_t nread = inet_sock->stream_read(kbuf, chunk, nonblock, peek);
             if (nread < 0) {
                 return (total_read > 0U) ? static_cast<int64_t>(total_read) : nread;
             }
@@ -1112,7 +1114,7 @@ int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int3
                 return (total_read > 0U) ? static_cast<int64_t>(total_read) : ERR_EFAULT;
             }
             total_read += static_cast<size_t>(nread);
-            if (static_cast<size_t>(nread) < chunk) {
+            if (peek || static_cast<size_t>(nread) < chunk) {
                 break;
             }
         }
@@ -1214,12 +1216,13 @@ int64_t sys_setsockopt(uint64_t raw_fd, int32_t level, int32_t optname, uintptr_
         if (user_optval == 0U) {
             return ERR_EFAULT;
         }
-        int32_t val = 0;
-        if (Kernel::MM::copy_from_user(proc->address_space().root_paddr(), &val, user_optval,
-                                       sizeof(val)) < 0) {
+        uint8_t optbuf[sizeof(linux_linger)]{};
+        const size_t copy_len = (raw_optlen < sizeof(optbuf)) ? raw_optlen : sizeof(optbuf);
+        if (Kernel::MM::copy_from_user(proc->address_space().root_paddr(), optbuf, user_optval,
+                                       copy_len) < 0) {
             return ERR_EFAULT;
         }
-        return inet_sock->setsockopt(level, optname, &val, sizeof(val));
+        return inet_sock->setsockopt(level, optname, optbuf, copy_len);
     }
     (void)sock;
 
@@ -1287,13 +1290,13 @@ int64_t sys_getsockopt(uint64_t raw_fd, int32_t level, int32_t optname, uintptr_
         if (optlen < sizeof(int32_t)) {
             return ERR_EINVAL;
         }
-        int32_t out_val = 0;
-        size_t out_sz = sizeof(out_val);
-        const int32_t g_rc = inet_sock->getsockopt(level, optname, &out_val, out_sz);
+        uint8_t out_buf[sizeof(linux_linger)]{};
+        size_t out_sz = (optlen < sizeof(out_buf)) ? static_cast<size_t>(optlen) : sizeof(out_buf);
+        const int32_t g_rc = inet_sock->getsockopt(level, optname, out_buf, out_sz);
         if (g_rc < 0) {
             return g_rc;
         }
-        if (Kernel::MM::copy_to_user(root_paddr, user_optval, &out_val, sizeof(out_val)) < 0) {
+        if (Kernel::MM::copy_to_user(root_paddr, user_optval, out_buf, out_sz) < 0) {
             return ERR_EFAULT;
         }
         const linux_socklen_t ret_len = static_cast<linux_socklen_t>(out_sz);
@@ -1640,12 +1643,13 @@ int64_t inet_recvmsg(Kernel::Process::Process& proc, Kernel::Net::InetSocket& in
     const bool nonblock =
         ((combined_flags & static_cast<uint32_t>(Kernel::UAPI::MSG_DONTWAIT)) != 0U) ||
         ((file_flags & Kernel::FS::kOpenNonBlock) != 0U);
+    const bool peek = (combined_flags & static_cast<uint32_t>(Kernel::UAPI::MSG_PEEK)) != 0U;
 
     uint8_t kbuf[Kernel::Net::kInetMaxDgramPayload]{};
     if (inet_sock.sock_type() == Kernel::UAPI::SOCK_DGRAM) {
         linux_sockaddr_in src_sin{};
         const size_t cap = (total_iov_bytes < sizeof(kbuf)) ? total_iov_bytes : sizeof(kbuf);
-        const int64_t recvd = inet_sock.dgram_recvfrom(kbuf, cap, &src_sin, nonblock);
+        const int64_t recvd = inet_sock.dgram_recvfrom(kbuf, cap, &src_sin, nonblock, peek);
         if (recvd < 0) {
             return recvd;
         }
@@ -1697,7 +1701,7 @@ int64_t inet_recvmsg(Kernel::Process::Process& proc, Kernel::Net::InetSocket& in
         while (seg_off < seg_len) {
             const size_t rem = seg_len - seg_off;
             const size_t chunk = (rem < sizeof(kbuf)) ? rem : sizeof(kbuf);
-            const int64_t nread = inet_sock.stream_read(kbuf, chunk, nonblock);
+            const int64_t nread = inet_sock.stream_read(kbuf, chunk, nonblock, peek);
             if (nread < 0) {
                 return (total_read > 0U) ? static_cast<int64_t>(total_read) : nread;
             }
@@ -1710,7 +1714,7 @@ int64_t inet_recvmsg(Kernel::Process::Process& proc, Kernel::Net::InetSocket& in
             }
             seg_off += static_cast<size_t>(nread);
             total_read += static_cast<size_t>(nread);
-            if (static_cast<size_t>(nread) < chunk) {
+            if (peek || static_cast<size_t>(nread) < chunk) {
                 return static_cast<int64_t>(total_read);
             }
         }
