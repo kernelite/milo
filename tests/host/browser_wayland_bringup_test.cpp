@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
+#include "fs/Vfs.hpp"
+#include "fs/devfs/devfs.hpp"
+#include "fs/rootfs/rootfs.hpp"
+#include "fs/tmpfs/tmpfs.hpp"
+#include "hal/platform.hpp"
+#include "mm/AddressSpace.hpp"
+#include "mm/heap.hpp"
+#include "mm/pfa.hpp"
+#include "mocks/host_hal.hpp"
+#include "net/af_unix.hpp"
+#include "process/Process.hpp"
+#include "sync/Futex.hpp"
+#include "syscalls/SyscallInternal.hpp"
+#include "uapi/errno.hpp"
+#include "uapi/fs.hpp"
+#include "uapi/socket.hpp"
+#include "uapi/sys.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <snitch/snitch.hpp>
+
+namespace {
+
+using namespace Kernel::FS;
+using namespace Kernel::Syscalls;
+using namespace Kernel::UAPI;
+
+constexpr uintptr_t kUserPageBase = 0x00400000ULL;
+constexpr uintptr_t kBufA = kUserPageBase + 0x000U;
+constexpr uintptr_t kBufB = kUserPageBase + 0x200U;
+constexpr uintptr_t kPairBuf = kUserPageBase + 0x400U;
+constexpr uintptr_t kOptBuf = kUserPageBase + 0x500U;
+
+void init_bringup_env() noexcept {
+    HostTest::reset_host_hal();
+    HAL::get_mmu().activate();
+
+    Kernel::Boot::MemoryMap mem_map{};
+    mem_map.regions[0] = Kernel::Boot::MemoryRegion{
+        .base_paddr = HostTest::SIM_RAM_BASE,
+        .size = HostTest::SIM_RAM_SIZE,
+    };
+    mem_map.count = 1U;
+    mem_map.min_paddr = HostTest::SIM_RAM_BASE;
+    mem_map.max_paddr = HostTest::SIM_RAM_BASE + HostTest::SIM_RAM_SIZE;
+    mem_map.total_usable_bytes = HostTest::SIM_RAM_SIZE;
+
+    Kernel::MM::pfa_init(mem_map, HostTest::SIM_RAM_BASE,
+                         HostTest::SIM_RAM_BASE + HostTest::SIM_PAGE_SIZE, 0U, 0U, 0U, 0U, nullptr);
+    Kernel::MM::heap_init();
+    Kernel::Sync::futex_reset();
+
+    vfs_reset();
+    rootfs_reset();
+    devfs_reset();
+    tmpfs_reset();
+    REQUIRE(rootfs_mount_cpio(nullptr, 0U) == kOk);
+    REQUIRE(devfs_init_and_mount() == kOk);
+    REQUIRE(tmpfs_init_and_mount() == kOk);
+}
+
+struct BringupUserProc final {
+    Kernel::Process::Process* proc{nullptr};
+    Kernel::Process::Process* prev{nullptr};
+    uintptr_t scratch_pa{0U};
+
+    BringupUserProc() noexcept
+        : proc(Kernel::Process::Process::create(0U)), prev(Kernel::Process::Process::current()) {
+        REQUIRE(proc != nullptr);
+        auto as_res = Kernel::MM::AddressSpace::create();
+        REQUIRE(as_res.is_ok());
+        proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
+        scratch_pa = Kernel::MM::alloc_frame();
+        REQUIRE(scratch_pa != 0U);
+        REQUIRE(proc->address_space().map_user_page(kUserPageBase, scratch_pa,
+                                                    HAL::PageFlags::User | HAL::PageFlags::Read |
+                                                        HAL::PageFlags::Write));
+        Kernel::Process::Process::set_current(proc);
+    }
+
+    ~BringupUserProc() noexcept {
+        Kernel::Process::Process::set_current(prev);
+        if (proc != nullptr) {
+            proc->address_space().unmap_user_page(kUserPageBase);
+            proc->address_space().destroy();
+            Kernel::Process::Process::destroy(*proc);
+        }
+        if (scratch_pa != 0U) {
+            Kernel::MM::free_frame(scratch_pa);
+        }
+    }
+
+    BringupUserProc(const BringupUserProc&) = delete;
+    BringupUserProc& operator=(const BringupUserProc&) = delete;
+    BringupUserProc(BringupUserProc&&) = delete;
+    BringupUserProc& operator=(BringupUserProc&&) = delete;
+
+    [[nodiscard]] uintptr_t root() const noexcept { return proc->address_space().root_paddr(); }
+};
+
+TEST_CASE("Browser bring-up: 32 GiB PartitionAlloc PROT_NONE reservation, mprotect, and munmap",
+          "[browser][vm][wayland]") {
+    init_bringup_env();
+    BringupUserProc p;
+
+    // Warm up slab/heap allocations before recording PFA baseline.
+    constexpr uint64_t kReserveSize = 32ULL * 1024ULL * 1024ULL * 1024ULL;
+    constexpr uint64_t kTrimPrefix = 4ULL * 1024ULL * 1024ULL;
+    constexpr uint64_t kTrimSuffix = 16ULL * 1024ULL * 1024ULL * 1024ULL;
+    constexpr uint64_t kCommitLen = 64ULL * 1024ULL;
+
+    const int64_t warm_va = sys_mmap(0U, kReserveSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS,
+                                     static_cast<uint64_t>(-1), 0U);
+    REQUIRE(warm_va > 0);
+    REQUIRE(sys_munmap(static_cast<uintptr_t>(warm_va), kReserveSize) == 0);
+
+    const size_t baseline_free = Kernel::MM::pfa_free_pages_count();
+
+    // Reserve a 32 GiB PROT_NONE virtual span (Chromium PartitionAlloc GigaCage pattern).
+    const int64_t base_va = sys_mmap(0U, kReserveSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS,
+                                     static_cast<uint64_t>(-1), 0U);
+    REQUIRE(base_va > 0);
+    const auto va = static_cast<uintptr_t>(base_va);
+    REQUIRE(va >= 0x0000000080000000ULL);
+    REQUIRE(va + kReserveSize <= Kernel::MM::user_addr_space_limit());
+
+    // Trim prefix (4 MiB) and suffix (16 GiB) via munmap, leaving 16 GiB active.
+    REQUIRE(sys_munmap(va, kTrimPrefix) == 0);
+    REQUIRE(sys_munmap(va + kReserveSize - kTrimSuffix, kTrimSuffix) == 0);
+
+    // Commit a 64 KiB sub-window via mprotect(PROT_READ | PROT_WRITE) and unmap the rest.
+    const uintptr_t active_va = va + kTrimPrefix;
+    REQUIRE(sys_mprotect(active_va, kCommitLen, PROT_READ | PROT_WRITE) == 0);
+
+    const uint64_t remaining = kReserveSize - kTrimPrefix - kTrimSuffix;
+    REQUIRE(sys_munmap(active_va, remaining) == 0);
+    REQUIRE(Kernel::MM::pfa_free_pages_count() == baseline_free);
+}
+
+TEST_CASE("Browser bring-up: AF_UNIX SOCK_SEQPACKET socketpair and SO_PASSCRED",
+          "[browser][ipc][wayland]") {
+    init_bringup_env();
+    BringupUserProc p;
+
+    constexpr int32_t kSolSocket = 1;
+    constexpr int32_t kSoPassCred = 16;
+    constexpr int32_t kSoReuseAddr = 2;
+    constexpr int32_t kSoKeepAlive = 9;
+
+    REQUIRE(sys_socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, kPairBuf) ==
+            0);
+    int32_t sv[2]{-1, -1};
+    REQUIRE(Kernel::MM::copy_from_user(p.root(), sv, kPairBuf, sizeof(sv)) == 0);
+    REQUIRE(sv[0] >= 3);
+    REQUIRE(sv[1] >= 3);
+
+    const int32_t one = 1;
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), kOptBuf, &one, sizeof(one)) == 0);
+    REQUIRE(sys_setsockopt(static_cast<uint64_t>(sv[0]), kSolSocket, kSoPassCred, kOptBuf,
+                           sizeof(one)) == 0);
+    REQUIRE(sys_setsockopt(static_cast<uint64_t>(sv[0]), kSolSocket, kSoReuseAddr, kOptBuf,
+                           sizeof(one)) == 0);
+    REQUIRE(sys_setsockopt(static_cast<uint64_t>(sv[0]), kSolSocket, kSoKeepAlive, kOptBuf,
+                           sizeof(one)) == 0);
+
+    // Verify discrete packet-boundary preservation on SOCK_SEQPACKET.
+    const uint8_t pkt1[4]{0x11U, 0x22U, 0x33U, 0x44U};
+    const uint8_t pkt2[3]{0xAAU, 0xBBU, 0xCCU};
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), kBufA, pkt1, sizeof(pkt1)) == 0);
+    REQUIRE(sys_write(static_cast<uint64_t>(sv[0]), kBufA, sizeof(pkt1)) == sizeof(pkt1));
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), kBufA, pkt2, sizeof(pkt2)) == 0);
+    REQUIRE(sys_write(static_cast<uint64_t>(sv[0]), kBufA, sizeof(pkt2)) == sizeof(pkt2));
+
+    uint8_t rx[16]{};
+    REQUIRE(sys_read(static_cast<uint64_t>(sv[1]), kBufB, sizeof(rx)) == sizeof(pkt1));
+    REQUIRE(Kernel::MM::copy_from_user(p.root(), rx, kBufB, sizeof(pkt1)) == 0);
+    REQUIRE(std::memcmp(rx, pkt1, sizeof(pkt1)) == 0);
+
+    REQUIRE(sys_read(static_cast<uint64_t>(sv[1]), kBufB, sizeof(rx)) == sizeof(pkt2));
+    REQUIRE(Kernel::MM::copy_from_user(p.root(), rx, kBufB, sizeof(pkt2)) == 0);
+    REQUIRE(std::memcmp(rx, pkt2, sizeof(pkt2)) == 0);
+
+    REQUIRE(sys_close(static_cast<uint64_t>(sv[0])) == 0);
+    REQUIRE(sys_close(static_cast<uint64_t>(sv[1])) == 0);
+}
+
+} // namespace

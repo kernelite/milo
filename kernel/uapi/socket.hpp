@@ -99,6 +99,11 @@ inline constexpr int32_t AF_PACKET = 17;
 inline constexpr int32_t SOCK_STREAM = 1;
 inline constexpr int32_t SOCK_DGRAM = 2;
 inline constexpr int32_t SOCK_RAW = 3;
+inline constexpr int32_t SOCK_SEQPACKET = 5;
+
+[[nodiscard]] constexpr bool is_unix_dgram_like(int32_t sock_type) noexcept {
+    return sock_type == SOCK_DGRAM || sock_type == SOCK_SEQPACKET;
+}
 inline constexpr int32_t SOCK_TYPE_MASK = 0xFF;
 inline constexpr int32_t SOCK_NONBLOCK = 0x800;
 inline constexpr int32_t SOCK_CLOEXEC = 0x80000;

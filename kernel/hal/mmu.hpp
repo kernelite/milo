@@ -96,6 +96,8 @@ struct AddressSpaceBackend {
                                 PageFlags& out_flags) noexcept;
     static bool query_pte_flags(uintptr_t root_paddr, uintptr_t vaddr,
                                 uint64_t& out_raw_pte) noexcept;
+    static uintptr_t next_mapped_vaddr(uintptr_t root_paddr, uintptr_t start_vaddr,
+                                       uintptr_t end_vaddr) noexcept;
     static bool query_demand_zero_page(uintptr_t root_paddr, uintptr_t vaddr,
                                        PageFlags& out_expected_flags) noexcept;
     static bool is_cow_page(uintptr_t root_paddr, uintptr_t vaddr) noexcept;

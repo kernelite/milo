@@ -20,10 +20,13 @@ constexpr uint32_t kSockCloexec = 0x80000U;
 constexpr uint32_t kAllowedSocketCreateFlags = kSockNonblock | kSockCloexec;
 
 constexpr int32_t kSolSocket = 1;
-constexpr int32_t kSoError = 4;
+constexpr int32_t kSoReuseAddr = 2;
 constexpr int32_t kSoType = 3;
-constexpr int32_t kSoRcvBuf = 8;
+constexpr int32_t kSoError = 4;
 constexpr int32_t kSoSndBuf = 7;
+constexpr int32_t kSoRcvBuf = 8;
+constexpr int32_t kSoKeepAlive = 9;
+constexpr int32_t kSoPassCred = 16;
 
 // Linux AArch64 socket syscall numbers
 constexpr uint64_t kSysSocket = 198U;
@@ -393,7 +396,7 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
         return slot;
     }
 
-    if (base_type != Kernel::UAPI::SOCK_STREAM && base_type != Kernel::UAPI::SOCK_DGRAM) {
+    if (base_type != Kernel::UAPI::SOCK_STREAM && !Kernel::UAPI::is_unix_dgram_like(base_type)) {
         return ERR_EPROTONOSUPPORT;
     }
 
@@ -496,7 +499,7 @@ int64_t sys_socketpair(int32_t domain, int32_t raw_type, int32_t protocol,
     }
 
     const auto base_type = static_cast<int32_t>(raw_u & type_mask);
-    if (base_type != Kernel::UAPI::SOCK_STREAM && base_type != Kernel::UAPI::SOCK_DGRAM) {
+    if (base_type != Kernel::UAPI::SOCK_STREAM && !Kernel::UAPI::is_unix_dgram_like(base_type)) {
         return ERR_EPROTONOSUPPORT;
     }
 
@@ -1063,7 +1066,7 @@ int64_t sys_sendto(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int32_
             return (total_sent > 0U) ? static_cast<int64_t>(total_sent) : ERR_EFAULT;
         }
 
-        const int64_t sent = (sock->sock_type() == Kernel::UAPI::SOCK_DGRAM)
+        const int64_t sent = Kernel::UAPI::is_unix_dgram_like(sock->sock_type())
                                  ? sock->dgram_sendto(kbuf, chunk, has_dest ? &dest_sun : nullptr,
                                                       has_dest, nonblock, nosignal, cwd)
                                  : sock->stream_write(kbuf, chunk, nonblock, nosignal);
@@ -1083,7 +1086,7 @@ int64_t sys_sendto(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int32_
 
     if (len == 0U) {
         const int64_t zero_rc =
-            (sock->sock_type() == Kernel::UAPI::SOCK_DGRAM)
+            Kernel::UAPI::is_unix_dgram_like(sock->sock_type())
                 ? sock->dgram_sendto(nullptr, 0U, has_dest ? &dest_sun : nullptr, has_dest,
                                      nonblock, nosignal, cwd)
                 : sock->stream_write(nullptr, 0U, nonblock, nosignal);
@@ -1234,7 +1237,7 @@ int64_t sys_recvfrom(uint64_t raw_fd, uintptr_t user_buf, uint64_t raw_len, int3
         return static_cast<int64_t>(total_read);
     }
 
-    if (sock->sock_type() == Kernel::UAPI::SOCK_DGRAM) {
+    if (Kernel::UAPI::is_unix_dgram_like(sock->sock_type())) {
         uint8_t kbuf[Kernel::Net::kUnixMaxDgramPayload]{};
         linux_sockaddr_un src_sun{};
         const int64_t recvd = sock->dgram_recvfrom(kbuf, (len < sizeof(kbuf)) ? len : sizeof(kbuf),
@@ -1352,6 +1355,10 @@ int64_t sys_setsockopt(uint64_t raw_fd, int32_t level, int32_t optname, uintptr_
         if (val <= 0) {
             return ERR_EINVAL;
         }
+        return 0;
+    case kSoReuseAddr:
+    case kSoKeepAlive:
+    case kSoPassCred:
         return 0;
     default:
         return ERR_ENOPROTOOPT;
@@ -2053,7 +2060,7 @@ int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
             Kernel::Net::UnixRightsBatch* const rights_arg =
                 (in_rights.count > 0U) ? &in_rights : nullptr;
             const int64_t sent =
-                (sock->sock_type() == Kernel::UAPI::SOCK_DGRAM)
+                Kernel::UAPI::is_unix_dgram_like(sock->sock_type())
                     ? sock->dgram_sendto(kbuf, chunk, has_dest ? &dest_sun : nullptr, has_dest,
                                          nonblock, nosignal, cwd, rights_arg)
                     : sock->stream_write_with_rights(kbuf, chunk, nonblock, nosignal, rights_arg);
@@ -2077,7 +2084,7 @@ int64_t sys_sendmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
         }
     }
 
-    if (total_iov_bytes == 0U && sock->sock_type() == Kernel::UAPI::SOCK_DGRAM) {
+    if (total_iov_bytes == 0U && Kernel::UAPI::is_unix_dgram_like(sock->sock_type())) {
         Kernel::Net::UnixRightsBatch* const rights_arg =
             (in_rights.count > 0U) ? &in_rights : nullptr;
         const int64_t z_rc = sock->dgram_sendto(nullptr, 0U, has_dest ? &dest_sun : nullptr,
@@ -2151,7 +2158,7 @@ int64_t sys_recvmsg(uint64_t raw_fd, uintptr_t user_msg, int32_t flags) noexcept
     linux_sockaddr_un src_sun{};
     Kernel::Net::UnixRightsBatch out_rights{};
 
-    if (sock->sock_type() == Kernel::UAPI::SOCK_DGRAM) {
+    if (Kernel::UAPI::is_unix_dgram_like(sock->sock_type())) {
         const size_t cap = (total_iov_bytes < sizeof(kbuf)) ? total_iov_bytes : sizeof(kbuf);
         const int64_t recvd = sock->dgram_recvfrom(kbuf, cap, &src_sun, nonblock, &out_rights);
         if (recvd < 0) {
