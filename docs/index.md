@@ -28,6 +28,8 @@
 | [12 — Staged Stress-Testing Harness](12-stress-testing-harness.md) | Staged EL0 VM/IPC/signal/VFS/proc stressors (`stress_milo`), optional Debian `stress-ng` staging, parallel `make -j` build stress, and `bash` soak/triage runner. |
 | [13 — QEMU Wayland ABI Validation](13-wayland-abi-validation.md) | Automated QEMU validation of precompiled Debian `arm64` Wayland clients (`wayland-info`, `weston-simple-shm`, `weston-simple-damage`) and syscall-gap triage. |
 | [14 — Debian `arm64` Compatibility Matrix](14-debian-compatibility-matrix.md) | Verified Debian `arm64` binaries/workflows, required mounts/environment, `glibc` ABI coverage, and intentionally deferred kernel features. |
+| [15 — Browser Syscall & Process Gap Audit](15-browser-gap-audit.md) | Chromium (`arm64`) ELF/PIE loading, VMA scaling, syscall audit, and runtime gap inventory (Issue #481). |
+| [16 — Browser Compatibility Notes & Launch Flags](16-browser-compatibility-notes.md) | Reproducible QEMU Chromium setup, staged launch flags, verified capabilities, and deferred follow-up items (Issue #484). |
 | [Subsystem Ownership & Interface Map](SUBSYSTEMS.md) | Subsystem boundaries, public headers, compile-time feature toggles, dependencies, and scoped `ai-dump` / `test-host-slice` workflows. |
 
 ## Reference & Architecture Decision Records
