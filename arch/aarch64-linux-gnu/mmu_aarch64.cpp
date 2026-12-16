@@ -651,9 +651,10 @@ uintptr_t AddressSpaceBackend::create_root() noexcept {
         const auto* const k_l1 =
             reinterpret_cast<const uint64_t*>(Kernel::MM::phys_to_virt(k_l0[0] & TABLE_ADDR_MASK));
 
-        for (size_t i = 1U; i < PAGE_ENTRY_COUNT; ++i) {
-            new_l1[i] = k_l1[i];
-        }
+        // Share only the kernel-image L1 slot (0x40000000..0x7FFFFFFF) in user TTBR0.
+        // L1 slots 2..511 belong to user VA space (high PIE / mmap arenas), while kernel
+        // accesses to all physical RAM go through TTBR1 (phys_to_virt).
+        new_l1[KERNEL_RAM_L1_IDX] = k_l1[KERNEL_RAM_L1_IDX];
 
         const uintptr_t l2_phys = allocate_zeroed_table();
         if (l2_phys != 0U) {
@@ -893,7 +894,7 @@ void AddressSpaceBackend::destroy_root(uintptr_t root_paddr) noexcept {
                 if (i1 == 0U && i2 == UART_L2_IDX) {
                     continue;
                 }
-                if ((lvl2[i2] & 1U) != 0U) {
+                if ((lvl2[i2] & DESC_TYPE_TABLE) == DESC_TYPE_TABLE) {
                     const uintptr_t l3_paddr = lvl2[i2] & TABLE_ADDR_MASK;
                     auto* const lvl3 =
                         reinterpret_cast<uint64_t*>(Kernel::MM::phys_to_virt(l3_paddr));
@@ -964,7 +965,8 @@ bool AddressSpaceBackend::clone_user_space(uintptr_t src_root, uintptr_t dst_roo
         auto* const dst_l2 = reinterpret_cast<uint64_t*>(Kernel::MM::phys_to_virt(dst_l2_paddr));
 
         for (size_t i2 = 0U; i2 < PAGE_ENTRY_COUNT; ++i2) {
-            if ((i1 == 0U && i2 == UART_L2_IDX) || (src_l2[i2] & 1U) == 0U) {
+            if ((i1 == 0U && i2 == UART_L2_IDX) ||
+                (src_l2[i2] & DESC_TYPE_TABLE) != DESC_TYPE_TABLE) {
                 continue;
             }
 
