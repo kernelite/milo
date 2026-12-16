@@ -1431,9 +1431,9 @@ class SyscallDispatcher : public HAL::TrapHandler {
             if (SyscallRouter::dispatch_extended(syscall_num, args, ret_val)) {
                 break;
             }
-            Kernel::Log::debug("sys", "ENOSYS nr={} a0={:x} a1={:x} a2={:x}", syscall_num,
-                               Kernel::Log::hex(args[0]), Kernel::Log::hex(args[1]),
-                               Kernel::Log::hex(args[2]));
+            Kernel::Log::warn("sys", "ENOSYS nr={} a0={:x} a1={:x} a2={:x}", syscall_num,
+                              Kernel::Log::hex(args[0]), Kernel::Log::hex(args[1]),
+                              Kernel::Log::hex(args[2]));
             ret_val = ERR_ENOSYS;
             break;
         }

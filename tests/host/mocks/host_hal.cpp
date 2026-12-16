@@ -25,7 +25,7 @@ constexpr size_t CONSOLE_BUFFER_CAP = 8192U;
 constexpr size_t MAX_MOCK_ROOTS = 16U;
 constexpr size_t MAX_MOCK_MAPPINGS = 512U;
 constexpr uint16_t ELF_MACHINE_AARCH64 = 183U;
-constexpr uintptr_t AARCH64_USER_VA_LIMIT = 0x0000000100000000ULL;
+constexpr uintptr_t AARCH64_USER_VA_LIMIT = 0x0000008000000000ULL;
 constexpr uintptr_t AARCH64_USER_STACK_TOP = 0x000000003FFF0000ULL;
 constexpr uintptr_t AARCH64_USER_BRK_BASE = 0x0000000010000000ULL;
 constexpr uintptr_t AARCH64_USER_MMAP_BASE = 0x000000003FFE0000ULL;
@@ -592,6 +592,22 @@ bool AddressSpaceBackend::query_pte_flags(uintptr_t root_paddr, uintptr_t vaddr,
         }
     }
     return false;
+}
+
+uintptr_t AddressSpaceBackend::next_mapped_vaddr(uintptr_t root_paddr, uintptr_t start_vaddr,
+                                                 uintptr_t end_vaddr) noexcept {
+    if (!is_valid_root(root_paddr) || start_vaddr >= end_vaddr) {
+        return end_vaddr;
+    }
+    const uintptr_t aligned_start = start_vaddr & ~(Arch::AArch64::PAGE_SIZE - 1U);
+    uintptr_t best = end_vaddr;
+    for (const auto& entry : g_mappings) {
+        if (entry.valid && entry.root_paddr == root_paddr && entry.vaddr >= aligned_start &&
+            entry.vaddr < best) {
+            best = entry.vaddr;
+        }
+    }
+    return best;
 }
 
 bool AddressSpaceBackend::query_demand_zero_page(uintptr_t root_paddr, uintptr_t vaddr,

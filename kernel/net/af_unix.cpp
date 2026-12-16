@@ -70,7 +70,7 @@ int64_t unix_file_read(Kernel::FS::File* file, void* buf, size_t count,
     }
     auto* const sock = static_cast<UnixSocket*>(file->get_private_data());
     const bool nonblock = (file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U;
-    if (sock->sock_type() == Kernel::UAPI::SOCK_DGRAM) {
+    if (Kernel::UAPI::is_unix_dgram_like(sock->sock_type())) {
         return sock->dgram_recvfrom(buf, count, nullptr, nonblock);
     }
     return sock->stream_read(buf, count, nonblock);
@@ -83,7 +83,7 @@ int64_t unix_file_write(Kernel::FS::File* file, const void* buf, size_t count,
     }
     auto* const sock = static_cast<UnixSocket*>(file->get_private_data());
     const bool nonblock = (file->get_flags() & Kernel::FS::kOpenNonBlock) != 0U;
-    if (sock->sock_type() == Kernel::UAPI::SOCK_DGRAM) {
+    if (Kernel::UAPI::is_unix_dgram_like(sock->sock_type())) {
         return sock->dgram_sendto(buf, count, nullptr, false, nonblock, false, nullptr);
     }
     return sock->stream_write(buf, count, nonblock, false);
@@ -820,7 +820,7 @@ int64_t UnixSocket::stream_write_with_rights(const void* src, size_t count, bool
 int64_t UnixSocket::dgram_sendto(const void* src, size_t len, const linux_sockaddr_un* dest_addr,
                                  bool has_dest, bool nonblock, bool nosignal,
                                  Kernel::FS::Dentry* cwd, UnixRightsBatch* in_rights) noexcept {
-    if (m_type != Kernel::UAPI::SOCK_DGRAM) {
+    if (!Kernel::UAPI::is_unix_dgram_like(m_type)) {
         return Kernel::FS::kEopnotsupp;
     }
     if (len > kUnixMaxDgramPayload) {
@@ -913,7 +913,7 @@ int64_t UnixSocket::dgram_recvfrom(void* dst, size_t max_len, linux_sockaddr_un*
         out_rights->count = 0U;
         out_rights->byte_pos = 0ULL;
     }
-    if (m_type != Kernel::UAPI::SOCK_DGRAM) {
+    if (!Kernel::UAPI::is_unix_dgram_like(m_type)) {
         return Kernel::FS::kEopnotsupp;
     }
     if (max_len > 0U && dst == nullptr) {
@@ -982,7 +982,7 @@ int16_t UnixSocket::poll(int16_t events) const noexcept {
 
     uint16_t revents = 0U;
 
-    if (m_type == Kernel::UAPI::SOCK_DGRAM) {
+    if (Kernel::UAPI::is_unix_dgram_like(m_type)) {
         const bool peer_closed =
             (m_peer != nullptr &&
              (m_peer->m_state == UnixSocketState::Closed || m_peer->m_dgram.closed));
@@ -1041,7 +1041,7 @@ int32_t UnixSocket::create_socketpair(int32_t type, UnixSocket*& out_a,
 
     const auto base_type = static_cast<int32_t>(
         static_cast<uint32_t>(type) & static_cast<uint32_t>(Kernel::UAPI::SOCK_TYPE_MASK));
-    if (base_type != Kernel::UAPI::SOCK_STREAM && base_type != Kernel::UAPI::SOCK_DGRAM) {
+    if (base_type != Kernel::UAPI::SOCK_STREAM && !Kernel::UAPI::is_unix_dgram_like(base_type)) {
         return Kernel::FS::kEprotonosupport;
     }
 

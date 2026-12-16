@@ -46,8 +46,9 @@ constexpr uint64_t DESC_SHARED = 1ULL << 57U;
 constexpr uint64_t PTE_DZ_FLAGS_SHIFT = 8U;
 constexpr uint64_t PTE_DZ_FLAGS_MASK = 0xFFULL << PTE_DZ_FLAGS_SHIFT;
 
-constexpr uintptr_t USER_SPACE_MAX_VA = 0x0000000100000000ULL; // 4 GiB (L1 entries 0, 2, 3)
-constexpr size_t USER_L1_SLOTS = 4U;
+constexpr uintptr_t USER_SPACE_MAX_VA =
+    0x0000008000000000ULL; // 512 GiB (all 512 L1 entries in L0[0])
+constexpr size_t USER_L1_SLOTS = 512U;
 constexpr size_t KERNEL_RAM_L1_IDX = 1U; // 0x40000000..0x7FFFFFFF (identity kernel RAM)
 constexpr size_t UART_L2_IDX = (0x09000000ULL >> 21U) & 0x1FFU;
 
@@ -1106,6 +1107,60 @@ bool AddressSpaceBackend::protect_user_page(uintptr_t root_paddr, uintptr_t vadd
                  "isb" ::"r"(vaddr >> 12U)
                  : "memory");
     return true;
+}
+
+uintptr_t AddressSpaceBackend::next_mapped_vaddr(uintptr_t root_paddr, uintptr_t start_vaddr,
+                                                 uintptr_t end_vaddr) noexcept {
+    if (root_paddr == 0U || start_vaddr >= end_vaddr) {
+        return end_vaddr;
+    }
+    const uintptr_t clamped_end = (end_vaddr > USER_SPACE_MAX_VA) ? USER_SPACE_MAX_VA : end_vaddr;
+    uintptr_t vaddr = align_down_page(start_vaddr);
+    if (vaddr >= clamped_end) {
+        return end_vaddr;
+    }
+
+    const auto* const l0_table =
+        reinterpret_cast<const uint64_t*>(Kernel::MM::phys_to_virt(root_paddr));
+
+    while (vaddr < clamped_end) {
+        const size_t l0_idx = (vaddr >> 39U) & 0x1FFU;
+        const uint64_t l0_desc = l0_table[l0_idx];
+        if ((l0_desc & DESC_TYPE_TABLE) != DESC_TYPE_TABLE) {
+            const uintptr_t next = ((vaddr >> 39U) + 1ULL) << 39U;
+            vaddr = (next > vaddr) ? next : clamped_end;
+            continue;
+        }
+
+        const auto* const l1_table =
+            reinterpret_cast<const uint64_t*>(Kernel::MM::phys_to_virt(l0_desc & TABLE_ADDR_MASK));
+        const size_t l1_idx = (vaddr >> 30U) & 0x1FFU;
+        const uint64_t l1_desc = l1_table[l1_idx];
+        if (l1_idx == KERNEL_RAM_L1_IDX || (l1_desc & DESC_TYPE_TABLE) != DESC_TYPE_TABLE) {
+            vaddr = ((vaddr >> 30U) + 1ULL) << 30U;
+            continue;
+        }
+
+        const auto* const l2_table =
+            reinterpret_cast<const uint64_t*>(Kernel::MM::phys_to_virt(l1_desc & TABLE_ADDR_MASK));
+        const size_t l2_idx = (vaddr >> 21U) & 0x1FFU;
+        const uint64_t l2_desc = l2_table[l2_idx];
+        if ((l2_desc & DESC_TYPE_TABLE) != DESC_TYPE_TABLE) {
+            vaddr = ((vaddr >> 21U) + 1ULL) << 21U;
+            continue;
+        }
+
+        const auto* const l3_table =
+            reinterpret_cast<const uint64_t*>(Kernel::MM::phys_to_virt(l2_desc & TABLE_ADDR_MASK));
+        const size_t l3_idx = (vaddr >> 12U) & 0x1FFU;
+        for (size_t i3 = l3_idx; i3 < 512U && vaddr < clamped_end; ++i3) {
+            if (l3_table[i3] != 0ULL) {
+                return vaddr;
+            }
+            vaddr += Arch::AArch64::PAGE_SIZE;
+        }
+    }
+    return end_vaddr;
 }
 
 } // namespace HAL

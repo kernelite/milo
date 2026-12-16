@@ -194,20 +194,8 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
     } else if (addr != 0U && (addr & page_mask) == 0U && addr < va_limit &&
                aligned_len <= (va_limit - addr) &&
                is_valid_mmap_span(addr, addr + static_cast<uintptr_t>(aligned_len))) {
-        bool hint_free = true;
-        for (uintptr_t page = addr; page < addr + static_cast<uintptr_t>(aligned_len);
-             page += page_size) {
-            uintptr_t tmp_pa = 0U;
-            HAL::PageFlags tmp_fl = HAL::PageFlags::None;
-            uint64_t tmp_pte = 0ULL;
-            if (proc->address_space().find_vma(page) != nullptr ||
-                proc->address_space().query_user_page(page, tmp_pa, tmp_fl) ||
-                proc->address_space().query_pte_flags(page, tmp_pte)) {
-                hint_free = false;
-                break;
-            }
-        }
-        if (hint_free) {
+        if (proc->address_space().is_range_free(addr, addr + static_cast<uintptr_t>(aligned_len),
+                                                page_size)) {
             map_start = addr;
             map_end = addr + static_cast<uintptr_t>(aligned_len);
         }
@@ -218,24 +206,11 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
         if (aligned_len <= arena_top &&
             (arena_top - static_cast<uintptr_t>(aligned_len)) >= MMAP_ARENA_FLOOR) {
             const uintptr_t candidate_start = arena_top - static_cast<uintptr_t>(aligned_len);
-            if (candidate_start > proc->brk_current()) {
-                bool bump_free = true;
-                for (uintptr_t page = candidate_start; page < arena_top; page += page_size) {
-                    uintptr_t tmp_pa = 0U;
-                    HAL::PageFlags tmp_fl = HAL::PageFlags::None;
-                    uint64_t tmp_pte = 0ULL;
-                    if (proc->address_space().find_vma(page) != nullptr ||
-                        proc->address_space().query_user_page(page, tmp_pa, tmp_fl) ||
-                        proc->address_space().query_pte_flags(page, tmp_pte)) {
-                        bump_free = false;
-                        break;
-                    }
-                }
-                if (bump_free) {
-                    map_start = candidate_start;
-                    map_end = arena_top;
-                    used_arena_bump = true;
-                }
+            if (candidate_start > proc->brk_current() &&
+                proc->address_space().is_range_free(candidate_start, arena_top, page_size)) {
+                map_start = candidate_start;
+                map_end = arena_top;
+                used_arena_bump = true;
             }
         }
     }
@@ -243,27 +218,36 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
     if (map_start == 0U && va_limit > HIGH_MMAP_ARENA_FLOOR &&
         aligned_len <= (va_limit - HIGH_MMAP_ARENA_FLOOR)) {
         const uintptr_t max_start = va_limit - static_cast<uintptr_t>(aligned_len);
-        for (uintptr_t cand = HIGH_MMAP_ARENA_FLOOR; cand <= max_start;
-             cand += HIGH_MMAP_SEARCH_STEP) {
-            bool range_free = true;
-            for (uintptr_t probe = cand; probe < cand + static_cast<uintptr_t>(aligned_len);
-                 probe += page_size) {
-                uintptr_t tmp_pa = 0U;
-                HAL::PageFlags tmp_fl = HAL::PageFlags::None;
-                uint64_t tmp_pte = 0ULL;
-                if (proc->address_space().find_vma(probe) != nullptr ||
-                    proc->address_space().query_user_page(probe, tmp_pa, tmp_fl) ||
-                    proc->address_space().query_pte_flags(probe, tmp_pte)) {
-                    range_free = false;
-                    cand = probe & ~(HIGH_MMAP_SEARCH_STEP - 1U);
-                    break;
+        uintptr_t cand = HIGH_MMAP_ARENA_FLOOR;
+        while (cand <= max_start) {
+            const uintptr_t cand_end = cand + static_cast<uintptr_t>(aligned_len);
+            uintptr_t skip_to = 0U;
+            const size_t vma_n = proc->address_space().vma_count();
+            for (size_t idx = 0U; idx < vma_n; ++idx) {
+                const auto* const vma = proc->address_space().vma_at(idx);
+                if (vma != nullptr && cand_end > vma->start_vaddr && cand < vma->end_vaddr) {
+                    if (vma->end_vaddr > skip_to) {
+                        skip_to = vma->end_vaddr;
+                    }
                 }
             }
-            if (range_free) {
+            if (skip_to == 0U) {
+                const uintptr_t mapped = proc->address_space().next_mapped_vaddr(cand, cand_end);
+                if (mapped < cand_end) {
+                    skip_to = mapped + page_size;
+                }
+            }
+            if (skip_to == 0U) {
                 map_start = cand;
-                map_end = cand + static_cast<uintptr_t>(aligned_len);
+                map_end = cand_end;
                 break;
             }
+            const uintptr_t next_cand =
+                (skip_to + HIGH_MMAP_SEARCH_STEP - 1U) & ~(HIGH_MMAP_SEARCH_STEP - 1U);
+            if (next_cand <= cand || next_cand > max_start) {
+                break;
+            }
+            cand = next_cand;
         }
     }
 
@@ -380,7 +364,9 @@ int64_t sys_mprotect(uintptr_t addr, uint64_t length, uint64_t prot) noexcept {
         return ERR_ENOMEM;
     }
 
-    for (uintptr_t page_vaddr = addr; page_vaddr < end_addr; page_vaddr += page_size) {
+    for (uintptr_t page_vaddr = proc->address_space().next_mapped_vaddr(addr, end_addr);
+         page_vaddr < end_addr;
+         page_vaddr = proc->address_space().next_mapped_vaddr(page_vaddr + page_size, end_addr)) {
         uintptr_t mapped_paddr = 0U;
         HAL::PageFlags mapped_flags = HAL::PageFlags::None;
         HAL::PageFlags dz_flags = HAL::PageFlags::None;

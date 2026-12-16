@@ -738,15 +738,20 @@ bool AddressSpace::is_range_free(uintptr_t start_vaddr, uintptr_t end_vaddr,
             }
         }
     }
-    for (uintptr_t vaddr = start_vaddr; vaddr < end_vaddr; vaddr += page_size) {
-        uintptr_t paddr = 0U;
-        HAL::PageFlags flags = HAL::PageFlags::None;
-        uint64_t raw_pte = 0ULL;
-        if (query_user_page(vaddr, paddr, flags) || query_pte_flags(vaddr, raw_pte)) {
-            return false;
-        }
+    return next_mapped_vaddr(start_vaddr, end_vaddr) >= end_vaddr;
+}
+
+uintptr_t AddressSpace::next_mapped_vaddr(uintptr_t start_vaddr,
+                                          uintptr_t end_vaddr) const noexcept {
+    return next_mapped_vaddr(m_root_paddr, start_vaddr, end_vaddr);
+}
+
+uintptr_t AddressSpace::next_mapped_vaddr(uintptr_t root_paddr, uintptr_t start_vaddr,
+                                          uintptr_t end_vaddr) noexcept {
+    if (root_paddr == 0U || start_vaddr >= end_vaddr) {
+        return end_vaddr;
     }
-    return true;
+    return HAL::AddressSpaceBackend::next_mapped_vaddr(root_paddr, start_vaddr, end_vaddr);
 }
 
 bool AddressSpace::is_page_resident(uintptr_t vaddr) const noexcept {

@@ -132,6 +132,12 @@ class AddressSpace {
     static bool query_pte_flags(uintptr_t root_paddr, uintptr_t vaddr,
                                 uint64_t& out_raw_pte) noexcept;
 
+    [[nodiscard]] uintptr_t next_mapped_vaddr(uintptr_t start_vaddr,
+                                              uintptr_t end_vaddr) const noexcept;
+
+    [[nodiscard]] static uintptr_t next_mapped_vaddr(uintptr_t root_paddr, uintptr_t start_vaddr,
+                                                     uintptr_t end_vaddr) noexcept;
+
     bool query_demand_zero_page(uintptr_t vaddr, HAL::PageFlags& out_expected_flags) const noexcept;
 
     static bool query_demand_zero_page(uintptr_t root_paddr, uintptr_t vaddr,
