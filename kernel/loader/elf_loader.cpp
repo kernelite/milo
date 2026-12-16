@@ -109,6 +109,12 @@ bool map_elf_segment(MM::AddressSpace& address_space, const Elf64Segment& seg, u
         return false;
     }
 
+    const size_t seg_pages = static_cast<size_t>((end_page - start_page) / page_size);
+    if (seg_pages > Kernel::MM::pfa_free_pages_count() + 2U) {
+        out_error = ElfLoaderError::OutOfMemory;
+        return false;
+    }
+
     SegmentMapRecord& rec = records[tracked_count++];
     rec.start_page = static_cast<uintptr_t>(start_page);
     rec.end_page = static_cast<uintptr_t>(start_page);

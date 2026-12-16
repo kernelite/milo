@@ -21,7 +21,7 @@ make -j"$(nproc)" all
 make setup-debian-chromium-disk
 ```
 - `scripts/setup_debian_chromium_disk.sh` builds a `1280 MiB` `ext4` disk image (`build/debian-chromium.img`) containing Debian Bookworm `arm64` `chromium` and its transitive `Depends` + `Pre-Depends` (`249` packages).
-- `make run-debian-chromium` boots `build/kernel.bin` with `initrds/debian-bash.cpio`, `build/debian-chromium.img`, and `QEMU_MEM=1024M`.
+- `make run-debian-chromium` boots `build/kernel.bin` with `initrds/debian-bash.cpio`, `build/debian-chromium.img`, and `QEMU_MEM=4096M`.
 
 ### 2.2 In-Guest Mounts & Wayland Compositor
 Inside the `milo>` shell, start `bash` and mount the `ext4` disk image and virtual filesystems:
@@ -73,6 +73,7 @@ printf '<html><body><h1>Hello Milo</h1></body></html>' > /mnt/tmp/test.html
 ## 3. Verified Capabilities
 
 - **Dynamic Linking & Large PIE Loading:** `chromium --version` executes cleanly and outputs `Chromium 150.0.7871.100`.
+- **Large Physical RAM VMs (`>= 4 GiB`):** User `TTBR0` shares only `KERNEL_RAM_L1_IDX` (`0x40000000..0x7FFFFFFF`) while kernel RAM accesses use `TTBR1`; `boot lazy_mm` (`9/9`) and `test all` pass at `2048M` and `4096M` RAM (`8192M` boots cleanly with `boot lazy_mm` `9/9`).
 - **Virtual Memory & PartitionAlloc:** 512 GiB user VA space (`USER_SPACE_MAX_VA = 0x0000008000000000ULL`) and O(mapped) `next_mapped_vaddr` VMA/PTE scans allow Chromium's 32 GiB `PROT_NONE` PartitionAlloc GigaCage reservation, `munmap`, and `mprotect` to succeed with zero PFA leaks.
 - **Shared Memory & IPC Scale:** `/dev/shm` (`01777` `tmpfs`) supports 64 MiB files (`kTmpfsMaxPagesPerFile = 16384U`), `kMaxFiles = 2048U`, `>8 MiB` `memfd_create` `MAP_SHARED` cross-process sharing, `SCM_RIGHTS` FD passing + `epoll` + `eventfd`, `AF_UNIX` `SOCK_SEQPACKET`, and `SO_PASSCRED` (`tests/host/browser_shm_ipc_scale_test.cpp`, `tests/host/browser_wayland_bringup_test.cpp`).
 - **Wayland ABI Baseline:** Precompiled Debian `arm64` Wayland clients (`wayland-info`, `weston-simple-shm`, `weston-simple-damage`) pass against `/bin/wl_compositor` (`scripts/verify_wayland_abi.py`, `wayland 11/11`).
@@ -83,11 +84,9 @@ printf '<html><body><h1>Hello Milo</h1></body></html>' > /mnt/tmp/test.html
    - Full browser startup currently progresses past `socketpair(AF_UNIX, SOCK_SEQPACKET)`, `setsockopt(SO_PASSCRED)`, `sandbox_ipc_linux`, policy, and variations initialization, then stops in `ChromeBrowserMainParts::InitResourceBundleAndDetermineLocale` (`locale_file_path.empty() for locale `, `BRK` `SIGTRAP` exit `133`) before creating an Ozone/Wayland window.
 2. **Crashpad Handler Subprocess Spawn:**
    - `posix_spawn /usr/lib/chromium/chrome_crashpad_handler` fails with `Invalid argument (22)` (`EINVAL`).
-3. **Physical RAM > 1 GiB (`-m 2048M`):**
-   - `boot lazy_mm` passes 9/9 at `1024M` but panics at `2048M` (`[PANIC] Invalid or double kfree()`), limiting multi-process Chromium launches.
-4. **Synchronous `execve` Staging Buffer:**
-   - `vfs_exec_binary_reader()` reads the full 264 MiB `chromium` ELF into a contiguous physical allocation per `execve`; demand-paged `PT_LOAD` execution is deferred.
-5. **Sandboxing & Kernel ABI Syscalls:**
+3. **Synchronous `execve` Staging Buffer:**
+   - `vfs_exec_binary_reader()` reads the full 264 MiB `chromium` ELF into a contiguous physical allocation per `execve`; demand-paged `PT_LOAD` execution is deferred (mitigated by booting with `QEMU_MEM=4096M` via `make run-debian-chromium`).
+4. **Sandboxing & Kernel ABI Syscalls:**
    - Landlock (`ENOSYS nr=444`), seccomp-BPF, user/PID/network namespaces, `/proc/<pid>/{oom_score_adj,task,uid_map,gid_map}`, and `/sys/class/drm` are deferred.
-6. **Wayland Compositor Extensions for Full Browser UI:**
+5. **Wayland Compositor Extensions for Full Browser UI:**
    - `/bin/wl_compositor` advertises `wl_compositor`, `wl_shm`, `wl_seat`, and `xdg_wm_base`; `wl_output` and full `xdg_toplevel` interactive resize/clipboard extensions remain future work once Chromium reaches Ozone/Wayland UI init.

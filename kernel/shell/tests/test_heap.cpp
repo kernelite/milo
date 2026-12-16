@@ -6,6 +6,7 @@
 // ==========================================================================
 
 #include "core/log.hpp"
+#include "hal/cpu.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
 #include "shell/tests/shell_tests.hpp"
@@ -78,7 +79,8 @@ void cmd_test_heap() noexcept {
     ::operator delete(page_aligned, 256U, std::align_val_t{4096U});
 
     auto* const nothrow_ok = new (std::nothrow) uint8_t[128];
-    auto* const nothrow_oom = new (std::nothrow) uint8_t[0x40000000ULL];
+    const size_t oom_bytes = HAL::get_platform_info().ram_size + (64ULL * 1024ULL * 1024ULL);
+    auto* const nothrow_oom = new (std::nothrow) uint8_t[oom_bytes];
     assert_test(nothrow_ok != nullptr && nothrow_oom == nullptr,
                 "std::nothrow operator new succeeds normally and returns nullptr on OOM");
     delete[] nothrow_ok;
