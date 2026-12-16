@@ -462,9 +462,12 @@ void init_mmu(uintptr_t ttbr0_base, uintptr_t ttbr1_base) {
 
     uint64_t sctlr = 0ULL;
     asm volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
-    sctlr |= (1ULL << 0U);
-    sctlr |= (1ULL << 2U);
-    sctlr |= (1ULL << 12U);
+    sctlr |= (1ULL << 0U);  // M: enable MMU
+    sctlr |= (1ULL << 2U);  // C: data cache
+    sctlr |= (1ULL << 12U); // I: instruction cache
+    sctlr |= (1ULL << 14U); // DZE: allow EL0 DC ZVA
+    sctlr |= (1ULL << 15U); // UCT: allow EL0 CTR_EL0
+    sctlr |= (1ULL << 26U); // UCI: allow EL0 IC IVAU / DC CVAU
     sctlr &= ~(1ULL << 1U);
     sctlr &= ~(1ULL << 3U);
     sctlr &= ~(1ULL << 4U);

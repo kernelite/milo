@@ -260,7 +260,7 @@ TEST_CASE("Browser shm: /dev/shm permissions, statfs sizing, and >4 MiB memfd MA
     // Note: VMA table pages are lazily allocated on first mmap and freed on
     // AddressSpace::destroy(). Verify the 8 MiB+ backing pages and PTEs were returned to the PFA.
     const size_t after_free = Kernel::MM::pfa_free_pages_count();
-    CHECK(after_free + 32U >= baseline_free);
+    CHECK(after_free + (2U * Kernel::MM::AddressSpace::VMA_TABLE_PAGES) >= baseline_free);
 }
 
 TEST_CASE("Browser IPC scale: sustained SCM_RIGHTS + epoll + eventfd + /dev/shm zero-leak",

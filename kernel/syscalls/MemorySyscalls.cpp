@@ -117,7 +117,8 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
     bool direct_mmap = false;
 
     if (is_anon) {
-        if (static_cast<int64_t>(raw_fd) != -1 || offset != 0U) {
+        // Linux ignores fd when MAP_ANONYMOUS is set; only offset must be zero.
+        if (offset != 0U) {
             return ERR_EINVAL;
         }
     } else {

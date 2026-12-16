@@ -189,4 +189,35 @@ TEST_CASE("Browser bring-up: AF_UNIX SOCK_SEQPACKET socketpair and SO_PASSCRED",
     REQUIRE(sys_close(static_cast<uint64_t>(sv[1])) == 0);
 }
 
+TEST_CASE("Browser bring-up: anonymous VMA coalescing and O(mapped) multi-GiB madvise",
+          "[browser][vma][madvise]") {
+    init_bringup_env();
+    BringupUserProc p;
+
+    constexpr uint64_t kCageSize = 16ULL * 1024ULL * 1024ULL * 1024ULL;
+    constexpr uint64_t kStep = 16ULL * 1024ULL;
+
+    // GWP-ASan passes fd=0 with MAP_ANONYMOUS; Linux ignores fd for anonymous mappings.
+    const int64_t raw = sys_mmap(0U, kCageSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, 0ULL, 0ULL);
+    REQUIRE(raw > 0);
+    const auto base = static_cast<uintptr_t>(raw);
+    REQUIRE(p.proc->address_space().vma_count() == 1U);
+
+    // Repeated adjacent mprotect commits must coalesce into a single RW VMA + single PROT_NONE
+    // tail.
+    for (uint64_t i = 0U; i < 64U; ++i) {
+        REQUIRE(sys_mprotect(base + (i * kStep), kStep, PROT_READ | PROT_WRITE) == 0);
+    }
+    REQUIRE(p.proc->address_space().vma_count() == 2U);
+
+    // Repeating an identical mprotect must be a no-op without splitting VMAs.
+    REQUIRE(sys_mprotect(base + kStep, kStep, PROT_READ | PROT_WRITE) == 0);
+    REQUIRE(p.proc->address_space().vma_count() == 2U);
+
+    // MADV_DONTNEED across the entire 16 GiB sparse reservation must finish in O(mapped) time.
+    REQUIRE(sys_madvise(base, kCageSize, MADV_DONTNEED) == 0);
+    REQUIRE(sys_munmap(base, kCageSize) == 0);
+    REQUIRE(p.proc->address_space().vma_count() == 0U);
+}
+
 } // namespace

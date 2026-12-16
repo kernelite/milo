@@ -43,6 +43,7 @@ enum class ProcNodeKind : uint8_t {
     PidEnviron = 18U,
     PidAuxv = 19U,
     NetDev = 20U,
+    PidTaskDir = 21U,
 };
 
 [[nodiscard]] constexpr uint64_t make_proc_ino(ProcNodeKind kind, uint32_t pid = 0U,
@@ -541,6 +542,16 @@ int32_t procfs_lookup(Inode* dir, Dentry* target) noexcept {
             target->bind_inode(ino);
             return kOk;
         }
+        if (name == "task") {
+            Inode* const ino =
+                make_proc_inode(sb, kModeDir | 0555U, make_proc_ino(ProcNodeKind::PidTaskDir, pid),
+                                &kProcDirInodeOps, &kProcDirFileOps);
+            if (ino == nullptr) {
+                return kEnomem;
+            }
+            target->bind_inode(ino);
+            return kOk;
+        }
         ProcNodeKind child_kind = ProcNodeKind::Root;
         if (name == "maps") {
             child_kind = ProcNodeKind::PidMaps;
@@ -565,6 +576,31 @@ int32_t procfs_lookup(Inode* dir, Dentry* target) noexcept {
             return kOk;
         }
         return kEnoent;
+    }
+
+    if (kind == ProcNodeKind::PidTaskDir) {
+        const uint32_t pid = proc_ino_pid(dir_ino);
+        auto* const proc = Kernel::Process::Process::find_by_pid(pid);
+        if (proc == nullptr || proc->state() == Kernel::Process::ProcessState::Unused) {
+            return kEnoent;
+        }
+        uint32_t tid = 0U;
+        if (!parse_u32(name, tid)) {
+            return kEnoent;
+        }
+        auto* const thr = Kernel::Process::Process::find_by_pid(tid);
+        if (thr == nullptr || thr->state() == Kernel::Process::ProcessState::Unused ||
+            thr->state() == Kernel::Process::ProcessState::Zombie || thr->tgid() != proc->tgid()) {
+            return kEnoent;
+        }
+        Inode* const ino =
+            make_proc_inode(sb, kModeDir | 0555U, make_proc_ino(ProcNodeKind::PidDir, tid),
+                            &kProcDirInodeOps, &kProcDirFileOps);
+        if (ino == nullptr) {
+            return kEnomem;
+        }
+        target->bind_inode(ino);
+        return kOk;
     }
 
     if (kind == ProcNodeKind::PidFdDir) {
@@ -745,6 +781,7 @@ int32_t procfs_readdir(File* file, DirEntryInfo* out_entry) noexcept {
             {"environ", ProcNodeKind::PidEnviron, kModeReg},
             {"auxv", ProcNodeKind::PidAuxv, kModeReg},
             {"fd", ProcNodeKind::PidFdDir, kModeDir},
+            {"task", ProcNodeKind::PidTaskDir, kModeDir},
         };
         constexpr size_t kNumEntries = sizeof(kEntries) / sizeof(kEntries[0]);
         if (idx >= kNumEntries) {
@@ -755,6 +792,34 @@ int32_t procfs_readdir(File* file, DirEntryInfo* out_entry) noexcept {
         copy_entry_name(*out_entry, StringView(kEntries[idx].name));
         file->set_offset(idx + 1U);
         return 1;
+    }
+
+    if (kind == ProcNodeKind::PidTaskDir) {
+        auto* const proc = Kernel::Process::Process::find_by_pid(pid);
+        if (proc == nullptr) {
+            return 0;
+        }
+        const uint32_t target_tgid = proc->tgid();
+        uint64_t tid_seen = 0U;
+        for (auto* p = Kernel::Process::Process::list_head(); p != nullptr; p = p->next_global()) {
+            if (p->state() == Kernel::Process::ProcessState::Unused ||
+                p->state() == Kernel::Process::ProcessState::Zombie || p->tgid() != target_tgid) {
+                continue;
+            }
+            if (tid_seen == idx) {
+                char tid_buf[16]{};
+                TextBuf tb{tid_buf, sizeof(tid_buf), 0U};
+                tb.append_u64(p->pid());
+                tb.finish();
+                out_entry->ino = make_proc_ino(ProcNodeKind::PidDir, p->pid());
+                out_entry->type = kModeDir;
+                copy_entry_name(*out_entry, StringView(tid_buf, tb.len));
+                file->set_offset(idx + 1U);
+                return 1;
+            }
+            ++tid_seen;
+        }
+        return 0;
     }
 
     if (kind == ProcNodeKind::PidFdDir) {
