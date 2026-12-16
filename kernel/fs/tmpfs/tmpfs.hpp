@@ -10,8 +10,8 @@
 
 namespace Kernel::FS {
 
-inline constexpr size_t kTmpfsMaxInodes = 256U;
-inline constexpr size_t kTmpfsMaxPagesPerFile = 1024U; // 4 MiB per file (1024 * 4 KiB)
+inline constexpr size_t kTmpfsMaxInodes = 512U;
+inline constexpr size_t kTmpfsMaxPagesPerFile = 16384U; // 64 MiB per file (16384 * 4 KiB)
 
 void tmpfs_reset() noexcept;
 
