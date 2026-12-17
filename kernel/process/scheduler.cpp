@@ -18,6 +18,8 @@
 namespace {
 
 constinit Kernel::Scheduler::Runqueue g_runqueue{};
+constinit Kernel::Process::WaitQueue g_timer_wq{};
+constinit Kernel::Process::WaitQueue g_poll_wq{};
 HAL::KernelContext g_idle_kctx{};
 uint64_t g_timer_ticks = 0ULL;
 bool g_in_schedule = false;
@@ -111,6 +113,8 @@ void Runqueue::remove(Process::Process* proc) noexcept {
 void init() noexcept {
     const Sync::IrqGuard irq_guard;
     g_runqueue = Runqueue{};
+    g_timer_wq = Process::WaitQueue{};
+    g_poll_wq = Process::WaitQueue{};
     g_timer_ticks = 0ULL;
     g_in_schedule = false;
 }
@@ -146,6 +150,56 @@ void remove(Process::Process* proc) noexcept {
 void yield() noexcept {
     const Sync::IrqGuard irq_guard;
     schedule();
+}
+
+void sleep_until_ns(uint64_t deadline_ns) noexcept {
+    const Sync::IrqGuard irq_guard;
+    auto* const current = Process::Process::current();
+    if (current == nullptr) {
+        return;
+    }
+    current->set_sleep_deadline_ns(deadline_ns);
+    g_timer_wq.sleep();
+    current->set_sleep_deadline_ns(0ULL);
+}
+
+void sleep_for_poll() noexcept {
+    const Sync::IrqGuard irq_guard;
+    if (Process::Process::current() == nullptr) {
+        return;
+    }
+    g_poll_wq.sleep();
+}
+
+void wake_poll_waiters() noexcept {
+    g_poll_wq.wake_all();
+}
+
+void wake_expired_timer_waiters(uint64_t now_ns) noexcept {
+    g_timer_wq.wake_if(
+        [](const Process::Process& proc, uint64_t cur_ns) noexcept -> bool {
+            return proc.sleep_deadline_ns() <= cur_ns;
+        },
+        now_ns);
+}
+
+void park_timer_waiter(Process::Process* proc, uint64_t deadline_ns) noexcept {
+    if (proc == nullptr) {
+        return;
+    }
+    const Sync::IrqGuard irq_guard;
+    g_runqueue.remove(proc);
+    proc->set_sleep_deadline_ns(deadline_ns);
+    g_timer_wq.park(proc);
+}
+
+void park_poll_waiter(Process::Process* proc) noexcept {
+    if (proc == nullptr) {
+        return;
+    }
+    const Sync::IrqGuard irq_guard;
+    g_runqueue.remove(proc);
+    g_poll_wq.park(proc);
 }
 
 bool has_ready_processes() noexcept {
@@ -235,11 +289,13 @@ void on_timer_tick(bool from_user) noexcept {
     if (freq > 0ULL) {
         const uint64_t now_ns =
             Time::Duration::from_ticks(HAL::Platform::timer_counter_ticks(), freq).nanoseconds();
+        wake_expired_timer_waiters(now_ns);
         Process::Process::process_timers_on_tick(now_ns);
 #if !defined(MILO_ENABLE_AF_UNIX) || MILO_ENABLE_AF_UNIX
         Net::InetSocket::tick_timers(now_ns);
 #endif
     }
+    g_poll_wq.wake_all();
 
     auto* const current = Process::Process::current();
     if (current != nullptr && current->state() == Process::ProcessState::Running) {

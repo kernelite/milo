@@ -42,13 +42,7 @@ SyscallDomainHandler socket_syscall_handler() noexcept {
 }
 
 void wait_for_event_or_tick() noexcept {
-    auto& cpu = HAL::get_cpu();
-    Kernel::Scheduler::yield();
-    cpu.enable_interrupts();
-    if (!Kernel::Scheduler::has_ready_processes()) {
-        cpu.halt();
-    }
-    cpu.disable_interrupts();
+    Kernel::Scheduler::sleep_for_poll();
 }
 
 Kernel::Time::Duration monotonic_now() noexcept {

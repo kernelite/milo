@@ -12,6 +12,7 @@
 #include "mocks/host_hal.hpp"
 #include "net/af_unix.hpp"
 #include "process/Process.hpp"
+#include "process/scheduler.hpp"
 #include "sync/Futex.hpp"
 #include "syscalls/SyscallInternal.hpp"
 #include "uapi/errno.hpp"
@@ -288,6 +289,57 @@ TEST_CASE("Browser bring-up: EPOLLET re-triggers on rapid drain-and-refill and s
     REQUIRE(sys_close(static_cast<uint64_t>(sv[0])) == 0);
     REQUIRE(sys_close(static_cast<uint64_t>(sv[1])) == 0);
     REQUIRE(sys_close(static_cast<uint64_t>(epfd)) == 0);
+}
+
+TEST_CASE("Browser bring-up: scheduler timer and poll sleep queues wake cleanly",
+          "[browser][sched][sleep]") {
+    init_bringup_env();
+    Kernel::Scheduler::init();
+
+    auto* const p_timer = Kernel::Process::Process::create(0U);
+    auto* const p_early = Kernel::Process::Process::create(0U);
+    auto* const p_poll = Kernel::Process::Process::create(0U);
+    REQUIRE(p_timer != nullptr);
+    REQUIRE(p_early != nullptr);
+    REQUIRE(p_poll != nullptr);
+
+    // Park two timer waiters with distinct deadlines and one poll waiter.
+    Kernel::Scheduler::park_timer_waiter(p_timer, 5000ULL);
+    Kernel::Scheduler::park_timer_waiter(p_early, 10000ULL);
+    Kernel::Scheduler::park_poll_waiter(p_poll);
+
+    REQUIRE(p_timer->state() == Kernel::Process::ProcessState::Blocked);
+    REQUIRE(p_early->state() == Kernel::Process::ProcessState::Blocked);
+    REQUIRE(p_poll->state() == Kernel::Process::ProcessState::Blocked);
+    REQUIRE_FALSE(Kernel::Scheduler::has_ready_processes());
+
+    // Before 5000ns, neither timer waiter wakes.
+    Kernel::Scheduler::wake_expired_timer_waiters(4999ULL);
+    REQUIRE(p_timer->state() == Kernel::Process::ProcessState::Blocked);
+    REQUIRE(p_early->state() == Kernel::Process::ProcessState::Blocked);
+
+    // At 5000ns, only p_timer wakes to Ready.
+    Kernel::Scheduler::wake_expired_timer_waiters(5000ULL);
+    REQUIRE(p_timer->state() == Kernel::Process::ProcessState::Ready);
+    REQUIRE(p_early->state() == Kernel::Process::ProcessState::Blocked);
+    REQUIRE(Kernel::Scheduler::has_ready_processes());
+
+    // Early wakeup (e.g. futex_wake) immediately removes p_early from g_timer_wq.
+    Kernel::Scheduler::enqueue(p_early);
+    REQUIRE(p_early->state() == Kernel::Process::ProcessState::Ready);
+    REQUIRE(p_early->active_wait_queue() == nullptr);
+
+    // Instant IPC wakeup wakes p_poll from g_poll_wq.
+    Kernel::Scheduler::wake_poll_waiters();
+    REQUIRE(p_poll->state() == Kernel::Process::ProcessState::Ready);
+    REQUIRE(p_poll->active_wait_queue() == nullptr);
+
+    Kernel::Scheduler::remove(p_timer);
+    Kernel::Scheduler::remove(p_early);
+    Kernel::Scheduler::remove(p_poll);
+    Kernel::Process::Process::destroy(*p_timer);
+    Kernel::Process::Process::destroy(*p_early);
+    Kernel::Process::Process::destroy(*p_poll);
 }
 
 } // namespace

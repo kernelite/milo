@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 namespace Kernel::Process {
 
@@ -14,8 +15,10 @@ class WaitQueue {
     constexpr WaitQueue() = default;
 
     void sleep() noexcept;
+    void park(Process* proc) noexcept;
     void wake_one() noexcept;
     void wake_all() noexcept;
+    void wake_if(bool (*predicate)(const Process&, uint64_t) noexcept, uint64_t ctx) noexcept;
     void remove(Process* proc) noexcept;
 
     [[nodiscard]] bool empty() const noexcept { return m_head == nullptr; }

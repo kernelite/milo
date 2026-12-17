@@ -106,6 +106,9 @@ int64_t futex_wake_bitset_in_as(Kernel::MM::AddressSpace& as, uintptr_t uaddr, u
             if (waiter.active && !waiter.woken && waiter.key_paddr == key_paddr &&
                 (waiter.bitset & bitset) != 0U) {
                 waiter.woken = true;
+                if (waiter.proc != nullptr) {
+                    Kernel::Scheduler::enqueue(waiter.proc);
+                }
                 ++woken_count;
             }
         }
@@ -194,38 +197,27 @@ int64_t futex_wait_bitset(uintptr_t uaddr, uint32_t expected_val, uint32_t bitse
     int64_t result = 0;
 
     while (true) {
-        bool need_timed_yield = false;
-        {
-            const IrqGuard irq_guard;
-            if (g_futex_waiters[waiter_idx].woken) {
-                g_futex_waiters[waiter_idx] = FutexWaiter{};
-                result = 0;
-                break;
-            }
-            if (has_timeout && monotonic_now_ns() >= deadline_ns) {
-                g_futex_waiters[waiter_idx] = FutexWaiter{};
-                result = Kernel::UAPI::ERR_ETIMEDOUT;
-                break;
-            }
-            if (Kernel::Process::has_unblocked_pending_signal(*proc)) {
-                g_futex_waiters[waiter_idx] = FutexWaiter{};
-                result = Kernel::UAPI::ERR_EINTR;
-                break;
-            }
-            if (!has_timeout) {
-                const uintptr_t current_key_paddr = g_futex_waiters[waiter_idx].key_paddr;
-                g_futex_buckets[futex_bucket_index(current_key_paddr)].sleep();
-                continue;
-            }
-            need_timed_yield = true;
+        const IrqGuard irq_guard;
+        if (g_futex_waiters[waiter_idx].woken) {
+            g_futex_waiters[waiter_idx] = FutexWaiter{};
+            result = 0;
+            break;
         }
-
-        if (need_timed_yield) {
-            if (Kernel::Process::Process::has_runnable()) {
-                Kernel::Scheduler::yield();
-            } else {
-                HAL::get_cpu().poll_interrupts_once();
-            }
+        if (has_timeout && monotonic_now_ns() >= deadline_ns) {
+            g_futex_waiters[waiter_idx] = FutexWaiter{};
+            result = Kernel::UAPI::ERR_ETIMEDOUT;
+            break;
+        }
+        if (Kernel::Process::has_unblocked_pending_signal(*proc)) {
+            g_futex_waiters[waiter_idx] = FutexWaiter{};
+            result = Kernel::UAPI::ERR_EINTR;
+            break;
+        }
+        if (has_timeout) {
+            Kernel::Scheduler::sleep_until_ns(deadline_ns);
+        } else {
+            const uintptr_t current_key_paddr = g_futex_waiters[waiter_idx].key_paddr;
+            g_futex_buckets[futex_bucket_index(current_key_paddr)].sleep();
         }
     }
 
@@ -277,6 +269,9 @@ int64_t futex_requeue(uintptr_t uaddr1, uintptr_t uaddr2, uint32_t max_wake, uin
             }
             if (woken_count < max_wake) {
                 waiter.woken = true;
+                if (waiter.proc != nullptr) {
+                    Kernel::Scheduler::enqueue(waiter.proc);
+                }
                 ++woken_count;
             } else if (requeued_count < max_requeue) {
                 waiter.key_paddr = key2_paddr;

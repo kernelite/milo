@@ -40,11 +40,7 @@ constexpr uint64_t kMaxEventFdCounter = UINT64_MAX - 1ULL;
 }
 
 void yield_or_poll_once() noexcept {
-    if (Kernel::Process::Process::has_runnable()) {
-        Kernel::Scheduler::yield();
-    } else {
-        HAL::get_cpu().poll_interrupts_once();
-    }
+    Kernel::Scheduler::sleep_for_poll();
 }
 
 [[nodiscard]] bool timespec_valid_nonneg(const linux_timespec& ts) noexcept {
@@ -311,6 +307,7 @@ int64_t EventFd::write_value(uint64_t add_val, bool nonblock) noexcept {
                 m_event_epoch.fetch_add(1ULL, std::memory_order_release);
                 if (m_counter > 0ULL) {
                     m_read_wq.wake_all();
+                    Kernel::Scheduler::wake_poll_waiters();
                 }
                 return static_cast<int64_t>(sizeof(uint64_t));
             }

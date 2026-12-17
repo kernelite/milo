@@ -335,6 +335,13 @@ class Process {
     [[nodiscard]] constexpr uintptr_t clear_child_tid() const noexcept { return m_clear_child_tid; }
     constexpr void set_clear_child_tid(uintptr_t tidptr) noexcept { m_clear_child_tid = tidptr; }
 
+    [[nodiscard]] constexpr uint64_t sleep_deadline_ns() const noexcept {
+        return m_sleep_deadline_ns;
+    }
+    constexpr void set_sleep_deadline_ns(uint64_t deadline_ns) noexcept {
+        m_sleep_deadline_ns = deadline_ns;
+    }
+
     [[nodiscard]] constexpr uintptr_t robust_list_head() const noexcept {
         return m_robust_list_head;
     }
@@ -475,6 +482,7 @@ class Process {
     Process* m_wq_next{nullptr};
     Process* m_wq_prev{nullptr};
     WaitQueue* m_active_wq{nullptr};
+    uint64_t m_sleep_deadline_ns{0ULL};
 };
 
 uint64_t last_cpu_ticks_for_pid(uint32_t pid) noexcept;

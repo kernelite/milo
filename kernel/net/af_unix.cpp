@@ -6,6 +6,7 @@
 #include "fs/Vfs.hpp"
 #include "process/Process.hpp"
 #include "process/Signal.hpp"
+#include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
 
 #include <cstring>
@@ -806,6 +807,7 @@ int64_t UnixSocket::stream_write_with_rights(const void* src, size_t count, bool
                 if (m_peer != nullptr) {
                     m_peer->m_read_wq.wake_all();
                 }
+                Kernel::Scheduler::wake_poll_waiters();
                 continue;
             }
 

@@ -6,6 +6,7 @@
 #include "hal/cpu.hpp"
 #include "process/Process.hpp"
 #include "process/Signal.hpp"
+#include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
 #include "uapi/errno.hpp"
 
@@ -262,6 +263,7 @@ int64_t Pipe::write(const void* src, size_t count, bool nonblock) noexcept {
         ++m_event_epoch;
         total_written += batch;
         m_read_wq.wake_all();
+        Kernel::Scheduler::wake_poll_waiters();
     }
 
     return static_cast<int64_t>(total_written);
