@@ -5,6 +5,7 @@
 #include "hal/platform.hpp"
 #include "process/Process.hpp"
 #include "process/Signal.hpp"
+#include "process/scheduler.hpp"
 #include "syscalls/SyscallInternal.hpp"
 #include "time/Duration.hpp"
 #include "uapi/event.hpp"
@@ -321,6 +322,8 @@ int64_t sys_clock_nanosleep(uint64_t clk_id, uint32_t flags, uintptr_t user_req,
     const uint64_t target_ticks = ((flags & TIMER_ABSTIME) != 0U)
                                       ? req_ticks
                                       : (HAL::Platform::timer_counter_ticks() + req_ticks);
+    const uint64_t deadline_ns =
+        (freq > 0ULL) ? Kernel::Time::Duration::from_ticks(target_ticks, freq).nanoseconds() : 0ULL;
 
     while (true) {
         const uint64_t now_ticks = HAL::Platform::timer_counter_ticks();
@@ -339,7 +342,7 @@ int64_t sys_clock_nanosleep(uint64_t clk_id, uint32_t flags, uintptr_t user_req,
             }
             return ERR_EINTR;
         }
-        wait_for_event_or_tick();
+        Kernel::Scheduler::sleep_until_ns(deadline_ns);
     }
     return 0;
 }

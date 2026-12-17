@@ -78,6 +78,14 @@ void WaitQueue::sleep() noexcept {
     }
 }
 
+void WaitQueue::park(Process* proc) noexcept {
+    const Sync::IrqGuard irq_guard;
+    if (proc != nullptr) {
+        enqueue(proc);
+        proc->set_state(ProcessState::Blocked);
+    }
+}
+
 void WaitQueue::wake_one() noexcept {
     const Sync::IrqGuard irq_guard;
     Process* const proc = dequeue();
@@ -93,6 +101,23 @@ void WaitQueue::wake_all() noexcept {
         if (proc != nullptr) {
             Scheduler::enqueue(proc);
         }
+    }
+}
+
+void WaitQueue::wake_if(bool (*predicate)(const Process&, uint64_t) noexcept,
+                        uint64_t ctx) noexcept {
+    if (predicate == nullptr) {
+        return;
+    }
+    const Sync::IrqGuard irq_guard;
+    Process* proc = m_head;
+    while (proc != nullptr) {
+        Process* const next = proc->wq_next();
+        if (predicate(*proc, ctx)) {
+            remove(proc);
+            Scheduler::enqueue(proc);
+        }
+        proc = next;
     }
 }
 

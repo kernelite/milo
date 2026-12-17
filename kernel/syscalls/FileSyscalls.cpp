@@ -1,26 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
-#include "core/log.hpp"
 #include "fs/devfs/devfs.hpp"
-
-namespace {
-bool path_has_substr(const char* s, const char* sub) noexcept {
-    if (s == nullptr || sub == nullptr) {
-        return false;
-    }
-    for (size_t i = 0U; s[i] != '\0'; ++i) {
-        size_t j = 0U;
-        while (sub[j] != '\0' && s[i + j] == sub[j]) {
-            ++j;
-        }
-        if (sub[j] == '\0') {
-            return true;
-        }
-    }
-    return false;
-}
-} // namespace
 #if MILO_ENABLE_EXT2
 #include "fs/ext2/ext2.hpp"
 #endif
@@ -205,14 +186,6 @@ int64_t sys_openat(int32_t dirfd, uintptr_t user_pathname, uint64_t flags, uint6
         }
     }
 
-    const int slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
-    if (slot < 0) {
-        if (base_dentry != nullptr) {
-            base_dentry->release();
-        }
-        return slot;
-    }
-
     Kernel::FS::File* file = nullptr;
     const int32_t open_rc = Kernel::FS::vfs_open_at(
         base_dentry, Kernel::FS::StringView(raw_path, path_len), vfs_flags, effective_mode, &file);
@@ -220,11 +193,13 @@ int64_t sys_openat(int32_t dirfd, uintptr_t user_pathname, uint64_t flags, uint6
         base_dentry->release();
     }
     if (open_rc != Kernel::FS::kOk) {
-        if (path_has_substr(raw_path, "pak") || path_has_substr(raw_path, "icu") ||
-            path_has_substr(raw_path, "locale")) {
-            Kernel::Log::warn("openat", "fail path={} rc={}", raw_path, open_rc);
-        }
         return open_rc;
+    }
+
+    const int slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
+    if (slot < 0) {
+        (void)Kernel::FS::vfs_close(file);
+        return slot;
     }
 
     (void)proc->fds().install(static_cast<size_t>(slot), file, fd_flags);
@@ -775,10 +750,6 @@ int64_t sys_newfstatat(int32_t dirfd, uintptr_t user_pathname, uintptr_t user_st
         if (target != nullptr) {
             target->release();
         }
-        if (path_has_substr(raw_path, "pak") || path_has_substr(raw_path, "icu") ||
-            path_has_substr(raw_path, "locale")) {
-            Kernel::Log::warn("fstatat", "fail path={} rc={}", raw_path, vfs_res);
-        }
         return (vfs_res != Kernel::FS::kOk) ? vfs_res : ERR_ENOENT;
     }
 
@@ -834,10 +805,6 @@ int64_t sys_faccessat2(int32_t dirfd, uintptr_t user_pathname, uint64_t mode,
             if (target != nullptr) {
                 target->release();
             }
-            if (path_has_substr(raw_path, "pak") || path_has_substr(raw_path, "icu") ||
-                path_has_substr(raw_path, "locale")) {
-                Kernel::Log::warn("faccessat", "fail path={} rc={}", raw_path, vfs_res);
-            }
             return (vfs_res != Kernel::FS::kOk) ? vfs_res : ERR_ENOENT;
         }
         inode = target->get_inode();
@@ -878,7 +845,6 @@ int64_t sys_readlinkat(int32_t dirfd, uintptr_t user_pathname, uintptr_t user_bu
 
     if (cstr_eq(raw_path, "/proc/self/exe")) {
         const char* exe_target = (proc->exe_path()[0] != '\0') ? proc->exe_path() : "/bin/bash";
-        Kernel::Log::warn("readlink", "self/exe -> {}", exe_target);
         const size_t target_len = cstr_len(exe_target);
         const size_t copy_len = (bufsiz < target_len) ? static_cast<size_t>(bufsiz) : target_len;
         if (Kernel::MM::copy_to_user(proc->address_space(), user_buf, exe_target, copy_len) < 0) {
@@ -1008,7 +974,13 @@ int64_t sys_memfd_create(uintptr_t user_name, uint32_t flags) noexcept {
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
-    if ((flags & ~(Kernel::UAPI::MFD_CLOEXEC | Kernel::UAPI::MFD_ALLOW_SEALING)) != 0U) {
+    constexpr uint32_t kAllowedMfdFlags = Kernel::UAPI::MFD_CLOEXEC |
+                                          Kernel::UAPI::MFD_ALLOW_SEALING |
+                                          Kernel::UAPI::MFD_NOEXEC_SEAL | Kernel::UAPI::MFD_EXEC;
+    if ((flags & ~kAllowedMfdFlags) != 0U) {
+        return ERR_EINVAL;
+    }
+    if ((flags & Kernel::UAPI::MFD_NOEXEC_SEAL) != 0U && (flags & Kernel::UAPI::MFD_EXEC) != 0U) {
         return ERR_EINVAL;
     }
 
@@ -1030,6 +1002,16 @@ int64_t sys_memfd_create(uintptr_t user_name, uint32_t flags) noexcept {
     const int32_t rc = Kernel::FS::tmpfs_create_anon_file(Kernel::FS::kOpenReadWrite, &memfd_file);
     if (rc != Kernel::FS::kOk || memfd_file == nullptr) {
         return (rc != Kernel::FS::kOk) ? rc : ERR_ENOMEM;
+    }
+    if (auto* const inode = memfd_file->get_inode(); inode != nullptr) {
+        const bool allow_seal = ((flags & Kernel::UAPI::MFD_ALLOW_SEALING) != 0U) ||
+                                ((flags & Kernel::UAPI::MFD_NOEXEC_SEAL) != 0U);
+        inode->set_allow_sealing(allow_seal);
+        uint32_t init_seals = allow_seal ? 0U : Kernel::UAPI::F_SEAL_SEAL;
+        if ((flags & Kernel::UAPI::MFD_NOEXEC_SEAL) != 0U) {
+            init_seals |= Kernel::UAPI::F_SEAL_EXEC;
+        }
+        inode->set_memfd_seals(init_seals);
     }
 
     const uint32_t fd_flags =
@@ -1356,10 +1338,6 @@ int64_t sys_statx(int32_t dirfd, uintptr_t user_pathname, uint64_t flags, uint32
     if (vfs_res != Kernel::FS::kOk || target == nullptr || target->get_inode() == nullptr) {
         if (target != nullptr) {
             target->release();
-        }
-        if (path_has_substr(raw_path, "pak") || path_has_substr(raw_path, "icu") ||
-            path_has_substr(raw_path, "locale")) {
-            Kernel::Log::warn("statx", "fail path={} rc={}", raw_path, vfs_res);
         }
         return (vfs_res != Kernel::FS::kOk) ? vfs_res : ERR_ENOENT;
     }

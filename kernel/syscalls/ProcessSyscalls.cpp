@@ -739,7 +739,11 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
         Kernel::MM::free_frames(proc->user_stack().phys_base, proc->user_stack().num_pages);
     }
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(loaded.address_space);
-    proc->set_exe_path(exec_binary_path);
+    // Preserve the resolved target path when re-executing via /proc/self/exe so child
+    // processes can resolve sibling assets (e.g. icudtl.dat) via readlink("/proc/self/exe").
+    if (!cstr_eq(exec_binary_path, "/proc/self/exe")) {
+        proc->set_exe_path(exec_binary_path);
+    }
 
     proc->fds().close_cloexec();
     proc->signals().reset_caught_for_exec();

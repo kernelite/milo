@@ -6,6 +6,7 @@
 #include "fs/Vfs.hpp"
 #include "process/Process.hpp"
 #include "process/Signal.hpp"
+#include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
 
 #include <cstring>
@@ -113,6 +114,14 @@ int16_t unix_file_poll(Kernel::FS::File* file, int16_t events) noexcept {
     return sock->poll(events);
 }
 
+uint64_t unix_file_event_epoch(Kernel::FS::File* file) noexcept {
+    if (file == nullptr || file->get_private_data() == nullptr) {
+        return 0ULL;
+    }
+    const auto* const sock = static_cast<const UnixSocket*>(file->get_private_data());
+    return sock->event_epoch();
+}
+
 const Kernel::FS::FileOperations kUnixSocketFileOps{
     .read = unix_file_read,
     .write = unix_file_write,
@@ -124,6 +133,7 @@ const Kernel::FS::FileOperations kUnixSocketFileOps{
     .readdir = nullptr,
     .poll = unix_file_poll,
     .mmap = nullptr,
+    .event_epoch = unix_file_event_epoch,
 };
 
 } // namespace
@@ -796,6 +806,7 @@ int64_t UnixSocket::stream_write_with_rights(const void* src, size_t count, bool
                 total_written += batch;
                 if (m_peer != nullptr) {
                     m_peer->m_read_wq.wake_all();
+                    Kernel::Scheduler::wake_poll_waiters_for(m_peer);
                 }
                 continue;
             }
@@ -1032,6 +1043,34 @@ int16_t UnixSocket::poll(int16_t events) const noexcept {
     }
 
     return static_cast<int16_t>(revents);
+}
+
+uint64_t UnixSocket::event_epoch() const noexcept {
+    const Sync::IrqGuard irq_guard;
+    uint64_t epoch = 1ULL + static_cast<uint64_t>(m_state);
+    if (Kernel::UAPI::is_unix_dgram_like(m_type)) {
+        epoch +=
+            (static_cast<uint64_t>(m_dgram.tail) << 16U) + static_cast<uint64_t>(m_dgram.count);
+        if (m_dgram.closed || m_dgram.write_shutdown) {
+            epoch += 0x100ULL;
+        }
+        return epoch;
+    }
+    if (m_state == UnixSocketState::Listening) {
+        epoch +=
+            (static_cast<uint64_t>(m_backlog_tail) << 16U) + static_cast<uint64_t>(m_backlog_count);
+        return epoch;
+    }
+    if (m_rx_ring != nullptr) {
+        epoch += (m_rx_ring->total_written << 4U);
+        if (m_rx_ring->peer_closed) {
+            epoch += 0x1ULL;
+        }
+        if (m_rx_ring->write_shutdown) {
+            epoch += 0x2ULL;
+        }
+    }
+    return epoch;
 }
 
 int32_t UnixSocket::create_socketpair(int32_t type, UnixSocket*& out_a,

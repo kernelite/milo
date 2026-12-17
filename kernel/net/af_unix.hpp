@@ -97,6 +97,7 @@ class UnixSocket final {
                                          UnixRightsBatch* out_rights = nullptr) noexcept;
 
     [[nodiscard]] int16_t poll(int16_t events) const noexcept;
+    [[nodiscard]] uint64_t event_epoch() const noexcept;
 
     // Registry helpers binding a VFS socket Inode to an active UnixSocket.
     static void register_bound_inode(Kernel::FS::Inode* inode, UnixSocket* sock) noexcept;

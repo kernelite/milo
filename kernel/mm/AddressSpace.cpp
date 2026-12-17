@@ -89,8 +89,7 @@ void AddressSpace::clear_vmas() noexcept {
             release_vma_backing(m_vmas[idx]);
             m_vmas[idx] = Vma{};
         }
-        static constexpr size_t kVmaTablePages = 16U;
-        Kernel::MM::free_frames(virt_to_phys(reinterpret_cast<uintptr_t>(m_vmas)), kVmaTablePages);
+        Kernel::MM::free_frames(virt_to_phys(reinterpret_cast<uintptr_t>(m_vmas)), VMA_TABLE_PAGES);
         m_vmas = nullptr;
     }
     m_vma_count = 0U;
@@ -104,10 +103,9 @@ bool AddressSpace::add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::Page
     }
 
     if (m_vmas == nullptr) {
-        static constexpr size_t kVmaTablePages = 16U;
-        static_assert(MAX_VMAS * sizeof(Vma) <= kVmaTablePages * 4096U,
+        static_assert(MAX_VMAS * sizeof(Vma) <= VMA_TABLE_PAGES * 4096U,
                       "VMA table must fit in allocated pages");
-        const uintptr_t vma_page_paddr = Kernel::MM::alloc_frames(kVmaTablePages);
+        const uintptr_t vma_page_paddr = Kernel::MM::alloc_frames(VMA_TABLE_PAGES);
         if (vma_page_paddr == 0U) {
             return false;
         }
@@ -263,6 +261,10 @@ bool AddressSpace::protect_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
             ++idx;
             continue;
         }
+        if (cur.page_flags == new_flags && cur.prot == new_prot) {
+            ++idx;
+            continue;
+        }
 
         const bool trim_front = (start_vaddr <= cur.start_vaddr) && (end_vaddr < cur.end_vaddr);
         const bool trim_back = (start_vaddr > cur.start_vaddr) && (end_vaddr >= cur.end_vaddr);
@@ -368,6 +370,30 @@ bool AddressSpace::protect_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
         m_vmas[idx].prot = new_prot;
         ++idx;
     }
+
+    // Coalesce adjacent compatible anonymous VMAs to prevent fragmentation under repeated mprotect
+    // splits.
+    size_t write_idx = 0U;
+    for (size_t read_idx = 0U; read_idx < m_vma_count; ++read_idx) {
+        if (write_idx > 0U) {
+            Vma& prev = m_vmas[write_idx - 1U];
+            Vma& cur = m_vmas[read_idx];
+            if (prev.backing_obj == nullptr && cur.backing_obj == nullptr &&
+                prev.end_vaddr == cur.start_vaddr && prev.page_flags == cur.page_flags &&
+                prev.prot == cur.prot && prev.map_flags == cur.map_flags) {
+                prev.end_vaddr = cur.end_vaddr;
+                continue;
+            }
+        }
+        if (write_idx != read_idx) {
+            m_vmas[write_idx] = m_vmas[read_idx];
+        }
+        ++write_idx;
+    }
+    for (size_t clear_idx = write_idx; clear_idx < m_vma_count; ++clear_idx) {
+        m_vmas[clear_idx] = Vma{};
+    }
+    m_vma_count = write_idx;
 
     return true;
 }
@@ -709,16 +735,20 @@ bool AddressSpace::is_range_mapped(uintptr_t start_vaddr, uintptr_t end_vaddr,
     if (m_root_paddr == 0U || start_vaddr >= end_vaddr || page_size == 0U) {
         return false;
     }
-    for (uintptr_t vaddr = start_vaddr; vaddr < end_vaddr; vaddr += page_size) {
-        if (find_vma(vaddr) != nullptr) {
+    uintptr_t vaddr = start_vaddr;
+    while (vaddr < end_vaddr) {
+        if (const Vma* const vma = find_vma(vaddr); vma != nullptr) {
+            vaddr = (vma->end_vaddr < end_vaddr) ? vma->end_vaddr : end_vaddr;
             continue;
         }
         uintptr_t paddr = 0U;
         HAL::PageFlags flags = HAL::PageFlags::None;
         if (query_user_page(vaddr, paddr, flags)) {
+            vaddr += page_size;
             continue;
         }
         if (query_demand_zero_page(vaddr, flags)) {
+            vaddr += page_size;
             continue;
         }
         return false;
@@ -766,10 +796,13 @@ void AddressSpace::discard_anon_range(uintptr_t start_vaddr, uintptr_t end_vaddr
         return;
     }
     const uintptr_t page_mask = page_size - 1U;
-    for (uintptr_t vaddr = start_vaddr; vaddr < end_vaddr; vaddr += page_size) {
+    uintptr_t vaddr = next_mapped_vaddr(start_vaddr, end_vaddr);
+    while (vaddr < end_vaddr) {
         const Vma* const vma = find_vma(vaddr);
         if (vma != nullptr &&
             (!vma->is_anonymous() || (vma->map_flags & Kernel::UAPI::MAP_SHARED) != 0ULL)) {
+            const uintptr_t skip_to = (vma->end_vaddr < end_vaddr) ? vma->end_vaddr : end_vaddr;
+            vaddr = next_mapped_vaddr(skip_to, end_vaddr);
             continue;
         }
         uintptr_t out_paddr = 0U;
@@ -785,6 +818,10 @@ void AddressSpace::discard_anon_range(uintptr_t start_vaddr, uintptr_t end_vaddr
                     : (HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write);
             (void)map_demand_zero(vaddr, dz_flags);
         }
+        if (vaddr > (UINTPTR_MAX - page_size)) {
+            break;
+        }
+        vaddr = next_mapped_vaddr(vaddr + page_size, end_vaddr);
     }
 }
 

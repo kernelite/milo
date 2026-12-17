@@ -692,11 +692,6 @@ int64_t sys_accept4(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_addrlen
         }
     }
 
-    const int new_slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
-    if (new_slot < 0) {
-        return new_slot;
-    }
-
     const bool nonblock = ((flags_u & kSockNonblock) != 0U) ||
                           ((listener_file_flags & Kernel::FS::kOpenNonBlock) != 0U);
 
@@ -736,6 +731,11 @@ int64_t sys_accept4(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_addrlen
         if (f_rc != Kernel::FS::kOk || new_file == nullptr) {
             return (f_rc != Kernel::FS::kOk) ? f_rc : ERR_ENOMEM;
         }
+        const int new_slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
+        if (new_slot < 0) {
+            (void)Kernel::FS::vfs_close(new_file);
+            return new_slot;
+        }
         if (!proc->fds().install(static_cast<size_t>(new_slot), new_file, fd_flags)) {
             (void)Kernel::FS::vfs_close(new_file);
             return ERR_ENOMEM;
@@ -770,6 +770,12 @@ int64_t sys_accept4(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_addrlen
     accepted_sock->release();
     if (f_rc != Kernel::FS::kOk || new_file == nullptr) {
         return (f_rc != Kernel::FS::kOk) ? f_rc : ERR_ENOMEM;
+    }
+
+    const int new_slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
+    if (new_slot < 0) {
+        (void)Kernel::FS::vfs_close(new_file);
+        return new_slot;
     }
 
     if (!proc->fds().install(static_cast<size_t>(new_slot), new_file, fd_flags)) {

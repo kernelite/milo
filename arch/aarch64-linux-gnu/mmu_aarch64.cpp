@@ -462,9 +462,12 @@ void init_mmu(uintptr_t ttbr0_base, uintptr_t ttbr1_base) {
 
     uint64_t sctlr = 0ULL;
     asm volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
-    sctlr |= (1ULL << 0U);
-    sctlr |= (1ULL << 2U);
-    sctlr |= (1ULL << 12U);
+    sctlr |= (1ULL << 0U);  // M: enable MMU
+    sctlr |= (1ULL << 2U);  // C: data cache
+    sctlr |= (1ULL << 12U); // I: instruction cache
+    sctlr |= (1ULL << 14U); // DZE: allow EL0 DC ZVA
+    sctlr |= (1ULL << 15U); // UCT: allow EL0 CTR_EL0
+    sctlr |= (1ULL << 26U); // UCI: allow EL0 IC IVAU / DC CVAU
     sctlr &= ~(1ULL << 1U);
     sctlr &= ~(1ULL << 3U);
     sctlr &= ~(1ULL << 4U);
@@ -1080,8 +1083,13 @@ bool AddressSpaceBackend::protect_user_page(uintptr_t root_paddr, uintptr_t vadd
     const bool is_user = HAL::has_flag(flags, HAL::PageFlags::User);
     const bool is_exec = HAL::has_flag(flags, HAL::PageFlags::Execute);
 
-    uint64_t ap_bits = 0ULL;
     if (!is_write) {
+        l3_desc &= ~DESC_COW;
+    }
+
+    const bool keep_cow_ro = is_write && ((l3_desc & DESC_COW) != 0ULL);
+    uint64_t ap_bits = 0ULL;
+    if (!is_write || keep_cow_ro) {
         ap_bits = is_user ? 0x3ULL : 0x2ULL;
     } else {
         ap_bits = is_user ? 0x1ULL : 0x0ULL;

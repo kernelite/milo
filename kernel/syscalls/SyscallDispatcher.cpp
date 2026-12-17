@@ -331,10 +331,12 @@ class SyscallDispatcher : public HAL::TrapHandler {
 
 #if MILO_ENABLE_VFS
         case SYS_FACCESSAT:
+            // Linux faccessat(2) takes only 3 arguments (dirfd, pathname, mode);
+            // x3 is caller scratch and must not be interpreted as faccessat2 flags.
             ret_val = sys_faccessat(
                 static_cast<int32_t>(static_cast<uint32_t>(cpu.get_syscall_arg(ctx, 0U))),
                 static_cast<uintptr_t>(cpu.get_syscall_arg(ctx, 1U)), cpu.get_syscall_arg(ctx, 2U),
-                cpu.get_syscall_arg(ctx, 3U));
+                0ULL);
             break;
 
         case SYS_FACCESSAT2:
@@ -1431,9 +1433,9 @@ class SyscallDispatcher : public HAL::TrapHandler {
             if (SyscallRouter::dispatch_extended(syscall_num, args, ret_val)) {
                 break;
             }
-            Kernel::Log::warn("sys", "ENOSYS nr={} a0={:x} a1={:x} a2={:x}", syscall_num,
-                              Kernel::Log::hex(args[0]), Kernel::Log::hex(args[1]),
-                              Kernel::Log::hex(args[2]));
+            Kernel::Log::debug("sys", "ENOSYS nr={} a0={:x} a1={:x} a2={:x}", syscall_num,
+                               Kernel::Log::hex(args[0]), Kernel::Log::hex(args[1]),
+                               Kernel::Log::hex(args[2]));
             ret_val = ERR_ENOSYS;
             break;
         }

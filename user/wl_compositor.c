@@ -24,12 +24,13 @@
 #include <unistd.h>
 
 #define MAX_CLIENTS 4
-#define MAX_POOLS 8
-#define MAX_BUFFERS 16
-#define MAX_SURFACES 8
+#define MAX_POOLS 32
+#define MAX_BUFFERS 64
+#define MAX_SURFACES 32
+#define MAX_REGIONS 32
 #define MAX_EVDEV 2
-#define CLIENT_RX_CAP 4096
-#define CLIENT_FD_CAP 16
+#define CLIENT_RX_CAP 16384
+#define CLIENT_FD_CAP 64
 
 enum ep_tag {
     EP_LISTEN = 1,
@@ -91,6 +92,8 @@ struct wl_client {
     uint32_t shm_id;
     uint32_t seat_id;
     uint32_t xdg_wm_base_id;
+    uint32_t output_id;
+    uint32_t subcompositor_id;
     uint32_t pointer_id;
     uint32_t keyboard_id;
     int pointer_entered;
@@ -100,6 +103,8 @@ struct wl_client {
     struct shm_buffer buffers[MAX_BUFFERS];
     struct wl_surface_state surfaces[MAX_SURFACES];
     struct xdg_surface_state xdg_surfaces[MAX_SURFACES];
+    uint32_t region_ids[MAX_REGIONS];
+    uint32_t subsurface_ids[MAX_SURFACES];
 };
 
 struct fb_backend {
@@ -267,12 +272,20 @@ static struct xdg_surface_state* find_xdg_surface_by_toplevel(struct wl_client* 
 
 static void send_xdg_configure(struct compositor* comp, struct wl_client* c,
                                struct xdg_surface_state* xdg) {
+    if (c->output_id != 0U && xdg->wl_surface_id != 0U) {
+        struct wl_writer ew;
+        wl_w_begin(&ew, xdg->wl_surface_id, WL_SURFACE_EVENT_ENTER);
+        wl_w_u32(&ew, c->output_id);
+        (void)wl_send_msg(c->fd, &ew, -1);
+    }
     if (xdg->toplevel_id != 0U) {
         struct wl_writer w;
         wl_w_begin(&w, xdg->toplevel_id, XDG_TOPLEVEL_EVENT_CONFIGURE);
         wl_w_i32(&w, 0);
         wl_w_i32(&w, 0);
-        wl_w_u32(&w, 0U); /* empty states wl_array */
+        /* wl_array with XDG_TOPLEVEL_STATE_ACTIVATED (4) */
+        wl_w_u32(&w, 4U);
+        wl_w_u32(&w, 4U);
         (void)wl_send_msg(c->fd, &w, -1);
     }
     xdg->pending_serial = ++comp->serial;
@@ -436,6 +449,8 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                 send_global(c, reg_id, WL_GLOBAL_SHM, "wl_shm", 1U);
                 send_global(c, reg_id, WL_GLOBAL_SEAT, "wl_seat", 5U);
                 send_global(c, reg_id, WL_GLOBAL_XDG_WM_BASE, "xdg_wm_base", 2U);
+                send_global(c, reg_id, WL_GLOBAL_OUTPUT, "wl_output", 3U);
+                send_global(c, reg_id, WL_GLOBAL_SUBCOMPOSITOR, "wl_subcompositor", 1U);
             }
         }
         return;
@@ -474,10 +489,88 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                     (void)wl_send_msg(c->fd, &w, -1);
                 } else if (name == WL_GLOBAL_XDG_WM_BASE || strcmp(iface, "xdg_wm_base") == 0) {
                     c->xdg_wm_base_id = new_id;
+                } else if (name == WL_GLOBAL_SUBCOMPOSITOR ||
+                           strcmp(iface, "wl_subcompositor") == 0) {
+                    c->subcompositor_id = new_id;
+                } else if (name == WL_GLOBAL_OUTPUT || strcmp(iface, "wl_output") == 0) {
+                    c->output_id = new_id;
+                    const int32_t out_w =
+                        (comp->fb.active && comp->fb.width > 0U) ? (int32_t)comp->fb.width : 1280;
+                    const int32_t out_h =
+                        (comp->fb.active && comp->fb.height > 0U) ? (int32_t)comp->fb.height : 800;
+                    struct wl_writer w;
+                    wl_w_begin(&w, new_id, WL_OUTPUT_EVENT_GEOMETRY);
+                    wl_w_i32(&w, 0);
+                    wl_w_i32(&w, 0);
+                    wl_w_i32(&w, 340);
+                    wl_w_i32(&w, 212);
+                    wl_w_i32(&w, 0);
+                    wl_w_str(&w, "Milo");
+                    wl_w_str(&w, "VirtIO-GPU");
+                    wl_w_i32(&w, 0);
+                    (void)wl_send_msg(c->fd, &w, -1);
+
+                    wl_w_begin(&w, new_id, WL_OUTPUT_EVENT_MODE);
+                    wl_w_u32(&w, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED);
+                    wl_w_i32(&w, out_w);
+                    wl_w_i32(&w, out_h);
+                    wl_w_i32(&w, 60000);
+                    (void)wl_send_msg(c->fd, &w, -1);
+
+                    if (ver >= 2U) {
+                        wl_w_begin(&w, new_id, WL_OUTPUT_EVENT_SCALE);
+                        wl_w_i32(&w, 1);
+                        (void)wl_send_msg(c->fd, &w, -1);
+
+                        wl_w_begin(&w, new_id, WL_OUTPUT_EVENT_DONE);
+                        (void)wl_send_msg(c->fd, &w, -1);
+                    }
                 }
             }
         }
         return;
+    }
+
+    if (obj_id == c->output_id && c->output_id != 0U) {
+        if (opcode == WL_OUTPUT_RELEASE) {
+            c->output_id = 0U;
+        }
+        return;
+    }
+
+    if (obj_id == c->subcompositor_id && c->subcompositor_id != 0U) {
+        if (opcode == WL_SUBCOMPOSITOR_GET_SUBSURFACE) {
+            uint32_t sub_id = 0U, surf_id = 0U, parent_id = 0U;
+            if (wl_r_u32(&r, &sub_id) == 0 && wl_r_u32(&r, &surf_id) == 0 &&
+                wl_r_u32(&r, &parent_id) == 0) {
+                for (int i = 0; i < MAX_SURFACES; ++i) {
+                    if (c->subsurface_ids[i] == 0U) {
+                        c->subsurface_ids[i] = sub_id;
+                        break;
+                    }
+                }
+            }
+        } else if (opcode == WL_SUBCOMPOSITOR_DESTROY) {
+            c->subcompositor_id = 0U;
+            struct wl_writer w;
+            wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
+            wl_w_u32(&w, obj_id);
+            (void)wl_send_msg(c->fd, &w, -1);
+        }
+        return;
+    }
+
+    for (int i = 0; i < MAX_SURFACES; ++i) {
+        if (c->subsurface_ids[i] == obj_id && obj_id != 0U) {
+            if (opcode == WL_SUBSURFACE_DESTROY) {
+                c->subsurface_ids[i] = 0U;
+                struct wl_writer w;
+                wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
+                wl_w_u32(&w, obj_id);
+                (void)wl_send_msg(c->fd, &w, -1);
+            }
+            return;
+        }
     }
 
     if (obj_id == c->compositor_id && c->compositor_id != 0U) {
@@ -493,8 +586,31 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                     }
                 }
             }
+        } else if (opcode == WL_COMPOSITOR_CREATE_REGION) {
+            uint32_t reg_id = 0U;
+            if (wl_r_u32(&r, &reg_id) == 0) {
+                for (int i = 0; i < MAX_REGIONS; ++i) {
+                    if (c->region_ids[i] == 0U) {
+                        c->region_ids[i] = reg_id;
+                        break;
+                    }
+                }
+            }
         }
         return;
+    }
+
+    for (int i = 0; i < MAX_REGIONS; ++i) {
+        if (c->region_ids[i] == obj_id && obj_id != 0U) {
+            if (opcode == WL_REGION_DESTROY) {
+                c->region_ids[i] = 0U;
+                struct wl_writer w;
+                wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
+                wl_w_u32(&w, obj_id);
+                (void)wl_send_msg(c->fd, &w, -1);
+            }
+            return;
+        }
     }
 
     if (obj_id == c->shm_id && c->shm_id != 0U) {
@@ -586,6 +702,10 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
             }
         } else if (opcode == XDG_SURFACE_DESTROY) {
             memset(xdg_surf, 0, sizeof(*xdg_surf));
+            struct wl_writer w;
+            wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
+            wl_w_u32(&w, obj_id);
+            (void)wl_send_msg(c->fd, &w, -1);
         }
         return;
     }
@@ -594,6 +714,10 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
     if (xdg_top != NULL) {
         if (opcode == XDG_TOPLEVEL_DESTROY) {
             xdg_top->toplevel_id = 0U;
+            struct wl_writer w;
+            wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
+            wl_w_u32(&w, obj_id);
+            (void)wl_send_msg(c->fd, &w, -1);
         }
         return;
     }
@@ -621,6 +745,19 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                     }
                 }
             }
+        } else if (opcode == WL_SHM_POOL_RESIZE) {
+            int32_t new_size = 0;
+            if (wl_r_i32(&r, &new_size) == 0 && new_size > 0 && (size_t)new_size > pool->size &&
+                pool->fd >= 0) {
+                void* mapped = mmap(NULL, (size_t)new_size, PROT_READ, MAP_SHARED, pool->fd, 0);
+                if (mapped != MAP_FAILED) {
+                    if (pool->map != NULL) {
+                        munmap(pool->map, pool->size);
+                    }
+                    pool->map = (uint8_t*)mapped;
+                    pool->size = (size_t)new_size;
+                }
+            }
         } else if (opcode == WL_SHM_POOL_DESTROY) {
             if (pool->map != NULL) {
                 munmap(pool->map, pool->size);
@@ -630,6 +767,10 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
             }
             memset(pool, 0, sizeof(*pool));
             pool->fd = -1;
+            struct wl_writer w;
+            wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
+            wl_w_u32(&w, obj_id);
+            (void)wl_send_msg(c->fd, &w, -1);
         }
         return;
     }
@@ -638,6 +779,10 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
     if (buf != NULL) {
         if (opcode == WL_BUFFER_DESTROY) {
             memset(buf, 0, sizeof(*buf));
+            struct wl_writer w;
+            wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
+            wl_w_u32(&w, obj_id);
+            (void)wl_send_msg(c->fd, &w, -1);
         }
         return;
     }
@@ -709,6 +854,10 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
             fflush(stdout);
         } else if (opcode == WL_SURFACE_DESTROY) {
             memset(surf, 0, sizeof(*surf));
+            struct wl_writer w;
+            wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
+            wl_w_u32(&w, obj_id);
+            (void)wl_send_msg(c->fd, &w, -1);
         }
     }
 }
@@ -1003,7 +1152,7 @@ int main(int argc, char** argv) {
     signal(SIGHUP, on_signal);
     signal(SIGPIPE, SIG_IGN);
 
-    struct compositor comp;
+    static struct compositor comp;
     memset(&comp, 0, sizeof(comp));
     comp.epoll_fd = -1;
     comp.listen_fd = -1;

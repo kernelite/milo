@@ -28,6 +28,7 @@ struct FileOperations {
     int16_t (*poll)(File* file, int16_t events){nullptr};
     int32_t (*mmap)(File* file, Kernel::MM::AddressSpace& as, uintptr_t vaddr, size_t length,
                     HAL::PageFlags page_flags, uint64_t file_offset){nullptr};
+    uint64_t (*event_epoch)(File* file){nullptr};
 };
 
 class File final : public Kernel::Core::KernelHandle {
@@ -94,6 +95,9 @@ class File final : public Kernel::Core::KernelHandle {
 
     [[nodiscard]] constexpr void* get_private_data() const noexcept { return m_private_data; }
     constexpr void set_private_data(void* new_data) noexcept { m_private_data = new_data; }
+    [[nodiscard]] const void* poll_key() const noexcept override {
+        return (m_private_data != nullptr) ? m_private_data : static_cast<const void*>(this);
+    }
 
     [[nodiscard]] constexpr uint32_t get_refcount() const noexcept { return m_refcount; }
     constexpr void set_refcount(uint32_t new_refcount) noexcept { m_refcount = new_refcount; }
@@ -109,6 +113,7 @@ class File final : public Kernel::Core::KernelHandle {
     [[nodiscard]] int64_t seek_raw(int64_t offset, int32_t whence) noexcept override;
     [[nodiscard]] int32_t ioctl(uint64_t request, uint64_t arg) noexcept override;
     [[nodiscard]] int16_t poll(int16_t events) noexcept override;
+    [[nodiscard]] uint64_t event_epoch() noexcept override;
     [[nodiscard]] int32_t readdir(DirEntryInfo* out_entry) noexcept;
     [[nodiscard]] int32_t fsync(int32_t datasync = 0) noexcept override;
     [[nodiscard]] int32_t mmap(Kernel::MM::AddressSpace& as, uintptr_t vaddr, size_t length,

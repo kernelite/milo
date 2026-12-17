@@ -450,13 +450,7 @@ int64_t vfs_exec_binary_reader(const char* path, size_t page_size, uintptr_t& ou
 
     const auto file_size = static_cast<size_t>(exec_file->get_inode()->get_size());
     const size_t num_pages = (file_size + page_size - 1U) / page_size;
-    if (file_size > 1000000U) {
-        Kernel::Log::warn("vfs_exec", "alloc_frames {} pages ({} bytes)", num_pages, file_size);
-    }
     const uintptr_t buf_paddr = Kernel::MM::alloc_frames(num_pages);
-    if (file_size > 1000000U) {
-        Kernel::Log::warn("vfs_exec", "alloc_frames ok paddr={:x}", buf_paddr);
-    }
     if (buf_paddr == 0U) {
         (void)vfs_close(exec_file);
         return Kernel::UAPI::ERR_ENOMEM;
@@ -464,26 +458,16 @@ int64_t vfs_exec_binary_reader(const char* path, size_t page_size, uintptr_t& ou
 
     auto* const dst = reinterpret_cast<uint8_t*>(Kernel::MM::phys_to_virt(buf_paddr));
     size_t total = 0U;
-    size_t next_log = 32U * 1024U * 1024U;
-    size_t iters = 0U;
     while (total < file_size) {
         const size_t remaining = file_size - total;
         const size_t chunk = (remaining > 1024U * 1024U) ? (1024U * 1024U) : remaining;
         const int64_t nread = vfs_read(exec_file, dst + total, chunk);
-        if (file_size > 1000000U && iters < 3U) {
-            Kernel::Log::warn("vfs_exec", "iter={} nread={}", iters, nread);
-        }
-        ++iters;
         if (nread <= 0) {
             Kernel::MM::free_frames(buf_paddr, num_pages);
             (void)vfs_close(exec_file);
             return (nread < 0) ? nread : Kernel::UAPI::ERR_ENOEXEC;
         }
         total += static_cast<size_t>(nread);
-        if (file_size > 1000000U && total >= next_log) {
-            Kernel::Log::warn("vfs_exec", "read {} / {}", total, file_size);
-            next_log += 32U * 1024U * 1024U;
-        }
     }
     (void)vfs_close(exec_file);
 
@@ -817,6 +801,16 @@ int16_t File::poll(int16_t events) noexcept {
         revents |= static_cast<uint16_t>(event_mask & static_cast<uint16_t>(kPollOutMask));
     }
     return static_cast<int16_t>(revents);
+}
+
+uint64_t File::event_epoch() noexcept {
+    if (!m_active || m_inode == nullptr) {
+        return 0ULL;
+    }
+    if (m_f_ops != nullptr && m_f_ops->event_epoch != nullptr) {
+        return m_f_ops->event_epoch(this);
+    }
+    return 0ULL;
 }
 
 int32_t File::readdir(DirEntryInfo* out_entry) noexcept {

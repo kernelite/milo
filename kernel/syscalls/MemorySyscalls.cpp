@@ -117,7 +117,8 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
     bool direct_mmap = false;
 
     if (is_anon) {
-        if (static_cast<int64_t>(raw_fd) != -1 || offset != 0U) {
+        // Linux ignores fd when MAP_ANONYMOUS is set; only offset must be zero.
+        if (offset != 0U) {
             return ERR_EINVAL;
         }
     } else {
@@ -380,6 +381,9 @@ int64_t sys_mprotect(uintptr_t addr, uint64_t length, uint64_t prot) noexcept {
             const HAL::PageFlags final_dz =
                 (page_flags == HAL::PageFlags::None) ? HAL::PageFlags::User : page_flags;
             (void)proc->address_space().map_demand_zero(page_vaddr, final_dz);
+        } else {
+            // Re-protecting a previously PROT_NONE mapped L3 page where AP_USER_BIT was cleared.
+            (void)proc->address_space().protect_user_page(page_vaddr, page_flags);
         }
     }
 
