@@ -391,7 +391,13 @@ class Ext2Filesystem final {
     }
 
     [[nodiscard]] int32_t read_block(uint64_t block_no, void* dst) const noexcept {
-        if (!m_active || m_dev == nullptr || dst == nullptr || block_no >= total_blocks()) {
+        return read_blocks(block_no, 1U, dst);
+    }
+
+    [[nodiscard]] int32_t read_blocks(uint64_t block_no, size_t block_count,
+                                      void* dst) const noexcept {
+        if (!m_active || m_dev == nullptr || dst == nullptr || block_count == 0U ||
+            block_no >= total_blocks() || block_count > (total_blocks() - block_no)) {
             return kEio;
         }
         const size_t sec_size = m_dev->sector_size();
@@ -400,7 +406,8 @@ class Ext2Filesystem final {
         }
         const size_t sectors_per_block = m_block_size / sec_size;
         const uint64_t start_lba = block_no * sectors_per_block;
-        return (m_dev->read_sectors(start_lba, sectors_per_block, dst) == 0) ? kOk : kEio;
+        return (m_dev->read_sectors(start_lba, sectors_per_block * block_count, dst) == 0) ? kOk
+                                                                                           : kEio;
     }
 
     [[nodiscard]] int32_t write_block(uint64_t block_no, const void* src) const noexcept {
@@ -611,10 +618,13 @@ class Ext2Filesystem final {
     }
 
     [[nodiscard]] int32_t extent_lookup(const Ext2DiskInode& disk_inode, uint32_t logical_blk,
-                                        uint64_t& out_phys_blk,
-                                        bool& out_unwritten) const noexcept {
+                                        uint64_t& out_phys_blk, bool& out_unwritten,
+                                        uint32_t* out_contig_blocks = nullptr) const noexcept {
         out_phys_blk = 0U;
         out_unwritten = false;
+        if (out_contig_blocks != nullptr) {
+            *out_contig_blocks = 0U;
+        }
 
         Ext4ExtentHeader hdr{};
         std::memcpy(&hdr, disk_inode.i_block, sizeof(hdr));
@@ -676,6 +686,10 @@ class Ext2Filesystem final {
                 static_cast<uint64_t>(logical_blk) < static_cast<uint64_t>(ext.ee_block) + len) {
                 out_phys_blk = extent_pblk(ext) + (logical_blk - ext.ee_block);
                 out_unwritten = extent_is_unwritten(ext);
+                if (out_contig_blocks != nullptr) {
+                    *out_contig_blocks = static_cast<uint32_t>(
+                        (static_cast<uint64_t>(ext.ee_block) + len) - logical_blk);
+                }
                 return kOk;
             }
         }
@@ -2821,6 +2835,29 @@ int64_t ext2_read(File* file, void* buf, size_t count, uint64_t* offset) noexcep
         const size_t boff = static_cast<size_t>(*offset % blk_sz);
         const size_t brem = blk_sz - boff;
         const size_t rem = to_read - total_read;
+
+        if ((disk.i_flags & kExt4ExtentsFl) != 0U && boff == 0U && rem >= blk_sz) {
+            uint64_t pblk = 0U;
+            bool unwritten = false;
+            uint32_t contig = 0U;
+            const int32_t lrc = fs->extent_lookup(disk, lblk, pblk, unwritten, &contig);
+            if (lrc != kOk) {
+                return (total_read > 0U) ? static_cast<int64_t>(total_read) : lrc;
+            }
+            if (!unwritten && pblk != 0U && contig > 1U) {
+                const size_t max_blocks = rem / blk_sz;
+                const size_t run_blocks = (contig < max_blocks) ? contig : max_blocks;
+                const int32_t run_rc = fs->read_blocks(pblk, run_blocks, dst + total_read);
+                if (run_rc != kOk) {
+                    return (total_read > 0U) ? static_cast<int64_t>(total_read) : run_rc;
+                }
+                const size_t run_bytes = run_blocks * blk_sz;
+                *offset += run_bytes;
+                total_read += run_bytes;
+                continue;
+            }
+        }
+
         const size_t chunk = (rem < brem) ? rem : brem;
 
         uint64_t pblk = 0U;

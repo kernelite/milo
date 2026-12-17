@@ -3,6 +3,7 @@
 
 #include "fs/Vfs.hpp"
 
+#include "core/log.hpp"
 #include "ipc/Inotify.hpp"
 #include "ipc/ServiceRegistry.hpp"
 #include "mm/heap.hpp"
@@ -458,7 +459,9 @@ int64_t vfs_exec_binary_reader(const char* path, size_t page_size, uintptr_t& ou
     auto* const dst = reinterpret_cast<uint8_t*>(Kernel::MM::phys_to_virt(buf_paddr));
     size_t total = 0U;
     while (total < file_size) {
-        const int64_t nread = vfs_read(exec_file, dst + total, file_size - total);
+        const size_t remaining = file_size - total;
+        const size_t chunk = (remaining > 1024U * 1024U) ? (1024U * 1024U) : remaining;
+        const int64_t nread = vfs_read(exec_file, dst + total, chunk);
         if (nread <= 0) {
             Kernel::MM::free_frames(buf_paddr, num_pages);
             (void)vfs_close(exec_file);
@@ -798,6 +801,16 @@ int16_t File::poll(int16_t events) noexcept {
         revents |= static_cast<uint16_t>(event_mask & static_cast<uint16_t>(kPollOutMask));
     }
     return static_cast<int16_t>(revents);
+}
+
+uint64_t File::event_epoch() noexcept {
+    if (!m_active || m_inode == nullptr) {
+        return 0ULL;
+    }
+    if (m_f_ops != nullptr && m_f_ops->event_epoch != nullptr) {
+        return m_f_ops->event_epoch(this);
+    }
+    return 0ULL;
 }
 
 int32_t File::readdir(DirEntryInfo* out_entry) noexcept {

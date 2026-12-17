@@ -46,8 +46,9 @@ constexpr uint64_t DESC_SHARED = 1ULL << 57U;
 constexpr uint64_t PTE_DZ_FLAGS_SHIFT = 8U;
 constexpr uint64_t PTE_DZ_FLAGS_MASK = 0xFFULL << PTE_DZ_FLAGS_SHIFT;
 
-constexpr uintptr_t USER_SPACE_MAX_VA = 0x0000000100000000ULL; // 4 GiB (L1 entries 0, 2, 3)
-constexpr size_t USER_L1_SLOTS = 4U;
+constexpr uintptr_t USER_SPACE_MAX_VA =
+    0x0000008000000000ULL; // 512 GiB (all 512 L1 entries in L0[0])
+constexpr size_t USER_L1_SLOTS = 512U;
 constexpr size_t KERNEL_RAM_L1_IDX = 1U; // 0x40000000..0x7FFFFFFF (identity kernel RAM)
 constexpr size_t UART_L2_IDX = (0x09000000ULL >> 21U) & 0x1FFU;
 
@@ -461,9 +462,12 @@ void init_mmu(uintptr_t ttbr0_base, uintptr_t ttbr1_base) {
 
     uint64_t sctlr = 0ULL;
     asm volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
-    sctlr |= (1ULL << 0U);
-    sctlr |= (1ULL << 2U);
-    sctlr |= (1ULL << 12U);
+    sctlr |= (1ULL << 0U);  // M: enable MMU
+    sctlr |= (1ULL << 2U);  // C: data cache
+    sctlr |= (1ULL << 12U); // I: instruction cache
+    sctlr |= (1ULL << 14U); // DZE: allow EL0 DC ZVA
+    sctlr |= (1ULL << 15U); // UCT: allow EL0 CTR_EL0
+    sctlr |= (1ULL << 26U); // UCI: allow EL0 IC IVAU / DC CVAU
     sctlr &= ~(1ULL << 1U);
     sctlr &= ~(1ULL << 3U);
     sctlr &= ~(1ULL << 4U);
@@ -650,9 +654,10 @@ uintptr_t AddressSpaceBackend::create_root() noexcept {
         const auto* const k_l1 =
             reinterpret_cast<const uint64_t*>(Kernel::MM::phys_to_virt(k_l0[0] & TABLE_ADDR_MASK));
 
-        for (size_t i = 1U; i < PAGE_ENTRY_COUNT; ++i) {
-            new_l1[i] = k_l1[i];
-        }
+        // Share only the kernel-image L1 slot (0x40000000..0x7FFFFFFF) in user TTBR0.
+        // L1 slots 2..511 belong to user VA space (high PIE / mmap arenas), while kernel
+        // accesses to all physical RAM go through TTBR1 (phys_to_virt).
+        new_l1[KERNEL_RAM_L1_IDX] = k_l1[KERNEL_RAM_L1_IDX];
 
         const uintptr_t l2_phys = allocate_zeroed_table();
         if (l2_phys != 0U) {
@@ -892,7 +897,7 @@ void AddressSpaceBackend::destroy_root(uintptr_t root_paddr) noexcept {
                 if (i1 == 0U && i2 == UART_L2_IDX) {
                     continue;
                 }
-                if ((lvl2[i2] & 1U) != 0U) {
+                if ((lvl2[i2] & DESC_TYPE_TABLE) == DESC_TYPE_TABLE) {
                     const uintptr_t l3_paddr = lvl2[i2] & TABLE_ADDR_MASK;
                     auto* const lvl3 =
                         reinterpret_cast<uint64_t*>(Kernel::MM::phys_to_virt(l3_paddr));
@@ -963,7 +968,8 @@ bool AddressSpaceBackend::clone_user_space(uintptr_t src_root, uintptr_t dst_roo
         auto* const dst_l2 = reinterpret_cast<uint64_t*>(Kernel::MM::phys_to_virt(dst_l2_paddr));
 
         for (size_t i2 = 0U; i2 < PAGE_ENTRY_COUNT; ++i2) {
-            if ((i1 == 0U && i2 == UART_L2_IDX) || (src_l2[i2] & 1U) == 0U) {
+            if ((i1 == 0U && i2 == UART_L2_IDX) ||
+                (src_l2[i2] & DESC_TYPE_TABLE) != DESC_TYPE_TABLE) {
                 continue;
             }
 
@@ -1077,8 +1083,13 @@ bool AddressSpaceBackend::protect_user_page(uintptr_t root_paddr, uintptr_t vadd
     const bool is_user = HAL::has_flag(flags, HAL::PageFlags::User);
     const bool is_exec = HAL::has_flag(flags, HAL::PageFlags::Execute);
 
-    uint64_t ap_bits = 0ULL;
     if (!is_write) {
+        l3_desc &= ~DESC_COW;
+    }
+
+    const bool keep_cow_ro = is_write && ((l3_desc & DESC_COW) != 0ULL);
+    uint64_t ap_bits = 0ULL;
+    if (!is_write || keep_cow_ro) {
         ap_bits = is_user ? 0x3ULL : 0x2ULL;
     } else {
         ap_bits = is_user ? 0x1ULL : 0x0ULL;
@@ -1106,6 +1117,60 @@ bool AddressSpaceBackend::protect_user_page(uintptr_t root_paddr, uintptr_t vadd
                  "isb" ::"r"(vaddr >> 12U)
                  : "memory");
     return true;
+}
+
+uintptr_t AddressSpaceBackend::next_mapped_vaddr(uintptr_t root_paddr, uintptr_t start_vaddr,
+                                                 uintptr_t end_vaddr) noexcept {
+    if (root_paddr == 0U || start_vaddr >= end_vaddr) {
+        return end_vaddr;
+    }
+    const uintptr_t clamped_end = (end_vaddr > USER_SPACE_MAX_VA) ? USER_SPACE_MAX_VA : end_vaddr;
+    uintptr_t vaddr = align_down_page(start_vaddr);
+    if (vaddr >= clamped_end) {
+        return end_vaddr;
+    }
+
+    const auto* const l0_table =
+        reinterpret_cast<const uint64_t*>(Kernel::MM::phys_to_virt(root_paddr));
+
+    while (vaddr < clamped_end) {
+        const size_t l0_idx = (vaddr >> 39U) & 0x1FFU;
+        const uint64_t l0_desc = l0_table[l0_idx];
+        if ((l0_desc & DESC_TYPE_TABLE) != DESC_TYPE_TABLE) {
+            const uintptr_t next = ((vaddr >> 39U) + 1ULL) << 39U;
+            vaddr = (next > vaddr) ? next : clamped_end;
+            continue;
+        }
+
+        const auto* const l1_table =
+            reinterpret_cast<const uint64_t*>(Kernel::MM::phys_to_virt(l0_desc & TABLE_ADDR_MASK));
+        const size_t l1_idx = (vaddr >> 30U) & 0x1FFU;
+        const uint64_t l1_desc = l1_table[l1_idx];
+        if (l1_idx == KERNEL_RAM_L1_IDX || (l1_desc & DESC_TYPE_TABLE) != DESC_TYPE_TABLE) {
+            vaddr = ((vaddr >> 30U) + 1ULL) << 30U;
+            continue;
+        }
+
+        const auto* const l2_table =
+            reinterpret_cast<const uint64_t*>(Kernel::MM::phys_to_virt(l1_desc & TABLE_ADDR_MASK));
+        const size_t l2_idx = (vaddr >> 21U) & 0x1FFU;
+        const uint64_t l2_desc = l2_table[l2_idx];
+        if ((l2_desc & DESC_TYPE_TABLE) != DESC_TYPE_TABLE) {
+            vaddr = ((vaddr >> 21U) + 1ULL) << 21U;
+            continue;
+        }
+
+        const auto* const l3_table =
+            reinterpret_cast<const uint64_t*>(Kernel::MM::phys_to_virt(l2_desc & TABLE_ADDR_MASK));
+        const size_t l3_idx = (vaddr >> 12U) & 0x1FFU;
+        for (size_t i3 = l3_idx; i3 < 512U && vaddr < clamped_end; ++i3) {
+            if (l3_table[i3] != 0ULL) {
+                return vaddr;
+            }
+            vaddr += Arch::AArch64::PAGE_SIZE;
+        }
+    }
+    return end_vaddr;
 }
 
 } // namespace HAL

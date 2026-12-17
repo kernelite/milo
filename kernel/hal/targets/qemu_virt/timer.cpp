@@ -24,6 +24,11 @@ void GenericTimer::init(uint32_t freq_hz) noexcept {
     reload();
     // Enable EL1 physical timer (ENABLE=1, IMASK=0)
     asm volatile("msr cntp_ctl_el0, %0\n\tisb" ::"r"(1ULL) : "memory");
+    // Permit EL0 reads of CNTFRQ_EL0, CNTPCT_EL0, and CNTVCT_EL0 (matches Linux AArch64 ABI).
+    uint64_t cntkctl = 0ULL;
+    asm volatile("mrs %0, cntkctl_el1" : "=r"(cntkctl));
+    cntkctl |= (1ULL << 0U) | (1ULL << 1U); // EL0PCTEN | EL0VCTEN
+    asm volatile("msr cntkctl_el1, %0\n\tisb" ::"r"(cntkctl) : "memory");
 }
 
 void GenericTimer::disable() noexcept {

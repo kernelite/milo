@@ -42,13 +42,7 @@ SyscallDomainHandler socket_syscall_handler() noexcept {
 }
 
 void wait_for_event_or_tick() noexcept {
-    auto& cpu = HAL::get_cpu();
-    Kernel::Scheduler::yield();
-    cpu.enable_interrupts();
-    if (!Kernel::Scheduler::has_ready_processes()) {
-        cpu.halt();
-    }
-    cpu.disable_interrupts();
+    Kernel::Scheduler::sleep_for_poll();
 }
 
 Kernel::Time::Duration monotonic_now() noexcept {
@@ -220,7 +214,9 @@ void unmap_and_free_range(Kernel::MM::AddressSpace& adrsp, uintptr_t start_vaddr
                           uintptr_t end_vaddr, size_t page_size) noexcept {
     const uintptr_t page_mask = page_size - 1U;
 
-    for (uintptr_t page_vaddr = start_vaddr; page_vaddr < end_vaddr; page_vaddr += page_size) {
+    for (uintptr_t page_vaddr = adrsp.next_mapped_vaddr(start_vaddr, end_vaddr);
+         page_vaddr < end_vaddr;
+         page_vaddr = adrsp.next_mapped_vaddr(page_vaddr + page_size, end_vaddr)) {
         uintptr_t out_paddr = 0U;
         HAL::PageFlags out_flags = HAL::PageFlags::None;
         if (adrsp.query_user_page(page_vaddr, out_paddr, out_flags)) {

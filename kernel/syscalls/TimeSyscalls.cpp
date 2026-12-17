@@ -107,6 +107,10 @@ int64_t sys_nanosleep(uintptr_t user_req, uintptr_t user_rem) noexcept {
     const uint64_t freq = HAL::Platform::timer_frequency_hz();
     const uint64_t start_ticks = HAL::Platform::timer_counter_ticks();
     const uint64_t wait_ticks = req_duration.to_timer_ticks(freq);
+    const uint64_t deadline_ns =
+        (freq > 0ULL)
+            ? Kernel::Time::Duration::from_ticks(start_ticks + wait_ticks, freq).nanoseconds()
+            : 0ULL;
 
     while (true) {
         const uint64_t now_ticks = HAL::Platform::timer_counter_ticks();
@@ -128,7 +132,7 @@ int64_t sys_nanosleep(uintptr_t user_req, uintptr_t user_rem) noexcept {
             return ERR_EINTR;
         }
 
-        wait_for_event_or_tick();
+        Kernel::Scheduler::sleep_until_ns(deadline_ns);
     }
 
     if (user_rem != 0U) {

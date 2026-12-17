@@ -34,6 +34,12 @@
 
 /* wl_compositor requests */
 #define WL_COMPOSITOR_CREATE_SURFACE 0U
+#define WL_COMPOSITOR_CREATE_REGION 1U
+
+/* wl_region requests */
+#define WL_REGION_DESTROY 0U
+#define WL_REGION_ADD 1U
+#define WL_REGION_SUBTRACT 2U
 
 /* wl_shm requests / events & pixel formats */
 #define WL_SHM_CREATE_POOL 0U
@@ -50,13 +56,15 @@
 #define WL_BUFFER_DESTROY 0U
 #define WL_BUFFER_EVENT_RELEASE 0U
 
-/* wl_surface requests */
+/* wl_surface requests / events */
 #define WL_SURFACE_DESTROY 0U
 #define WL_SURFACE_ATTACH 1U
 #define WL_SURFACE_DAMAGE 2U
 #define WL_SURFACE_FRAME 3U
 #define WL_SURFACE_COMMIT 6U
 #define WL_SURFACE_DAMAGE_BUFFER 9U
+#define WL_SURFACE_EVENT_ENTER 0U
+#define WL_SURFACE_EVENT_LEAVE 1U
 
 /* xdg_wm_base requests / events */
 #define XDG_WM_BASE_DESTROY 0U
@@ -99,11 +107,28 @@
 #define WL_KEYBOARD_EVENT_LEAVE 2U
 #define WL_KEYBOARD_EVENT_KEY 3U
 
+/* wl_output requests / events */
+#define WL_OUTPUT_RELEASE 0U
+#define WL_OUTPUT_EVENT_GEOMETRY 0U
+#define WL_OUTPUT_EVENT_MODE 1U
+#define WL_OUTPUT_EVENT_DONE 2U
+#define WL_OUTPUT_EVENT_SCALE 3U
+#define WL_OUTPUT_MODE_CURRENT 1U
+#define WL_OUTPUT_MODE_PREFERRED 2U
+
+/* wl_subcompositor / wl_subsurface requests */
+#define WL_SUBCOMPOSITOR_DESTROY 0U
+#define WL_SUBCOMPOSITOR_GET_SUBSURFACE 1U
+#define WL_SUBSURFACE_DESTROY 0U
+#define WL_SUBSURFACE_SET_POSITION 1U
+
 /* Global advertisement names */
 #define WL_GLOBAL_COMPOSITOR 1U
 #define WL_GLOBAL_SHM 2U
 #define WL_GLOBAL_SEAT 3U
 #define WL_GLOBAL_XDG_WM_BASE 4U
+#define WL_GLOBAL_OUTPUT 5U
+#define WL_GLOBAL_SUBCOMPOSITOR 6U
 
 #define WL_MSG_HEADER_BYTES 8U
 #define WL_MAX_MSG_BYTES 512U

@@ -63,7 +63,8 @@ const char* address_space_error_str(AddressSpaceError error) noexcept;
 
 class AddressSpace {
   public:
-    static constexpr size_t MAX_VMAS = 256U;
+    static constexpr size_t MAX_VMAS = 4096U;
+    static constexpr size_t VMA_TABLE_PAGES = 64U;
 
     constexpr AddressSpace() noexcept = default;
     explicit constexpr AddressSpace(uintptr_t root_paddr) noexcept : m_root_paddr(root_paddr) {}
@@ -131,6 +132,12 @@ class AddressSpace {
 
     static bool query_pte_flags(uintptr_t root_paddr, uintptr_t vaddr,
                                 uint64_t& out_raw_pte) noexcept;
+
+    [[nodiscard]] uintptr_t next_mapped_vaddr(uintptr_t start_vaddr,
+                                              uintptr_t end_vaddr) const noexcept;
+
+    [[nodiscard]] static uintptr_t next_mapped_vaddr(uintptr_t root_paddr, uintptr_t start_vaddr,
+                                                     uintptr_t end_vaddr) noexcept;
 
     bool query_demand_zero_page(uintptr_t vaddr, HAL::PageFlags& out_expected_flags) const noexcept;
 

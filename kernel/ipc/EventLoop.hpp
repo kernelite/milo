@@ -17,7 +17,7 @@ class Process;
 
 namespace Kernel::IPC {
 
-inline constexpr size_t kEpollMaxWatches = 64U;
+inline constexpr size_t kEpollMaxWatches = 256U;
 
 class EventFd final {
   public:
@@ -35,6 +35,9 @@ class EventFd final {
     [[nodiscard]] int64_t read_value(uint64_t& out_val, bool nonblock) noexcept;
     [[nodiscard]] int64_t write_value(uint64_t add_val, bool nonblock) noexcept;
     [[nodiscard]] int16_t poll(int16_t events) const noexcept;
+    [[nodiscard]] uint64_t event_epoch() const noexcept {
+        return m_event_epoch.load(std::memory_order_acquire);
+    }
 
     [[nodiscard]] static int32_t create_handle(uint64_t initval, uint32_t open_flags,
                                                bool semaphore,
@@ -42,6 +45,7 @@ class EventFd final {
 
   private:
     std::atomic<uint32_t> m_refs{1U};
+    std::atomic<uint64_t> m_event_epoch{1ULL};
     uint64_t m_counter{0ULL};
     bool m_semaphore{false};
     Process::WaitQueue m_read_wq;
@@ -67,6 +71,9 @@ class TimerFd final {
     void gettime(linux_itimerspec& out_spec) noexcept;
     [[nodiscard]] int64_t read_expirations(uint64_t& out_count, bool nonblock) noexcept;
     [[nodiscard]] int16_t poll(int16_t events) noexcept;
+    [[nodiscard]] uint64_t event_epoch() const noexcept {
+        return m_event_epoch.load(std::memory_order_acquire);
+    }
 
     [[nodiscard]] static int32_t create_handle(int32_t clockid, uint32_t open_flags,
                                                Kernel::Core::KernelHandle** out_handle) noexcept;
@@ -76,6 +83,7 @@ class TimerFd final {
     void advance_locked(uint64_t now_ns) noexcept;
 
     std::atomic<uint32_t> m_refs{1U};
+    std::atomic<uint64_t> m_event_epoch{1ULL};
     int32_t m_clockid{1};
     bool m_armed{false};
     uint64_t m_next_expiry_ns{0ULL};
@@ -102,6 +110,7 @@ class EpollInstance final {
     [[nodiscard]] int32_t poll_ready(Kernel::Process::Process& proc, linux_epoll_event* out_events,
                                      size_t max_events) noexcept;
     [[nodiscard]] int16_t poll(int16_t events) noexcept;
+    [[nodiscard]] bool watches_poll_key(const void* key) const noexcept;
 
     [[nodiscard]] static int32_t create_handle(Kernel::Core::KernelHandle** out_handle) noexcept;
     [[nodiscard]] static EpollInstance* from_handle(Kernel::Core::KernelHandle* handle) noexcept;
@@ -112,13 +121,16 @@ class EpollInstance final {
         bool armed{true};
         int32_t fd{-1};
         const Kernel::Core::KernelHandle* handle{nullptr};
+        const void* poll_key{nullptr};
         uint64_t generation{0ULL};
         uint32_t events{0U};
         uint32_t last_ready{0U};
+        uint64_t last_epoch{0ULL};
         uint64_t data{0ULL};
     };
 
     std::atomic<uint32_t> m_refs{1U};
+    size_t m_active_hi{0U};
     WatchEntry m_watches[kEpollMaxWatches]{};
 };
 

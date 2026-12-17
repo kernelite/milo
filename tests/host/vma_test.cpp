@@ -293,9 +293,10 @@ TEST_CASE("sys_mmap edge cases: closing fd, MAP_FIXED overwrite, overflow, and l
     REQUIRE(map_a_ret > 0);
     const auto addr_a = static_cast<uintptr_t>(map_a_ret);
 
-    // Lazy mapping: 4 PFA frames are used for the VMA table; no L3 PTEs are mapped yet
+    // Lazy mapping: VMA_TABLE_PAGES PFA frames are used for the VMA table; no L3 PTEs are mapped
+    // yet
     const size_t free_with_vma_table = Kernel::MM::pfa_free_pages_count();
-    CHECK(free_with_vma_table == free_before_mmap - 4U);
+    CHECK(free_with_vma_table == free_before_mmap - Kernel::MM::AddressSpace::VMA_TABLE_PAGES);
     uintptr_t dummy_paddr = 0U;
     HAL::PageFlags dummy_flags = HAL::PageFlags::None;
     CHECK_FALSE(proc->address_space().query_user_page(addr_a, dummy_paddr, dummy_flags));
@@ -441,9 +442,12 @@ TEST_CASE("sys_mmap, sys_munmap, and sys_mprotect lifecycle, permissions, and fi
     CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ | 0x8ULL,
                                      Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS,
                                      static_cast<uint64_t>(-1), 0ULL) == Kernel::UAPI::ERR_EINVAL);
-    CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ,
-                                     Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS, 0ULL,
-                                     0ULL) == Kernel::UAPI::ERR_EINVAL);
+    // Linux ignores fd when MAP_ANONYMOUS is set (e.g. Chromium GWP-ASan passes fd=0).
+    const int64_t anon_fd0_ret = Kernel::Syscalls::sys_mmap(
+        0U, 4096U, Kernel::UAPI::PROT_READ, Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS,
+        0ULL, 0ULL);
+    REQUIRE(anon_fd0_ret > 0);
+    CHECK(Kernel::Syscalls::sys_munmap(static_cast<uintptr_t>(anon_fd0_ret), 4096U) == 0);
     CHECK(Kernel::Syscalls::sys_mmap(0U, 4096U, Kernel::UAPI::PROT_READ,
                                      Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS,
                                      static_cast<uint64_t>(-1),

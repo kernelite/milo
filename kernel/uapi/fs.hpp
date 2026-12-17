@@ -41,6 +41,14 @@
 #undef F_OFD_SETLKW
 #undef F_UNLCK
 #undef F_DUPFD_CLOEXEC
+#undef F_ADD_SEALS
+#undef F_GET_SEALS
+#undef F_SEAL_SEAL
+#undef F_SEAL_SHRINK
+#undef F_SEAL_GROW
+#undef F_SEAL_WRITE
+#undef F_SEAL_FUTURE_WRITE
+#undef F_SEAL_EXEC
 #undef SEEK_SET
 #undef SEEK_CUR
 #undef SEEK_END
@@ -55,6 +63,8 @@
 #undef UIO_MAXIOV
 #undef MFD_CLOEXEC
 #undef MFD_ALLOW_SEALING
+#undef MFD_NOEXEC_SEAL
+#undef MFD_EXEC
 #undef RWF_HIPRI
 #undef RWF_DSYNC
 #undef RWF_SYNC
@@ -142,6 +152,8 @@ inline constexpr uint32_t MNT_DETACH = 2U;
 // memfd_create() flags
 inline constexpr uint32_t MFD_CLOEXEC = 0x0001U;
 inline constexpr uint32_t MFD_ALLOW_SEALING = 0x0002U;
+inline constexpr uint32_t MFD_NOEXEC_SEAL = 0x0008U;
+inline constexpr uint32_t MFD_EXEC = 0x0010U;
 
 // *at() directory descriptor & lookup flags
 inline constexpr int32_t AT_FDCWD = -100;
@@ -204,6 +216,14 @@ inline constexpr uint64_t F_OFD_SETLK = 37ULL;
 inline constexpr uint64_t F_OFD_SETLKW = 38ULL;
 inline constexpr int16_t F_UNLCK = 2;
 inline constexpr uint64_t F_DUPFD_CLOEXEC = 1030ULL;
+inline constexpr uint64_t F_ADD_SEALS = 1033ULL;
+inline constexpr uint64_t F_GET_SEALS = 1034ULL;
+inline constexpr uint32_t F_SEAL_SEAL = 0x0001U;
+inline constexpr uint32_t F_SEAL_SHRINK = 0x0002U;
+inline constexpr uint32_t F_SEAL_GROW = 0x0004U;
+inline constexpr uint32_t F_SEAL_WRITE = 0x0008U;
+inline constexpr uint32_t F_SEAL_FUTURE_WRITE = 0x0010U;
+inline constexpr uint32_t F_SEAL_EXEC = 0x0020U;
 inline constexpr uint64_t FD_CLOEXEC_BIT = 1ULL;
 
 // lseek() whence values

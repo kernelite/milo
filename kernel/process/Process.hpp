@@ -335,6 +335,13 @@ class Process {
     [[nodiscard]] constexpr uintptr_t clear_child_tid() const noexcept { return m_clear_child_tid; }
     constexpr void set_clear_child_tid(uintptr_t tidptr) noexcept { m_clear_child_tid = tidptr; }
 
+    [[nodiscard]] constexpr uint64_t sleep_deadline_ns() const noexcept {
+        return m_sleep_deadline_ns;
+    }
+    constexpr void set_sleep_deadline_ns(uint64_t deadline_ns) noexcept {
+        m_sleep_deadline_ns = deadline_ns;
+    }
+
     [[nodiscard]] constexpr uintptr_t robust_list_head() const noexcept {
         return m_robust_list_head;
     }
@@ -387,6 +394,8 @@ class Process {
 
     [[nodiscard]] constexpr WaitQueue* active_wait_queue() const noexcept { return m_active_wq; }
     constexpr void set_active_wait_queue(WaitQueue* wq) noexcept { m_active_wq = wq; }
+    [[nodiscard]] constexpr const void* poll_wait_ep() const noexcept { return m_poll_wait_ep; }
+    constexpr void set_poll_wait_ep(const void* ep) noexcept { m_poll_wait_ep = ep; }
     [[nodiscard]] constexpr Process* wq_next() const noexcept { return m_wq_next; }
     [[nodiscard]] constexpr Process* wq_prev() const noexcept { return m_wq_prev; }
     constexpr void set_wq_links(Process* prev_proc, Process* next_proc) noexcept {
@@ -475,6 +484,8 @@ class Process {
     Process* m_wq_next{nullptr};
     Process* m_wq_prev{nullptr};
     WaitQueue* m_active_wq{nullptr};
+    uint64_t m_sleep_deadline_ns{0ULL};
+    const void* m_poll_wait_ep{nullptr};
 };
 
 uint64_t last_cpu_ticks_for_pid(uint32_t pid) noexcept;

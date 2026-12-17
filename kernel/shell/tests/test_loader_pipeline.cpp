@@ -76,10 +76,13 @@ void cmd_test_loader_pipeline() noexcept {
     Kernel::Log::debug(kTestTag, "Simulating OOM condition on Segment 1 memsz...");
     const size_t pages_before_oom = Kernel::MM::pfa_allocated_pages_count();
 
-    phdrs[1].p_vaddr = 0x10000240ULL;
-    phdrs[1].p_paddr = 0x10000240ULL;
-    phdrs[1].p_memsz = 0x20000000ULL;
+    phdrs[1].p_vaddr = 0x80000240ULL;
+    phdrs[1].p_paddr = 0x80000240ULL;
+    phdrs[1].p_memsz = HAL::get_platform_info().ram_size + (16ULL * 1024ULL * 1024ULL);
     auto oom_res = Kernel::Loader::load_elf(test_elf_buf, sizeof(test_elf_buf));
+    if (oom_res.is_ok()) {
+        oom_res->address_space.destroy();
+    }
 
     assert_test(oom_res.is_err() && oom_res.error() == Kernel::Loader::ElfLoaderError::OutOfMemory,
                 "Loader detected OutOfMemory and aborted instantiation safely");
