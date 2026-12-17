@@ -110,6 +110,7 @@ class EpollInstance final {
     [[nodiscard]] int32_t poll_ready(Kernel::Process::Process& proc, linux_epoll_event* out_events,
                                      size_t max_events) noexcept;
     [[nodiscard]] int16_t poll(int16_t events) noexcept;
+    [[nodiscard]] bool watches_poll_key(const void* key) const noexcept;
 
     [[nodiscard]] static int32_t create_handle(Kernel::Core::KernelHandle** out_handle) noexcept;
     [[nodiscard]] static EpollInstance* from_handle(Kernel::Core::KernelHandle* handle) noexcept;
@@ -120,6 +121,7 @@ class EpollInstance final {
         bool armed{true};
         int32_t fd{-1};
         const Kernel::Core::KernelHandle* handle{nullptr};
+        const void* poll_key{nullptr};
         uint64_t generation{0ULL};
         uint32_t events{0U};
         uint32_t last_ready{0U};
@@ -128,6 +130,7 @@ class EpollInstance final {
     };
 
     std::atomic<uint32_t> m_refs{1U};
+    size_t m_active_hi{0U};
     WatchEntry m_watches[kEpollMaxWatches]{};
 };
 

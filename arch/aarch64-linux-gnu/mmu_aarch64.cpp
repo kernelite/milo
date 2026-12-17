@@ -1083,8 +1083,13 @@ bool AddressSpaceBackend::protect_user_page(uintptr_t root_paddr, uintptr_t vadd
     const bool is_user = HAL::has_flag(flags, HAL::PageFlags::User);
     const bool is_exec = HAL::has_flag(flags, HAL::PageFlags::Execute);
 
-    uint64_t ap_bits = 0ULL;
     if (!is_write) {
+        l3_desc &= ~DESC_COW;
+    }
+
+    const bool keep_cow_ro = is_write && ((l3_desc & DESC_COW) != 0ULL);
+    uint64_t ap_bits = 0ULL;
+    if (!is_write || keep_cow_ro) {
         ap_bits = is_user ? 0x3ULL : 0x2ULL;
     } else {
         ap_bits = is_user ? 0x1ULL : 0x0ULL;

@@ -2,6 +2,10 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "core/KernelHandle.hpp"
+#if defined(HOST_TEST) || MILO_ENABLE_VFS
+#include "fs/File.hpp"
+#include "fs/Inode.hpp"
+#endif
 #include "hal/console.hpp"
 #include "hal/platform.hpp"
 #include "ipc/Pipe.hpp"
@@ -209,6 +213,34 @@ int64_t sys_fcntl(uint64_t raw_fd, uint64_t cmd, uint64_t arg) noexcept {
             return ERR_EFAULT;
         }
         return 0;
+
+#if defined(HOST_TEST) || MILO_ENABLE_VFS
+    case F_GET_SEALS: {
+        auto* const file = Kernel::FS::File::from_handle(desc->handle());
+        if (file == nullptr || file->get_inode() == nullptr) {
+            return ERR_EINVAL;
+        }
+        return static_cast<int64_t>(file->get_inode()->memfd_seals());
+    }
+
+    case F_ADD_SEALS: {
+        auto* const file = Kernel::FS::File::from_handle(desc->handle());
+        if (file == nullptr || file->get_inode() == nullptr) {
+            return ERR_EINVAL;
+        }
+        constexpr uint64_t kValidSeals = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE |
+                                         F_SEAL_FUTURE_WRITE | F_SEAL_EXEC;
+        if ((arg & ~kValidSeals) != 0ULL) {
+            return ERR_EINVAL;
+        }
+        auto* const inode = file->get_inode();
+        if (!inode->allow_sealing() || (inode->memfd_seals() & F_SEAL_SEAL) != 0U) {
+            return ERR_EPERM;
+        }
+        inode->set_memfd_seals(inode->memfd_seals() | static_cast<uint32_t>(arg));
+        return 0;
+    }
+#endif
 
     default:
         return ERR_EINVAL;

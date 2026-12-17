@@ -7,6 +7,7 @@
 #include "hal/console.hpp"
 #include "hal/cpu.hpp"
 #include "hal/platform.hpp"
+#include "ipc/EventLoop.hpp"
 #include "mm/AddressSpace.hpp"
 #if !defined(MILO_ENABLE_AF_UNIX) || MILO_ENABLE_AF_UNIX
 #include "net/InetSocket.hpp"
@@ -163,16 +164,35 @@ void sleep_until_ns(uint64_t deadline_ns) noexcept {
     current->set_sleep_deadline_ns(0ULL);
 }
 
-void sleep_for_poll() noexcept {
+void sleep_for_poll(const void* poll_ep) noexcept {
     const Sync::IrqGuard irq_guard;
-    if (Process::Process::current() == nullptr) {
+    auto* const current = Process::Process::current();
+    if (current == nullptr) {
         return;
     }
+    current->set_poll_wait_ep(poll_ep);
     g_poll_wq.sleep();
+    current->set_poll_wait_ep(nullptr);
 }
 
 void wake_poll_waiters() noexcept {
     g_poll_wq.wake_all();
+}
+
+void wake_poll_waiters_for(const void* poll_key) noexcept {
+    if (poll_key == nullptr) {
+        g_poll_wq.wake_all();
+        return;
+    }
+    g_poll_wq.wake_if(
+        [](const Process::Process& proc, uint64_t key_bits) noexcept -> bool {
+            const auto* const ep = static_cast<const IPC::EpollInstance*>(proc.poll_wait_ep());
+            if (ep == nullptr) {
+                return true;
+            }
+            return ep->watches_poll_key(reinterpret_cast<const void*>(key_bits));
+        },
+        reinterpret_cast<uint64_t>(poll_key));
 }
 
 void wake_expired_timer_waiters(uint64_t now_ns) noexcept {

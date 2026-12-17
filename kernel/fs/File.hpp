@@ -95,6 +95,9 @@ class File final : public Kernel::Core::KernelHandle {
 
     [[nodiscard]] constexpr void* get_private_data() const noexcept { return m_private_data; }
     constexpr void set_private_data(void* new_data) noexcept { m_private_data = new_data; }
+    [[nodiscard]] const void* poll_key() const noexcept override {
+        return (m_private_data != nullptr) ? m_private_data : static_cast<const void*>(this);
+    }
 
     [[nodiscard]] constexpr uint32_t get_refcount() const noexcept { return m_refcount; }
     constexpr void set_refcount(uint32_t new_refcount) noexcept { m_refcount = new_refcount; }

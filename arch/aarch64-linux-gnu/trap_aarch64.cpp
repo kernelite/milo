@@ -111,6 +111,17 @@ void aarch64_handle_irq_exception(HAL::CpuContext* ctx) noexcept {
     if (irq == HAL::QemuVirt::TIMER_PPI_IRQ) {
         HAL::QemuVirt::GenericTimer::reload();
         HAL::QemuVirt::GicV2::end_of_interrupt(irq);
+        if (from_user) {
+            const uint64_t tk = Kernel::Scheduler::timer_ticks();
+            if (tk >= 4500ULL && tk <= 4600ULL && (tk % 10ULL) == 0ULL) {
+                const auto* const cur = Kernel::Process::Process::current();
+                if (cur != nullptr) {
+                    Kernel::Log::info("prof", "t={} pid={} comm={} elr={:x} lr={:x}", tk,
+                                      cur->pid(), cur->comm(), Kernel::Log::hex(arch_ctx->elr_el1),
+                                      Kernel::Log::hex(arch_ctx->x[30]));
+                }
+            }
+        }
         Kernel::Scheduler::on_timer_tick(from_user);
         return;
     }
@@ -316,6 +327,17 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
         if (ctx != nullptr) {
             HAL::get_cpu().set_single_step(*ctx, false);
             if (auto* const cur = Kernel::Process::Process::current(); cur != nullptr) {
+                const uint64_t trap_bit = 1ULL << (Kernel::Process::SIG_TRAP - 1U);
+                const bool blocked = (cur->signals().blocked() & trap_bit) != 0ULL;
+                const uint64_t handler = cur->signals().action(Kernel::Process::SIG_TRAP).handler;
+                if (eclass == 0x3CU && (blocked || handler == Kernel::Process::KERNEL_SIG_IGN)) {
+                    // Match Linux force_sig(SIGTRAP): a blocked or ignored EL0 BRK must
+                    // terminate instead of re-executing at the same ELR_EL1 indefinitely.
+                    cur->signals().unblock(trap_bit);
+                    Kernel::Process::SigAction dfl{};
+                    dfl.handler = Kernel::Process::KERNEL_SIG_DFL;
+                    (void)cur->signals().set_action(Kernel::Process::SIG_TRAP, dfl);
+                }
                 Kernel::Process::send_signal(*cur, Kernel::Process::SIG_TRAP);
                 Kernel::Process::deliver_pending_signals(*ctx);
             }

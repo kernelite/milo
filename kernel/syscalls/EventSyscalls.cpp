@@ -7,6 +7,7 @@
 #if defined(HOST_TEST) || MILO_ENABLE_VFS
 #include "fs/Vfs.hpp"
 #endif
+#include "process/scheduler.hpp"
 #include "sync/Futex.hpp"
 #include "syscalls/SyscallInternal.hpp"
 #include "uapi/event.hpp"
@@ -216,7 +217,7 @@ int64_t epoll_pwait_impl(int32_t epfd, uintptr_t user_events, int32_t maxevents,
             restore_mask_eintr();
             return ERR_EINTR;
         }
-        wait_for_event_or_tick();
+        Kernel::Scheduler::sleep_for_poll(ep);
     }
 }
 

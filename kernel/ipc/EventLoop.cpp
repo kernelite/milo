@@ -135,6 +135,10 @@ class EventFdHandle final : public Kernel::Core::KernelHandle {
     [[nodiscard]] uint64_t event_epoch() noexcept override {
         return (m_efd != nullptr) ? m_efd->event_epoch() : 0ULL;
     }
+    [[nodiscard]] const void* poll_key() const noexcept override {
+        return (m_efd != nullptr) ? static_cast<const void*>(m_efd)
+                                  : static_cast<const void*>(this);
+    }
 
   private:
     std::atomic<uint32_t> m_refs{1U};
@@ -307,7 +311,7 @@ int64_t EventFd::write_value(uint64_t add_val, bool nonblock) noexcept {
                 m_event_epoch.fetch_add(1ULL, std::memory_order_release);
                 if (m_counter > 0ULL) {
                     m_read_wq.wake_all();
-                    Kernel::Scheduler::wake_poll_waiters();
+                    Kernel::Scheduler::wake_poll_waiters_for(this);
                 }
                 return static_cast<int64_t>(sizeof(uint64_t));
             }
@@ -565,11 +569,16 @@ int32_t EpollInstance::ctl(int32_t op, int32_t target_fd,
         free_slot->armed = true;
         free_slot->fd = target_fd;
         free_slot->handle = target_handle;
+        free_slot->poll_key = target_handle->poll_key();
         free_slot->generation = target_generation;
         free_slot->events = event->events | Kernel::UAPI::EPOLLERR | Kernel::UAPI::EPOLLHUP;
         free_slot->last_ready = 0U;
         free_slot->last_epoch = 0ULL;
         free_slot->data = event->data;
+        const size_t slot_idx = static_cast<size_t>(free_slot - m_watches);
+        if (slot_idx + 1U > m_active_hi) {
+            m_active_hi = slot_idx + 1U;
+        }
         return 0;
     }
 
@@ -593,10 +602,26 @@ int32_t EpollInstance::ctl(int32_t op, int32_t target_fd,
             return static_cast<int32_t>(Kernel::UAPI::ERR_ENOENT);
         }
         *existing = WatchEntry{};
+        while (m_active_hi > 0U && !m_watches[m_active_hi - 1U].active) {
+            --m_active_hi;
+        }
         return 0;
     }
 
     return static_cast<int32_t>(Kernel::UAPI::ERR_EINVAL);
+}
+
+bool EpollInstance::watches_poll_key(const void* key) const noexcept {
+    if (key == nullptr) {
+        return true;
+    }
+    const size_t limit = (m_active_hi <= kEpollMaxWatches) ? m_active_hi : kEpollMaxWatches;
+    for (size_t i = 0U; i < limit; ++i) {
+        if (m_watches[i].active && m_watches[i].poll_key == key) {
+            return true;
+        }
+    }
+    return false;
 }
 
 int32_t EpollInstance::poll_ready(Kernel::Process::Process& proc, linux_epoll_event* out_events,

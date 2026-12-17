@@ -806,8 +806,8 @@ int64_t UnixSocket::stream_write_with_rights(const void* src, size_t count, bool
                 total_written += batch;
                 if (m_peer != nullptr) {
                     m_peer->m_read_wq.wake_all();
+                    Kernel::Scheduler::wake_poll_waiters_for(m_peer);
                 }
-                Kernel::Scheduler::wake_poll_waiters();
                 continue;
             }
 

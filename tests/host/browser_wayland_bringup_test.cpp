@@ -6,6 +6,7 @@
 #include "fs/rootfs/rootfs.hpp"
 #include "fs/tmpfs/tmpfs.hpp"
 #include "hal/platform.hpp"
+#include "ipc/EventLoop.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
@@ -340,6 +341,117 @@ TEST_CASE("Browser bring-up: scheduler timer and poll sleep queues wake cleanly"
     Kernel::Process::Process::destroy(*p_timer);
     Kernel::Process::Process::destroy(*p_early);
     Kernel::Process::Process::destroy(*p_poll);
+}
+
+TEST_CASE("Browser bring-up: targeted epoll wakeups only wake matching watchers",
+          "[browser][epoll][sched]") {
+    init_bringup_env();
+    Kernel::Scheduler::init();
+    BringupUserProc owner;
+
+    const int64_t ep1_fd = sys_epoll_create1(EPOLL_CLOEXEC);
+    const int64_t ep2_fd = sys_epoll_create1(EPOLL_CLOEXEC);
+    const int64_t efd1 = sys_eventfd2(0U, EFD_NONBLOCK | EFD_CLOEXEC);
+    const int64_t efd2 = sys_eventfd2(0U, EFD_NONBLOCK | EFD_CLOEXEC);
+    REQUIRE(ep1_fd >= 0);
+    REQUIRE(ep2_fd >= 0);
+    REQUIRE(efd1 >= 0);
+    REQUIRE(efd2 >= 0);
+
+    linux_epoll_event ev{.events = EPOLLIN, ._pad = 0U, .data = 1ULL};
+    REQUIRE(Kernel::MM::copy_to_user(owner.root(), kBufA, &ev, sizeof(ev)) == 0);
+    REQUIRE(sys_epoll_ctl(static_cast<int32_t>(ep1_fd), EPOLL_CTL_ADD, static_cast<int32_t>(efd1),
+                          kBufA) == 0);
+    REQUIRE(sys_epoll_ctl(static_cast<int32_t>(ep2_fd), EPOLL_CTL_ADD, static_cast<int32_t>(efd2),
+                          kBufA) == 0);
+
+    auto* const ep1 = Kernel::IPC::EpollInstance::from_handle(
+        owner.proc->fds().get_handle(static_cast<uint64_t>(ep1_fd)));
+    auto* const ep2 = Kernel::IPC::EpollInstance::from_handle(
+        owner.proc->fds().get_handle(static_cast<uint64_t>(ep2_fd)));
+    REQUIRE(ep1 != nullptr);
+    REQUIRE(ep2 != nullptr);
+
+    auto* const w1 = Kernel::Process::Process::create(0U);
+    auto* const w2 = Kernel::Process::Process::create(0U);
+    REQUIRE(w1 != nullptr);
+    REQUIRE(w2 != nullptr);
+
+    w1->set_poll_wait_ep(ep1);
+    w2->set_poll_wait_ep(ep2);
+    Kernel::Scheduler::park_poll_waiter(w1);
+    Kernel::Scheduler::park_poll_waiter(w2);
+    REQUIRE(w1->state() == Kernel::Process::ProcessState::Blocked);
+    REQUIRE(w2->state() == Kernel::Process::ProcessState::Blocked);
+
+    // Signaling efd1 must wake ONLY w1 (watching efd1), leaving w2 parked.
+    const uint64_t one = 1ULL;
+    REQUIRE(Kernel::MM::copy_to_user(owner.root(), kBufA, &one, sizeof(one)) == 0);
+    REQUIRE(sys_write(static_cast<uint64_t>(efd1), kBufA, sizeof(one)) == sizeof(one));
+    REQUIRE(w1->state() == Kernel::Process::ProcessState::Ready);
+    REQUIRE(w2->state() == Kernel::Process::ProcessState::Blocked);
+
+    // Signaling efd2 wakes w2.
+    REQUIRE(sys_write(static_cast<uint64_t>(efd2), kBufA, sizeof(one)) == sizeof(one));
+    REQUIRE(w2->state() == Kernel::Process::ProcessState::Ready);
+
+    w1->set_poll_wait_ep(nullptr);
+    w2->set_poll_wait_ep(nullptr);
+    Kernel::Scheduler::remove(w1);
+    Kernel::Scheduler::remove(w2);
+    Kernel::Process::Process::destroy(*w1);
+    Kernel::Process::Process::destroy(*w2);
+    REQUIRE(sys_close(static_cast<uint64_t>(efd1)) == 0);
+    REQUIRE(sys_close(static_cast<uint64_t>(efd2)) == 0);
+    REQUIRE(sys_close(static_cast<uint64_t>(ep1_fd)) == 0);
+    REQUIRE(sys_close(static_cast<uint64_t>(ep2_fd)) == 0);
+}
+
+TEST_CASE("Browser bring-up: memfd_create seals and mprotect PROT_READ clears COW for copy_to_user",
+          "[browser][memfd][mprotect]") {
+    init_bringup_env();
+    BringupUserProc p;
+
+    const char* const name = "chromium-shm";
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), kBufA, name, std::strlen(name) + 1U) == 0);
+
+    // MFD_NOEXEC_SEAL + MFD_EXEC together is invalid.
+    REQUIRE(sys_memfd_create(kBufA, MFD_NOEXEC_SEAL | MFD_EXEC) == ERR_EINVAL);
+
+    // MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL enables sealing with F_SEAL_EXEC.
+    const int64_t fd = sys_memfd_create(kBufA, MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
+    REQUIRE(fd >= 0);
+    REQUIRE(sys_fcntl(static_cast<uint64_t>(fd), F_GET_SEALS, 0ULL) ==
+            static_cast<int64_t>(F_SEAL_EXEC));
+    REQUIRE(sys_fcntl(static_cast<uint64_t>(fd), F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_SEAL) == 0);
+    REQUIRE(sys_fcntl(static_cast<uint64_t>(fd), F_GET_SEALS, 0ULL) ==
+            static_cast<int64_t>(F_SEAL_EXEC | F_SEAL_SHRINK | F_SEAL_SEAL));
+    // Further sealing after F_SEAL_SEAL must fail with EPERM.
+    REQUIRE(sys_fcntl(static_cast<uint64_t>(fd), F_ADD_SEALS, F_SEAL_GROW) == ERR_EPERM);
+    REQUIRE(sys_close(static_cast<uint64_t>(fd)) == 0);
+
+    // mprotect(PROT_READ) on a COW-mapped page must clear COW so copy_to_user/prlimit64 returns
+    // EFAULT (Chromium base::ProtectedMemory CheckPageInaccessible pattern).
+    const int64_t mapped = sys_mmap(0U, 4096ULL, PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS, static_cast<uint64_t>(-1), 0ULL);
+    REQUIRE(mapped > 0);
+    const uintptr_t page_va = static_cast<uintptr_t>(mapped);
+    const uintptr_t frame_pa = Kernel::MM::alloc_frame();
+    REQUIRE(frame_pa != 0U);
+    REQUIRE(HAL::AddressSpaceBackend::map_cow_user_page(
+        p.root(), page_va, frame_pa,
+        HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write));
+
+    const uint64_t probe = 0xDEADBEEFULL;
+    REQUIRE(sys_mprotect(page_va, 4096ULL, PROT_READ) == 0);
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), page_va, &probe, sizeof(probe)) == ERR_EFAULT);
+
+    // PROT_NONE -> PROT_READ|PROT_WRITE restore works cleanly.
+    REQUIRE(sys_mprotect(page_va, 4096ULL, PROT_NONE) == 0);
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), page_va, &probe, sizeof(probe)) == ERR_EFAULT);
+    REQUIRE(sys_mprotect(page_va, 4096ULL, PROT_READ | PROT_WRITE) == 0);
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), page_va, &probe, sizeof(probe)) == 0);
+    REQUIRE(sys_munmap(page_va, 4096ULL) == 0);
 }
 
 } // namespace

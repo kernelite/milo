@@ -58,6 +58,8 @@ class Inode final : public Kernel::MM::MemoryObject {
         for (auto& owner : m_flock_sh_owners) {
             owner = nullptr;
         }
+        m_memfd_seals = 0U;
+        m_allow_sealing = false;
         m_active = false;
     }
 
@@ -293,6 +295,11 @@ class Inode final : public Kernel::MM::MemoryObject {
         return kEinval;
     }
 
+    [[nodiscard]] constexpr uint32_t memfd_seals() const noexcept { return m_memfd_seals; }
+    constexpr void set_memfd_seals(uint32_t seals) noexcept { m_memfd_seals = seals; }
+    [[nodiscard]] constexpr bool allow_sealing() const noexcept { return m_allow_sealing; }
+    constexpr void set_allow_sealing(bool allow) noexcept { m_allow_sealing = allow; }
+
     void flock_release(const File* owner) noexcept {
         if (owner == nullptr) {
             return;
@@ -326,6 +333,8 @@ class Inode final : public Kernel::MM::MemoryObject {
     static constexpr size_t kMaxFlockShared = 16U;
     File* m_flock_ex_owner{nullptr};
     File* m_flock_sh_owners[kMaxFlockShared]{};
+    uint32_t m_memfd_seals{0U};
+    bool m_allow_sealing{false};
     bool m_active{false};
 };
 

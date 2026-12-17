@@ -974,7 +974,13 @@ int64_t sys_memfd_create(uintptr_t user_name, uint32_t flags) noexcept {
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
-    if ((flags & ~(Kernel::UAPI::MFD_CLOEXEC | Kernel::UAPI::MFD_ALLOW_SEALING)) != 0U) {
+    constexpr uint32_t kAllowedMfdFlags = Kernel::UAPI::MFD_CLOEXEC |
+                                          Kernel::UAPI::MFD_ALLOW_SEALING |
+                                          Kernel::UAPI::MFD_NOEXEC_SEAL | Kernel::UAPI::MFD_EXEC;
+    if ((flags & ~kAllowedMfdFlags) != 0U) {
+        return ERR_EINVAL;
+    }
+    if ((flags & Kernel::UAPI::MFD_NOEXEC_SEAL) != 0U && (flags & Kernel::UAPI::MFD_EXEC) != 0U) {
         return ERR_EINVAL;
     }
 
@@ -996,6 +1002,16 @@ int64_t sys_memfd_create(uintptr_t user_name, uint32_t flags) noexcept {
     const int32_t rc = Kernel::FS::tmpfs_create_anon_file(Kernel::FS::kOpenReadWrite, &memfd_file);
     if (rc != Kernel::FS::kOk || memfd_file == nullptr) {
         return (rc != Kernel::FS::kOk) ? rc : ERR_ENOMEM;
+    }
+    if (auto* const inode = memfd_file->get_inode(); inode != nullptr) {
+        const bool allow_seal = ((flags & Kernel::UAPI::MFD_ALLOW_SEALING) != 0U) ||
+                                ((flags & Kernel::UAPI::MFD_NOEXEC_SEAL) != 0U);
+        inode->set_allow_sealing(allow_seal);
+        uint32_t init_seals = allow_seal ? 0U : Kernel::UAPI::F_SEAL_SEAL;
+        if ((flags & Kernel::UAPI::MFD_NOEXEC_SEAL) != 0U) {
+            init_seals |= Kernel::UAPI::F_SEAL_EXEC;
+        }
+        inode->set_memfd_seals(init_seals);
     }
 
     const uint32_t fd_flags =
