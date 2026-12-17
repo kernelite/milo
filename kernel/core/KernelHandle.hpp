@@ -75,6 +75,7 @@ class KernelHandle {
         return -25;
     }
     [[nodiscard]] virtual int16_t poll(int16_t /*events*/) noexcept { return 0; }
+    [[nodiscard]] virtual uint64_t event_epoch() noexcept { return 0ULL; }
     [[nodiscard]] virtual int32_t fsync(int32_t /*datasync*/) noexcept { return -22; }
     [[nodiscard]] virtual int32_t mmap(Kernel::MM::AddressSpace& /*as*/, uintptr_t /*vaddr*/,
                                        size_t /*length*/, HAL::PageFlags /*page_flags*/,

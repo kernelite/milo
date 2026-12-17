@@ -98,6 +98,10 @@ class PipeEndHandle final : public Kernel::Core::KernelHandle {
         return m_pipe->poll(acc, events);
     }
 
+    [[nodiscard]] uint64_t event_epoch() noexcept override {
+        return (m_pipe != nullptr) ? m_pipe->event_epoch() : 0ULL;
+    }
+
   private:
     std::atomic<uint32_t> m_refs{1U};
     Pipe* m_pipe{nullptr};
@@ -255,6 +259,7 @@ int64_t Pipe::write(const void* src, size_t count, bool nonblock) noexcept {
             m_write_pos = (m_write_pos + 1U) % PIPE_BUF_SIZE;
         }
         m_count += batch;
+        ++m_event_epoch;
         total_written += batch;
         m_read_wq.wake_all();
     }

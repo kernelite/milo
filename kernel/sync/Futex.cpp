@@ -18,7 +18,7 @@ namespace Kernel::Sync {
 namespace {
 
 constexpr size_t kFutexBuckets = 64U;
-constexpr size_t kMaxFutexWaiters = 64U;
+constexpr size_t kMaxFutexWaiters = 512U;
 constexpr uint64_t kNsPerSec = 1000000000ULL;
 
 struct FutexWaiter {
@@ -194,7 +194,7 @@ int64_t futex_wait_bitset(uintptr_t uaddr, uint32_t expected_val, uint32_t bitse
     int64_t result = 0;
 
     while (true) {
-        uintptr_t current_key_paddr = 0U;
+        bool need_timed_yield = false;
         {
             const IrqGuard irq_guard;
             if (g_futex_waiters[waiter_idx].woken) {
@@ -212,17 +212,20 @@ int64_t futex_wait_bitset(uintptr_t uaddr, uint32_t expected_val, uint32_t bitse
                 result = Kernel::UAPI::ERR_EINTR;
                 break;
             }
-            current_key_paddr = g_futex_waiters[waiter_idx].key_paddr;
+            if (!has_timeout) {
+                const uintptr_t current_key_paddr = g_futex_waiters[waiter_idx].key_paddr;
+                g_futex_buckets[futex_bucket_index(current_key_paddr)].sleep();
+                continue;
+            }
+            need_timed_yield = true;
         }
 
-        if (has_timeout) {
+        if (need_timed_yield) {
             if (Kernel::Process::Process::has_runnable()) {
                 Kernel::Scheduler::yield();
             } else {
                 HAL::get_cpu().poll_interrupts_once();
             }
-        } else {
-            g_futex_buckets[futex_bucket_index(current_key_paddr)].sleep();
         }
     }
 

@@ -15,6 +15,7 @@
 #include "sync/Futex.hpp"
 #include "syscalls/SyscallInternal.hpp"
 #include "uapi/errno.hpp"
+#include "uapi/event.hpp"
 #include "uapi/fs.hpp"
 #include "uapi/socket.hpp"
 #include "uapi/sys.hpp"
@@ -218,6 +219,75 @@ TEST_CASE("Browser bring-up: anonymous VMA coalescing and O(mapped) multi-GiB ma
     REQUIRE(sys_madvise(base, kCageSize, MADV_DONTNEED) == 0);
     REQUIRE(sys_munmap(base, kCageSize) == 0);
     REQUIRE(p.proc->address_space().vma_count() == 0U);
+}
+
+TEST_CASE("Browser bring-up: EPOLLET re-triggers on rapid drain-and-refill and scales >64 watches",
+          "[browser][epoll][ipc]") {
+    init_bringup_env();
+    BringupUserProc p;
+
+    const int64_t epfd = sys_epoll_create1(EPOLL_CLOEXEC);
+    REQUIRE(epfd >= 0);
+
+    // AF_UNIX socketpair watched with EPOLLET | EPOLLIN | EPOLLOUT
+    REQUIRE(sys_socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, kPairBuf) == 0);
+    int32_t sv[2]{-1, -1};
+    REQUIRE(Kernel::MM::copy_from_user(p.root(), sv, kPairBuf, sizeof(sv)) == 0);
+
+    linux_epoll_event ev{.events = EPOLLIN | EPOLLOUT | EPOLLET, ._pad = 0U, .data = 0x1111ULL};
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), kBufA, &ev, sizeof(ev)) == 0);
+    REQUIRE(sys_epoll_ctl(static_cast<int32_t>(epfd), EPOLL_CTL_ADD, sv[1], kBufA) == 0);
+
+    // Initial EPOLLOUT edge fires once, then suppresses on second poll.
+    REQUIRE(sys_epoll_pwait(static_cast<int32_t>(epfd), kBufB, 4, 0, 0U, 0U) == 1);
+    REQUIRE(sys_epoll_pwait(static_cast<int32_t>(epfd), kBufB, 4, 0, 0U, 0U) == 0);
+
+    // Message 1 arrives -> EPOLLET fires EPOLLIN once, suppresses while unread.
+    const uint8_t msg1[4]{'M', 'O', 'J', '1'};
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), kBufA, msg1, sizeof(msg1)) == 0);
+    REQUIRE(sys_write(static_cast<uint64_t>(sv[0]), kBufA, sizeof(msg1)) == sizeof(msg1));
+    REQUIRE(sys_epoll_pwait(static_cast<int32_t>(epfd), kBufB, 4, 0, 0U, 0U) == 1);
+    REQUIRE(sys_epoll_pwait(static_cast<int32_t>(epfd), kBufB, 4, 0, 0U, 0U) == 0);
+
+    // Drain message 1 AND immediately send message 2 before the next epoll_pwait (Mojo pattern).
+    REQUIRE(sys_read(static_cast<uint64_t>(sv[1]), kBufA, sizeof(msg1)) == sizeof(msg1));
+    const uint8_t msg2[4]{'M', 'O', 'J', '2'};
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), kBufA, msg2, sizeof(msg2)) == 0);
+    REQUIRE(sys_write(static_cast<uint64_t>(sv[0]), kBufA, sizeof(msg2)) == sizeof(msg2));
+    REQUIRE(sys_epoll_pwait(static_cast<int32_t>(epfd), kBufB, 4, 0, 0U, 0U) == 1);
+    REQUIRE(sys_read(static_cast<uint64_t>(sv[1]), kBufA, sizeof(msg2)) == sizeof(msg2));
+
+    // Verify >64 concurrent epoll watches (browser IO thread scales past the old 64-watch limit).
+    int32_t efds[72]{};
+    for (int i = 0; i < 72; ++i) {
+        const int64_t efd = sys_eventfd2(0U, EFD_NONBLOCK | EFD_CLOEXEC);
+        REQUIRE(efd >= 0);
+        efds[i] = static_cast<int32_t>(efd);
+        linux_epoll_event eev{
+            .events = EPOLLIN | EPOLLET,
+            ._pad = 0U,
+            .data = static_cast<uint64_t>(0x2000 + i),
+        };
+        REQUIRE(Kernel::MM::copy_to_user(p.root(), kBufA, &eev, sizeof(eev)) == 0);
+        REQUIRE(sys_epoll_ctl(static_cast<int32_t>(epfd), EPOLL_CTL_ADD, efds[i], kBufA) == 0);
+    }
+
+    // Signal the 72nd eventfd, drain it, and immediately re-signal it before next epoll_pwait.
+    const uint64_t one = 1ULL;
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), kBufA, &one, sizeof(one)) == 0);
+    REQUIRE(sys_write(static_cast<uint64_t>(efds[71]), kBufA, sizeof(one)) == sizeof(one));
+    REQUIRE(sys_epoll_pwait(static_cast<int32_t>(epfd), kBufB, 4, 0, 0U, 0U) == 1);
+    REQUIRE(sys_read(static_cast<uint64_t>(efds[71]), kBufA, sizeof(one)) == sizeof(one));
+    REQUIRE(Kernel::MM::copy_to_user(p.root(), kBufA, &one, sizeof(one)) == 0);
+    REQUIRE(sys_write(static_cast<uint64_t>(efds[71]), kBufA, sizeof(one)) == sizeof(one));
+    REQUIRE(sys_epoll_pwait(static_cast<int32_t>(epfd), kBufB, 4, 0, 0U, 0U) == 1);
+
+    for (int i = 0; i < 72; ++i) {
+        REQUIRE(sys_close(static_cast<uint64_t>(efds[i])) == 0);
+    }
+    REQUIRE(sys_close(static_cast<uint64_t>(sv[0])) == 0);
+    REQUIRE(sys_close(static_cast<uint64_t>(sv[1])) == 0);
+    REQUIRE(sys_close(static_cast<uint64_t>(epfd)) == 0);
 }
 
 } // namespace

@@ -136,6 +136,9 @@ class EventFdHandle final : public Kernel::Core::KernelHandle {
     [[nodiscard]] int16_t poll(int16_t events) noexcept override {
         return (m_efd != nullptr) ? m_efd->poll(events) : Kernel::UAPI::POLLNVAL;
     }
+    [[nodiscard]] uint64_t event_epoch() noexcept override {
+        return (m_efd != nullptr) ? m_efd->event_epoch() : 0ULL;
+    }
 
   private:
     std::atomic<uint32_t> m_refs{1U};
@@ -199,6 +202,9 @@ class TimerFdHandle final : public Kernel::Core::KernelHandle {
 
     [[nodiscard]] int16_t poll(int16_t events) noexcept override {
         return (m_tfd != nullptr) ? m_tfd->poll(events) : Kernel::UAPI::POLLNVAL;
+    }
+    [[nodiscard]] uint64_t event_epoch() noexcept override {
+        return (m_tfd != nullptr) ? m_tfd->event_epoch() : 0ULL;
     }
 
     [[nodiscard]] TimerFd* timerfd() const noexcept { return m_tfd; }
@@ -288,8 +294,8 @@ int64_t EventFd::read_value(uint64_t& out_val, bool nonblock) noexcept {
             if (has_signal_interrupt()) {
                 return Kernel::UAPI::ERR_EINTR;
             }
+            m_read_wq.sleep();
         }
-        m_read_wq.sleep();
     }
 }
 
@@ -302,6 +308,7 @@ int64_t EventFd::write_value(uint64_t add_val, bool nonblock) noexcept {
             const Sync::IrqGuard irq_guard;
             if (add_val <= (kMaxEventFdCounter - m_counter)) {
                 m_counter += add_val;
+                m_event_epoch.fetch_add(1ULL, std::memory_order_release);
                 if (m_counter > 0ULL) {
                     m_read_wq.wake_all();
                 }
@@ -313,8 +320,8 @@ int64_t EventFd::write_value(uint64_t add_val, bool nonblock) noexcept {
             if (has_signal_interrupt()) {
                 return Kernel::UAPI::ERR_EINTR;
             }
+            m_write_wq.sleep();
         }
-        m_write_wq.sleep();
     }
 }
 
@@ -380,6 +387,7 @@ void TimerFd::advance_locked(uint64_t now_ns) noexcept {
     }
     if (m_interval_ns == 0ULL) {
         ++m_expirations;
+        m_event_epoch.fetch_add(1ULL, std::memory_order_release);
         m_armed = false;
         m_next_expiry_ns = 0ULL;
         return;
@@ -387,6 +395,7 @@ void TimerFd::advance_locked(uint64_t now_ns) noexcept {
     const uint64_t elapsed = now_ns - m_next_expiry_ns;
     const uint64_t ticks = (elapsed / m_interval_ns) + 1ULL;
     m_expirations += ticks;
+    m_event_epoch.fetch_add(1ULL, std::memory_order_release);
     m_next_expiry_ns += ticks * m_interval_ns;
 }
 
@@ -562,6 +571,7 @@ int32_t EpollInstance::ctl(int32_t op, int32_t target_fd,
         free_slot->generation = target_generation;
         free_slot->events = event->events | Kernel::UAPI::EPOLLERR | Kernel::UAPI::EPOLLHUP;
         free_slot->last_ready = 0U;
+        free_slot->last_epoch = 0ULL;
         free_slot->data = event->data;
         return 0;
     }
@@ -576,6 +586,7 @@ int32_t EpollInstance::ctl(int32_t op, int32_t target_fd,
         existing->armed = true;
         existing->events = event->events | Kernel::UAPI::EPOLLERR | Kernel::UAPI::EPOLLHUP;
         existing->last_ready = 0U;
+        existing->last_epoch = 0ULL;
         existing->data = event->data;
         return 0;
     }
@@ -644,9 +655,16 @@ int32_t EpollInstance::poll_ready(Kernel::Process::Process& proc, linux_epoll_ev
             }
         }
 
+        const uint64_t cur_epoch = cur_handle->event_epoch();
+        const bool in_epoch_changed = (cur_epoch != 0ULL && cur_epoch != watch.last_epoch);
         const bool edge_triggered = (watch.events & Kernel::UAPI::EPOLLET) != 0U;
-        const uint32_t trigger_bits = edge_triggered ? (ep_rev & ~watch.last_ready) : ep_rev;
+        uint32_t trigger_bits = edge_triggered ? (ep_rev & ~watch.last_ready) : ep_rev;
+        if (edge_triggered && in_epoch_changed) {
+            trigger_bits |= (ep_rev & (Kernel::UAPI::EPOLLIN | Kernel::UAPI::EPOLLHUP |
+                                       Kernel::UAPI::EPOLLRDHUP | Kernel::UAPI::EPOLLERR));
+        }
         watch.last_ready = ep_rev;
+        watch.last_epoch = cur_epoch;
 
         if (trigger_bits != 0U) {
             if (ready_count < max_events) {

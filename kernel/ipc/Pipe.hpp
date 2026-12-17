@@ -31,6 +31,7 @@ class Pipe final {
     [[nodiscard]] int64_t read(void* dst, size_t count, bool nonblock) noexcept;
     [[nodiscard]] int64_t write(const void* src, size_t count, bool nonblock) noexcept;
     [[nodiscard]] int16_t poll(uint32_t acc_mode, int16_t events) const noexcept;
+    [[nodiscard]] uint64_t event_epoch() const noexcept { return m_event_epoch; }
 
     void retain_reader() noexcept;
     void retain_writer() noexcept;
@@ -45,6 +46,7 @@ class Pipe final {
     size_t m_read_pos{0U};
     size_t m_write_pos{0U};
     size_t m_count{0U};
+    uint64_t m_event_epoch{1ULL};
     Process::WaitQueue m_read_wq;
     Process::WaitQueue m_write_wq;
     uint8_t m_buffer[PIPE_BUF_SIZE]{};

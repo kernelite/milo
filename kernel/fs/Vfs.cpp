@@ -803,6 +803,16 @@ int16_t File::poll(int16_t events) noexcept {
     return static_cast<int16_t>(revents);
 }
 
+uint64_t File::event_epoch() noexcept {
+    if (!m_active || m_inode == nullptr) {
+        return 0ULL;
+    }
+    if (m_f_ops != nullptr && m_f_ops->event_epoch != nullptr) {
+        return m_f_ops->event_epoch(this);
+    }
+    return 0ULL;
+}
+
 int32_t File::readdir(DirEntryInfo* out_entry) noexcept {
     if (!m_active || m_inode == nullptr || out_entry == nullptr) {
         return kEbadf;
