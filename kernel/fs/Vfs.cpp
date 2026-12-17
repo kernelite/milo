@@ -456,11 +456,12 @@ int64_t vfs_exec_binary_reader(const char* path, size_t page_size, uintptr_t& ou
         return Kernel::UAPI::ERR_ENOMEM;
     }
 
+    constexpr size_t kExecReadChunkBytes = size_t{1024U} * size_t{1024U};
     auto* const dst = reinterpret_cast<uint8_t*>(Kernel::MM::phys_to_virt(buf_paddr));
     size_t total = 0U;
     while (total < file_size) {
         const size_t remaining = file_size - total;
-        const size_t chunk = (remaining > 1024U * 1024U) ? (1024U * 1024U) : remaining;
+        const size_t chunk = (remaining > kExecReadChunkBytes) ? kExecReadChunkBytes : remaining;
         const int64_t nread = vfs_read(exec_file, dst + total, chunk);
         if (nread <= 0) {
             Kernel::MM::free_frames(buf_paddr, num_pages);

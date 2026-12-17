@@ -155,8 +155,10 @@ TEST_CASE("Browser bring-up: AF_UNIX SOCK_SEQPACKET socketpair and SO_PASSCRED",
     constexpr int32_t kSoReuseAddr = 2;
     constexpr int32_t kSoKeepAlive = 9;
 
-    REQUIRE(sys_socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, kPairBuf) ==
-            0);
+    const auto seq_type = static_cast<int32_t>(static_cast<uint32_t>(SOCK_SEQPACKET) |
+                                               static_cast<uint32_t>(SOCK_CLOEXEC) |
+                                               static_cast<uint32_t>(SOCK_NONBLOCK));
+    REQUIRE(sys_socketpair(AF_UNIX, seq_type, 0, kPairBuf) == 0);
     int32_t sv[2]{-1, -1};
     REQUIRE(Kernel::MM::copy_from_user(p.root(), sv, kPairBuf, sizeof(sv)) == 0);
     REQUIRE(sv[0] >= 3);
@@ -232,7 +234,9 @@ TEST_CASE("Browser bring-up: EPOLLET re-triggers on rapid drain-and-refill and s
     REQUIRE(epfd >= 0);
 
     // AF_UNIX socketpair watched with EPOLLET | EPOLLIN | EPOLLOUT
-    REQUIRE(sys_socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, kPairBuf) == 0);
+    const auto stream_nb_type = static_cast<int32_t>(static_cast<uint32_t>(SOCK_STREAM) |
+                                                     static_cast<uint32_t>(SOCK_NONBLOCK));
+    REQUIRE(sys_socketpair(AF_UNIX, stream_nb_type, 0, kPairBuf) == 0);
     int32_t sv[2]{-1, -1};
     REQUIRE(Kernel::MM::copy_from_user(p.root(), sv, kPairBuf, sizeof(sv)) == 0);
 

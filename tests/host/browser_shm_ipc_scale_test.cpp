@@ -272,7 +272,9 @@ TEST_CASE("Browser IPC scale: sustained SCM_RIGHTS + epoll + eventfd + /dev/shm 
 
     // Create AF_UNIX socketpair in proc_a and hand one end to proc_b
     proc_a.activate();
-    REQUIRE(sys_socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, kPairBuf) == 0);
+    const auto sock_type = static_cast<int32_t>(static_cast<uint32_t>(SOCK_STREAM) |
+                                                static_cast<uint32_t>(SOCK_CLOEXEC));
+    REQUIRE(sys_socketpair(AF_UNIX, sock_type, 0, kPairBuf) == 0);
     int32_t pair[2]{-1, -1};
     REQUIRE(Kernel::MM::copy_from_user(proc_a.root(), pair, kPairBuf, sizeof(pair)) == 0);
     const int32_t sock_a = pair[0];

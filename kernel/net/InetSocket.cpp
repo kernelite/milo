@@ -795,12 +795,11 @@ int32_t InetSocket::getsockopt(int32_t level, int32_t optname, void* optval,
             }
         } else if (level == Kernel::UAPI::SOL_TCP && optname == Kernel::UAPI::TCP_NODELAY) {
             val = m_tcp_nodelay ? 1 : 0;
-        } else if (level == Kernel::UAPI::IPPROTO_IP && optname == Kernel::UAPI::IP_RECVERR) {
+        } else if ((level == Kernel::UAPI::IPPROTO_IP && optname == Kernel::UAPI::IP_RECVERR) ||
+                   (level == Kernel::UAPI::IPPROTO_IPV6 && optname == Kernel::UAPI::IPV6_RECVERR)) {
             val = m_ip_recverr ? 1 : 0;
         } else if (level == Kernel::UAPI::IPPROTO_IPV6 && optname == Kernel::UAPI::IPV6_V6ONLY) {
             val = m_ipv6_v6only ? 1 : 0;
-        } else if (level == Kernel::UAPI::IPPROTO_IPV6 && optname == Kernel::UAPI::IPV6_RECVERR) {
-            val = m_ip_recverr ? 1 : 0;
         } else {
             return Kernel::FS::kEinval;
         }
