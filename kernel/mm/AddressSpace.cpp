@@ -48,8 +48,13 @@ void AddressSpace::release_vma_backing(Vma& vma) noexcept {
     }
 }
 
-AddressSpace::AddressSpace(AddressSpace&& other) noexcept
-    : m_root_paddr(other.m_root_paddr), m_vmas(other.m_vmas), m_vma_count(other.m_vma_count) {
+AddressSpace::AddressSpace(AddressSpace&& other) noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(other.m_lock);
+    // NOLINTBEGIN(cppcoreguidelines-prefer-member-initializer)
+    m_root_paddr = other.m_root_paddr;
+    m_vmas = other.m_vmas;
+    m_vma_count = other.m_vma_count;
+    // NOLINTEND(cppcoreguidelines-prefer-member-initializer)
     other.m_root_paddr = 0U;
     other.m_vmas = nullptr;
     other.m_vma_count = 0U;
@@ -58,6 +63,8 @@ AddressSpace::AddressSpace(AddressSpace&& other) noexcept
 AddressSpace& AddressSpace::operator=(AddressSpace&& other) noexcept {
     if (this != &other) {
         destroy();
+        const Kernel::Sync::IrqSpinLockGuard dst_guard(m_lock);
+        const Kernel::Sync::IrqSpinLockGuard src_guard(other.m_lock);
         m_root_paddr = other.m_root_paddr;
         m_vmas = other.m_vmas;
         m_vma_count = other.m_vma_count;
@@ -68,7 +75,7 @@ AddressSpace& AddressSpace::operator=(AddressSpace&& other) noexcept {
     return *this;
 }
 
-void AddressSpace::clear_vmas() noexcept {
+void AddressSpace::clear_vmas_locked() noexcept {
     if (m_vmas != nullptr) {
         const size_t page_size = HAL::get_platform_info().page_size;
         const uintptr_t page_mask = page_size - 1U;
@@ -80,8 +87,9 @@ void AddressSpace::clear_vmas() noexcept {
                      page_vaddr < m_vmas[idx].end_vaddr; page_vaddr += page_size) {
                     uintptr_t out_paddr = 0U;
                     HAL::PageFlags out_flags = HAL::PageFlags::None;
-                    if (query_user_page(page_vaddr, out_paddr, out_flags)) {
-                        (void)unmap_user_page(page_vaddr);
+                    if (HAL::AddressSpaceBackend::query_user_page(m_root_paddr, page_vaddr,
+                                                                  out_paddr, out_flags)) {
+                        (void)HAL::AddressSpaceBackend::unmap_user_page(m_root_paddr, page_vaddr);
                         Kernel::MM::page_put(out_paddr & ~page_mask);
                     }
                 }
@@ -95,9 +103,15 @@ void AddressSpace::clear_vmas() noexcept {
     m_vma_count = 0U;
 }
 
+void AddressSpace::clear_vmas() noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
+    clear_vmas_locked();
+}
+
 bool AddressSpace::add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::PageFlags flags,
                            uint64_t prot, uint64_t map_flags, MemoryObject* backing_obj,
                            uint64_t file_offset) noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     if (start_vaddr >= end_vaddr || m_vma_count >= MAX_VMAS) {
         return false;
     }
@@ -174,6 +188,7 @@ Vma* AddressSpace::find_vma(uintptr_t vaddr) noexcept {
 }
 
 bool AddressSpace::unmap_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr) noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     if (start_vaddr >= end_vaddr) {
         return false;
     }
@@ -247,6 +262,7 @@ bool AddressSpace::unmap_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr) n
 
 bool AddressSpace::protect_vma_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
                                      HAL::PageFlags new_flags, uint64_t new_prot) noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     if (start_vaddr >= end_vaddr) {
         return false;
     }
@@ -408,10 +424,12 @@ Result<AddressSpace, AddressSpaceError> AddressSpace::create() noexcept {
 
 bool AddressSpace::map_user_page(uintptr_t vaddr, uintptr_t paddr,
                                  HAL::PageFlags flags) const noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     return HAL::AddressSpaceBackend::map_user_page(m_root_paddr, vaddr, paddr, flags);
 }
 
 bool AddressSpace::unmap_user_page(uintptr_t vaddr) const noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     return HAL::AddressSpaceBackend::unmap_user_page(m_root_paddr, vaddr);
 }
 
@@ -438,14 +456,16 @@ uintptr_t AddressSpace::current_root_paddr() noexcept {
 }
 
 void AddressSpace::destroy() noexcept {
-    clear_vmas();
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
+    clear_vmas_locked();
     if (m_root_paddr != 0U) {
         const auto platform = HAL::get_platform_info();
         const uintptr_t sigreturn_vaddr = platform.user_stack_top;
         uintptr_t tramp_paddr = 0U;
         HAL::PageFlags tramp_flags = HAL::PageFlags::None;
-        if (query_user_page(sigreturn_vaddr, tramp_paddr, tramp_flags)) {
-            (void)unmap_user_page(sigreturn_vaddr);
+        if (HAL::AddressSpaceBackend::query_user_page(m_root_paddr, sigreturn_vaddr, tramp_paddr,
+                                                      tramp_flags)) {
+            (void)HAL::AddressSpaceBackend::unmap_user_page(m_root_paddr, sigreturn_vaddr);
             Kernel::MM::page_put(tramp_paddr & ~(platform.page_size - 1U));
         }
         HAL::AddressSpaceBackend::destroy_root(m_root_paddr);
@@ -454,6 +474,7 @@ void AddressSpace::destroy() noexcept {
 }
 
 bool AddressSpace::protect_user_page(uintptr_t vaddr, HAL::PageFlags flags) const noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     return HAL::AddressSpaceBackend::protect_user_page(m_root_paddr, vaddr, flags);
 }
 
@@ -641,6 +662,7 @@ int64_t copy_to_user(uintptr_t root_paddr, uintptr_t user_dst, const void* src,
 }
 
 Result<AddressSpace, AddressSpaceError> AddressSpace::clone() const noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     if (m_root_paddr == 0U) {
         return AddressSpaceError::NotMapped;
     }
@@ -707,6 +729,7 @@ bool AddressSpace::is_cow_page(uintptr_t root_paddr, uintptr_t vaddr) noexcept {
 
 bool AddressSpace::remap_user_page(uintptr_t vaddr, uintptr_t paddr,
                                    HAL::PageFlags flags) const noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     return remap_user_page(m_root_paddr, vaddr, paddr, flags);
 }
 
@@ -719,6 +742,7 @@ bool AddressSpace::remap_user_page(uintptr_t root_paddr, uintptr_t vaddr, uintpt
 }
 
 bool AddressSpace::map_demand_zero(uintptr_t vaddr, HAL::PageFlags expected_flags) const noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     return map_demand_zero(m_root_paddr, vaddr, expected_flags);
 }
 
@@ -792,6 +816,7 @@ bool AddressSpace::is_page_resident(uintptr_t vaddr) const noexcept {
 
 void AddressSpace::discard_anon_range(uintptr_t start_vaddr, uintptr_t end_vaddr,
                                       size_t page_size) noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     if (m_root_paddr == 0U || start_vaddr >= end_vaddr || page_size == 0U) {
         return;
     }
@@ -807,8 +832,9 @@ void AddressSpace::discard_anon_range(uintptr_t start_vaddr, uintptr_t end_vaddr
         }
         uintptr_t out_paddr = 0U;
         HAL::PageFlags out_flags = HAL::PageFlags::None;
-        if (query_user_page(vaddr, out_paddr, out_flags) && out_paddr != 0U) {
-            (void)unmap_user_page(vaddr);
+        if (HAL::AddressSpaceBackend::query_user_page(m_root_paddr, vaddr, out_paddr, out_flags) &&
+            out_paddr != 0U) {
+            (void)HAL::AddressSpaceBackend::unmap_user_page(m_root_paddr, vaddr);
             if (!HAL::has_flag(out_flags, HAL::PageFlags::Device)) {
                 Kernel::MM::free_frame(out_paddr & ~page_mask);
             }
@@ -816,7 +842,7 @@ void AddressSpace::discard_anon_range(uintptr_t start_vaddr, uintptr_t end_vaddr
                 (vma != nullptr && vma->page_flags != HAL::PageFlags::None)
                     ? vma->page_flags
                     : (HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write);
-            (void)map_demand_zero(vaddr, dz_flags);
+            (void)HAL::AddressSpaceBackend::map_demand_zero(m_root_paddr, vaddr, dz_flags);
         }
         if (vaddr > (UINTPTR_MAX - page_size)) {
             break;
@@ -827,6 +853,7 @@ void AddressSpace::discard_anon_range(uintptr_t start_vaddr, uintptr_t end_vaddr
 
 bool AddressSpace::extend_vma(uintptr_t start_vaddr, uintptr_t old_end,
                               uintptr_t new_end) noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     if (m_vmas == nullptr || new_end <= old_end) {
         return false;
     }
@@ -844,6 +871,7 @@ bool AddressSpace::extend_vma(uintptr_t start_vaddr, uintptr_t old_end,
 
 bool AddressSpace::move_pages(uintptr_t src_start, uintptr_t dst_start, size_t byte_len,
                               size_t page_size) const noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     if (m_root_paddr == 0U || page_size == 0U) {
         return false;
     }
@@ -853,16 +881,18 @@ bool AddressSpace::move_pages(uintptr_t src_start, uintptr_t dst_start, size_t b
         uintptr_t paddr = 0U;
         HAL::PageFlags flags = HAL::PageFlags::None;
         HAL::PageFlags dz_flags = HAL::PageFlags::None;
-        if (query_user_page(src_page, paddr, flags) && paddr != 0U) {
-            if (!map_user_page(dst_page, paddr, flags)) {
+        if (HAL::AddressSpaceBackend::query_user_page(m_root_paddr, src_page, paddr, flags) &&
+            paddr != 0U) {
+            if (!HAL::AddressSpaceBackend::map_user_page(m_root_paddr, dst_page, paddr, flags)) {
                 return false;
             }
-            (void)unmap_user_page(src_page);
-        } else if (query_demand_zero_page(src_page, dz_flags)) {
-            if (!map_demand_zero(dst_page, dz_flags)) {
+            (void)HAL::AddressSpaceBackend::unmap_user_page(m_root_paddr, src_page);
+        } else if (HAL::AddressSpaceBackend::query_demand_zero_page(m_root_paddr, src_page,
+                                                                    dz_flags)) {
+            if (!HAL::AddressSpaceBackend::map_demand_zero(m_root_paddr, dst_page, dz_flags)) {
                 return false;
             }
-            (void)unmap_user_page(src_page);
+            (void)HAL::AddressSpaceBackend::unmap_user_page(m_root_paddr, src_page);
         }
     }
     return true;

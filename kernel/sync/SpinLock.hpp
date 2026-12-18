@@ -118,7 +118,7 @@ class IrqSpinLock final {
     [[nodiscard]] bool is_locked() const noexcept { return m_lock.is_locked(); }
 
   private:
-    SpinLock m_lock{};
+    SpinLock m_lock;
 };
 
 // RAII guard for IrqSpinLock.

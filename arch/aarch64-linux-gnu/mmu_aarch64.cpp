@@ -9,6 +9,7 @@
 #include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -313,7 +314,7 @@ bool unmap_page_in_root(const uint64_t* root_l0, uintptr_t virt_addr) noexcept {
     l3_table[l3_idx] = 0ULL;
     flush_dcache_range(reinterpret_cast<uintptr_t>(&l3_table[l3_idx]), sizeof(uint64_t));
 
-    asm volatile("tlbi vaae1is, %0; dsb ish; isb" ::"r"(virt_addr >> 12U) : "memory");
+    asm volatile("dsb ishst; tlbi vaae1is, %0; dsb ish; isb" ::"r"(virt_addr >> 12U) : "memory");
     return true;
 }
 
@@ -343,11 +344,14 @@ void map_ram_range_hybrid(uint64_t* root_l0, uintptr_t va_offset, uintptr_t rang
     }
 }
 
+constinit Kernel::Sync::IrqSpinLock g_kernel_mmu_lock{};
+
 class AArch64MemoryControl : public HAL::MemoryControl {
   public:
     constexpr AArch64MemoryControl() = default;
 
     bool map(uintptr_t virt_addr, uintptr_t phys_addr, HAL::PageFlags flags) override {
+        const Kernel::Sync::IrqSpinLockGuard guard(g_kernel_mmu_lock);
         if ((virt_addr & (1ULL << 63U)) != 0U) {
             return map_page_in_root(g_ttbr1_l0, virt_addr, phys_addr, flags);
         }
@@ -355,6 +359,7 @@ class AArch64MemoryControl : public HAL::MemoryControl {
     }
 
     bool unmap(uintptr_t virt_addr) override {
+        const Kernel::Sync::IrqSpinLockGuard guard(g_kernel_mmu_lock);
         if ((virt_addr & (1ULL << 63U)) != 0U) {
             return unmap_page_in_root(g_ttbr1_l0, virt_addr);
         }
