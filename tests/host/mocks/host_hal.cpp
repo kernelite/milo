@@ -820,6 +820,11 @@ void init_periodic_timer(uint32_t /*hz*/) noexcept {}
 
 void disable_periodic_timer() noexcept {}
 
+size_t boot_secondary_cpus(const Kernel::Boot::CpuTopology& topo) noexcept {
+    (void)topo;
+    return 1U;
+}
+
 void default_fw_cfg_mmio(uintptr_t& out_base_paddr, size_t& out_size) noexcept {
     out_base_paddr = 0U;
     out_size = 0U;

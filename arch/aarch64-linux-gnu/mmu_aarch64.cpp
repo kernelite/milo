@@ -418,6 +418,11 @@ class AArch64MemoryControl : public HAL::MemoryControl {
                                 reinterpret_cast<uintptr_t>(g_ttbr1_l0));
     }
 
+    static void activate_secondary() noexcept {
+        Arch::AArch64::init_mmu(reinterpret_cast<uintptr_t>(g_ttbr0_l0),
+                                reinterpret_cast<uintptr_t>(g_ttbr1_l0));
+    }
+
     HAL::MmuStatus status() const noexcept override {
         uint64_t sctlr = 0ULL;
         asm volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
@@ -1174,3 +1179,7 @@ uintptr_t AddressSpaceBackend::next_mapped_vaddr(uintptr_t root_paddr, uintptr_t
 }
 
 } // namespace HAL
+
+extern "C" void aarch64_activate_secondary_mmu() noexcept {
+    AArch64MemoryControl::activate_secondary();
+}

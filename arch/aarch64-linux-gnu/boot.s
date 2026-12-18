@@ -33,6 +33,35 @@ _start:
     b       1b
 
 // ==========================================================================
+// Secondary CPU Entry Point (Invoked by PSCI CPU_ON with MMU off, x0 = cpu_id)
+// ==========================================================================
+.global secondary_entry
+secondary_entry:
+    // 1. Enable SIMD / Floating-Point access in EL1 and EL0 (CPACR_EL1.FPEN = 0b11)
+    mrs     x1, cpacr_el1
+    orr     x1, x1, #(3 << 20)
+    msr     cpacr_el1, x1
+    isb
+
+    // 2. Install Exception Vector Table into VBAR_EL1
+    adrp    x1, vector_table
+    add     x1, x1, :lo12:vector_table
+    msr     vbar_el1, x1
+    isb
+
+    // 3. Load this CPU's dedicated physical boot stack from g_secondary_stack_tops[cpu_id]
+    adrp    x1, g_secondary_stack_tops
+    add     x1, x1, :lo12:g_secondary_stack_tops
+    ldr     x2, [x1, x0, lsl #3]
+    mov     sp, x2
+
+    // 4. Enter C++ secondary CPU bring-up (x0 = cpu_id)
+    bl      secondary_cpu_entry
+
+2:  wfe
+    b       2b
+
+// ==========================================================================
 // AArch64 Exception Vector Table
 // ==========================================================================
 .section .text.vectors
@@ -391,3 +420,13 @@ kernel_ctx:
 boot_stack_bottom:
     .skip 16384
 boot_stack_top:
+
+.balign 16
+.global g_secondary_stack_tops
+g_secondary_stack_tops:
+    .skip 64                    // 8 x uint64_t stack tops (indexed by cpu_id 0..7)
+
+.balign 16
+.global g_secondary_stacks
+g_secondary_stacks:
+    .skip 131072                // 8 x 16 KiB per-CPU boot stacks

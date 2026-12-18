@@ -21,6 +21,8 @@ void PerCpu::reset_slot(uint32_t id, uint64_t hw_mpidr, uintptr_t kstack_top,
     m_kernel_stack_top = kstack_top;
     m_irq_depth = 0U;
     m_preempt_depth = 0U;
+    __atomic_store_n(&m_timer_ticks, 0ULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&m_ipi_count, 0ULL, __ATOMIC_RELAXED);
     __atomic_store_n(&m_online, online, __ATOMIC_RELEASE);
 }
 

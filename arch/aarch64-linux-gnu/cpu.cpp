@@ -3,7 +3,12 @@
 
 #include "hal/cpu.hpp"
 
+#include "boot/fdt.hpp"
+#include "core/PerCpu.hpp"
+#include "core/log.hpp"
 #include "cpu_context.hpp"
+#include "drivers/irq/gicv2.hpp"
+#include "hal/platform.hpp"
 #include "memory_config.hpp"
 #include "process/Process.hpp"
 
@@ -14,6 +19,10 @@ int64_t enter_user_mode(uintptr_t entry_point, uintptr_t user_sp);
 int64_t enter_user_context(const HAL::CpuContext* ctx);
 [[noreturn]] void return_to_kernel(int64_t exit_code);
 void* memcpy(void* dest, const void* src, size_t count) noexcept;
+void secondary_entry() noexcept;
+void aarch64_activate_secondary_mmu() noexcept;
+extern uint64_t g_secondary_stack_tops[Kernel::Core::MAX_CPUS];
+extern uint8_t g_secondary_stacks[Kernel::Core::MAX_CPUS * 16384U];
 
 [[noreturn]] void kthread_exit_trampoline() noexcept {
     Kernel::Process::exit_current_process(0);
@@ -319,8 +328,8 @@ class AArch64CpuControl : public HAL::CpuControl {
     void send_event() const noexcept override { asm volatile("sev" ::: "memory"); }
 
     void send_ipi(uint32_t target_cpu_mask, HAL::IpiVector vector) noexcept override {
-        (void)target_cpu_mask;
-        (void)vector;
+        Kernel::Drivers::IRQ::GicV2::send_sgi(static_cast<uint8_t>(vector),
+                                              static_cast<uint8_t>(target_cpu_mask & 0xFFU));
     }
 };
 
@@ -341,3 +350,99 @@ void set_platform_memory(uintptr_t ram_base, size_t ram_size) noexcept {
     g_platform_info.ram_size = ram_size;
 }
 } // namespace HAL
+
+namespace {
+
+constexpr uint64_t PSCI_0_2_FN64_CPU_ON = 0xC4000003ULL;
+constexpr size_t SECONDARY_STACK_SIZE = 16384U;
+
+int64_t psci_cpu_on(Kernel::Boot::PsciMethod method, uint64_t target_mpidr, uintptr_t entry_paddr,
+                    uint64_t context_id) noexcept {
+    register uint64_t x0 asm("x0") = PSCI_0_2_FN64_CPU_ON;
+    register uint64_t x1 asm("x1") = target_mpidr;
+    register uint64_t x2 asm("x2") = static_cast<uint64_t>(entry_paddr);
+    register uint64_t x3 asm("x3") = context_id;
+    if (method == Kernel::Boot::PsciMethod::Smc) {
+        asm volatile("smc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
+    } else {
+        asm volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
+    }
+    return static_cast<int64_t>(x0);
+}
+
+} // namespace
+
+extern "C" [[noreturn]] void secondary_cpu_entry(uint32_t cpu_id) noexcept {
+    aarch64_activate_secondary_mmu();
+
+    const uint64_t hw_mpidr = HAL::get_cpu().hardware_cpu_id();
+    const uintptr_t stack_top = static_cast<uintptr_t>(g_secondary_stack_tops[cpu_id]);
+    Kernel::Core::PerCpu* const slot =
+        Kernel::Core::PerCpu::init_secondary(cpu_id, hw_mpidr, stack_top);
+    if (slot != nullptr) {
+        Kernel::Core::PerCpu::bind_current(slot);
+    }
+
+    Kernel::Drivers::IRQ::GicV2::init_secondary_cpu();
+    HAL::Platform::init_periodic_timer(100U);
+    HAL::Platform::enable_timer_irq();
+    HAL::get_cpu().enable_interrupts();
+
+    while (true) {
+        HAL::get_cpu().halt();
+    }
+}
+
+namespace HAL::Platform {
+
+size_t boot_secondary_cpus(const Kernel::Boot::CpuTopology& topo) noexcept {
+    if (topo.count <= 1U || topo.psci_method == Kernel::Boot::PsciMethod::None) {
+        return Kernel::Core::PerCpu::online_count();
+    }
+
+    const uint64_t bsp_mpidr = HAL::get_cpu().hardware_cpu_id();
+    const uintptr_t entry_paddr = reinterpret_cast<uintptr_t>(&secondary_entry);
+    uint32_t next_cpu_id = 1U;
+
+    for (size_t i = 0U; i < topo.count && next_cpu_id < Kernel::Core::MAX_CPUS; ++i) {
+        const uint64_t target_mpidr = topo.mpidrs[i];
+        if (target_mpidr == bsp_mpidr) {
+            continue;
+        }
+
+        const uint32_t cpu_id = next_cpu_id++;
+        const uintptr_t stack_top =
+            reinterpret_cast<uintptr_t>(&g_secondary_stacks[(cpu_id + 1U) * SECONDARY_STACK_SIZE]);
+        g_secondary_stack_tops[cpu_id] = static_cast<uint64_t>(stack_top);
+        HAL::get_cpu().flush_dcache_range(
+            reinterpret_cast<uintptr_t>(&g_secondary_stack_tops[cpu_id]), sizeof(uint64_t));
+        HAL::get_cpu().io_barrier();
+
+        const int64_t rc = psci_cpu_on(topo.psci_method, target_mpidr, entry_paddr, cpu_id);
+        if (rc != 0) {
+            Kernel::Log::warn("smp", "PSCI CPU_ON failed for cpu={} mpidr={:x} rc={}", cpu_id,
+                              Kernel::Log::hex(target_mpidr), rc);
+            continue;
+        }
+
+        // Wait bounded cycles for secondary core to enable MMU and mark itself online
+        const auto* const slot = Kernel::Core::PerCpu::by_id(cpu_id);
+        for (uint32_t spin = 0U; spin < 5000000U; ++spin) {
+            if (slot != nullptr && slot->is_online()) {
+                break;
+            }
+            HAL::get_cpu().cpu_relax();
+        }
+        if (slot != nullptr && slot->is_online()) {
+            Kernel::Log::info("smp", "CPU {} online (mpidr={:x})", cpu_id,
+                              Kernel::Log::hex(target_mpidr));
+        } else {
+            Kernel::Log::warn("smp", "Timed out waiting for CPU {} (mpidr={:x})", cpu_id,
+                              Kernel::Log::hex(target_mpidr));
+        }
+    }
+
+    return Kernel::Core::PerCpu::online_count();
+}
+
+} // namespace HAL::Platform

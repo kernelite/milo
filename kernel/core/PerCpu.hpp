@@ -71,17 +71,33 @@ class alignas(64) PerCpu final {
         }
     }
 
+    void inc_timer_ticks() noexcept {
+        (void)__atomic_add_fetch(&m_timer_ticks, 1ULL, __ATOMIC_RELAXED);
+    }
+    [[nodiscard]] uint64_t timer_ticks() const noexcept {
+        return __atomic_load_n(&m_timer_ticks, __ATOMIC_RELAXED);
+    }
+
+    void inc_ipi_count() noexcept {
+        (void)__atomic_add_fetch(&m_ipi_count, 1ULL, __ATOMIC_RELAXED);
+    }
+    [[nodiscard]] uint64_t ipi_count() const noexcept {
+        return __atomic_load_n(&m_ipi_count, __ATOMIC_RELAXED);
+    }
+
   private:
     void reset_slot(uint32_t id, uint64_t hw_mpidr, uintptr_t kstack_top, bool online) noexcept;
 
-    uint32_t m_cpu_id{0U};
     uint64_t m_mpidr{0ULL};
-    bool m_online{false};
     Process::Process* m_current_process{nullptr};
     Process::Process* m_idle_process{nullptr};
     uintptr_t m_kernel_stack_top{0U};
+    uint64_t m_timer_ticks{0ULL};
+    uint64_t m_ipi_count{0ULL};
+    uint32_t m_cpu_id{0U};
     uint32_t m_irq_depth{0U};
     uint32_t m_preempt_depth{0U};
+    bool m_online{false};
 };
 
 } // namespace Kernel::Core

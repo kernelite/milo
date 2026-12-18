@@ -111,6 +111,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     const bool dtb_valid = Kernel::Boot::validate_header(dtb_paddr, &dtb_size);
     const Kernel::Boot::MemoryMap mem_map = Kernel::Boot::find_memory_regions(dtb_paddr);
     const Kernel::Boot::ReserveMap reserve_map = Kernel::Boot::find_memory_reservations(dtb_paddr);
+    const Kernel::Boot::CpuTopology cpu_topo = Kernel::Boot::find_cpu_topology(dtb_paddr);
     g_initrd_loc = Kernel::Boot::find_initrd(dtb_paddr);
 
     for (size_t i = 0U; i < mem_map.count; ++i) {
@@ -158,7 +159,8 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     HAL::Platform::init_periodic_timer(100U);
     HAL::Platform::enable_timer_irq();
     Kernel::Scheduler::init();
-    Kernel::Log::info("kernel", "GICv2 & 100Hz Preemptive Scheduler initialized.");
+    const size_t online_cpus = HAL::Platform::boot_secondary_cpus(cpu_topo);
+    Kernel::Log::info("kernel", "GICv2, 100Hz Timer, Scheduler & {} CPU(s) online.", online_cpus);
 
     // Stage 7b: Run optional platform-device and late-mount subsystem hooks
     Kernel::Core::SubsystemRegistry::run_stage(Kernel::Core::BootStage::PlatformDevices, boot_ctx);
