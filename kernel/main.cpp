@@ -4,6 +4,7 @@
 #include "boot/fdt.hpp"
 #include "boot/initrd_cpio.hpp"
 #include "core/KernelHandle.hpp"
+#include "core/PerCpu.hpp"
 #include "core/log.hpp"
 #include "core/subsystems.hpp"
 #include "hal/console.hpp"
@@ -100,6 +101,7 @@ extern "C" void kmain(uintptr_t dtb_paddr) {
     // Stage 1: Early Console Init (PL011 UART via physical MMIO) and .init_array constructors
     HAL::get_console().init();
     run_init_array();
+    Kernel::Core::PerCpu::init_bsp(HAL::get_cpu().hardware_cpu_id());
     Kernel::Log::set_level(Kernel::Log::Level::Warn);
     Kernel::Log::info("kernel", "Core HAL initialised successfully.");
     Kernel::Log::info("boot", "DTB Pointer: {:x}", Kernel::Log::hex(dtb_paddr));

@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <sched.h>
 
 namespace {
 
@@ -102,9 +103,9 @@ class HostConsole final : public HAL::Console {
 
 class HostCpuControl final : public HAL::CpuControl {
   public:
-    void enable_interrupts() override { m_irq_enabled = true; }
-    void disable_interrupts() override { m_irq_enabled = false; }
-    bool interrupts_enabled() const override { return m_irq_enabled; }
+    void enable_interrupts() override { tls_irq_enabled = true; }
+    void disable_interrupts() override { tls_irq_enabled = false; }
+    bool interrupts_enabled() const override { return tls_irq_enabled; }
     uint8_t current_el() const override { return 1U; }
     void halt() override {}
 
@@ -273,10 +274,36 @@ class HostCpuControl final : public HAL::CpuControl {
 
     void poll_interrupts_once() noexcept override {}
 
-    void reset() noexcept { m_irq_enabled = false; }
+    uint32_t cpu_id() const noexcept override { return tls_cpu_id; }
+
+    uint64_t hardware_cpu_id() const noexcept override { return static_cast<uint64_t>(tls_cpu_id); }
+
+    void set_per_cpu_pointer(uintptr_t ptr) noexcept override { tls_per_cpu_ptr = ptr; }
+
+    uintptr_t get_per_cpu_pointer() const noexcept override { return tls_per_cpu_ptr; }
+
+    void cpu_relax() const noexcept override { (void)sched_yield(); }
+
+    void send_event() const noexcept override {}
+
+    void send_ipi(uint32_t target_cpu_mask, HAL::IpiVector vector) noexcept override {
+        __atomic_add_fetch(&g_stats.ipis_sent, 1U, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_stats.last_ipi_mask, target_cpu_mask, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_stats.last_ipi_vector, static_cast<uint8_t>(vector), __ATOMIC_RELAXED);
+    }
+
+    static void set_thread_cpu_id(uint32_t cpu_id) noexcept { tls_cpu_id = cpu_id; }
+
+    void reset() noexcept {
+        tls_irq_enabled = false;
+        tls_cpu_id = 0U;
+        tls_per_cpu_ptr = 0U;
+    }
 
   private:
-    bool m_irq_enabled{false};
+    static inline thread_local bool tls_irq_enabled{false};
+    static inline thread_local uint32_t tls_cpu_id{0U};
+    static inline thread_local uintptr_t tls_per_cpu_ptr{0U};
 };
 
 class HostMemoryControl final : public HAL::MemoryControl {
@@ -873,6 +900,10 @@ void enable_mock_irq_controller(bool enabled) noexcept {
 
 void set_switch_callback(SwitchCallbackFn cb) noexcept {
     g_switch_callback = cb;
+}
+
+void set_mock_cpu_id(uint32_t cpu_id) noexcept {
+    HostCpuControl::set_thread_cpu_id(cpu_id);
 }
 
 MockStats get_mock_stats() noexcept {

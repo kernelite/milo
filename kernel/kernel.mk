@@ -33,6 +33,7 @@ CXXFLAGS += -DMILO_ENABLE_KERNEL_SHELL=$(ENABLE_KERNEL_SHELL) \
 KERNEL_RING0_CORE_SRCS := \
     kernel/boot/fdt.cpp \
     kernel/boot/initrd_cpio.cpp \
+    kernel/core/PerCpu.cpp \
     kernel/core/log.cpp \
     kernel/core/subsystems.cpp \
     kernel/ddk/KernelPlatformServices.cpp \
