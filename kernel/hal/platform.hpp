@@ -8,6 +8,10 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace Kernel::Boot {
+struct CpuTopology;
+} // namespace Kernel::Boot
+
 namespace Kernel::Drivers::Block {
 class BlockDevice;
 } // namespace Kernel::Drivers::Block
@@ -100,6 +104,10 @@ void enable_timer_irq() noexcept;
 void disable_timer_irq() noexcept;
 void init_periodic_timer(uint32_t hz) noexcept;
 void disable_periodic_timer() noexcept;
+
+// Brings secondary CPUs online using the FDT CPU topology and PSCI.
+// Returns total online CPU count (including BSP CPU 0).
+size_t boot_secondary_cpus(const Kernel::Boot::CpuTopology& topo) noexcept;
 
 // Platform default MMIO fallbacks (when FDT nodes are absent)
 void default_fw_cfg_mmio(uintptr_t& out_base_paddr, size_t& out_size) noexcept;

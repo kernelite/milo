@@ -20,6 +20,7 @@ constexpr uintptr_t GICD_ICACTIVER_OFF = 0x380U;
 constexpr uintptr_t GICD_IPRIORITYR_OFF = 0x400U;
 constexpr uintptr_t GICD_ITARGETSR_OFF = 0x800U;
 constexpr uintptr_t GICD_ICFGR_OFF = 0xC00U;
+constexpr uintptr_t GICD_SGIR_OFF = 0xF00U;
 
 constexpr uintptr_t GICC_CTLR_OFF = 0x000U;
 constexpr uintptr_t GICC_PMR_OFF = 0x004U;
@@ -30,6 +31,8 @@ constexpr uint32_t GICD_CTLR_ENABLE = 1U;
 constexpr uint32_t GICC_CTLR_ENABLE = 1U;
 constexpr uint32_t GICC_PMR_UNMASK_ALL = 0xF0U;
 constexpr uint32_t GICC_IAR_INTID_MASK = 0x3FFU;
+constexpr uint32_t GICC_IAR_RAW_MASK = 0x1FFFU;
+constexpr uint32_t MAX_SGI_IRQ = 15U;
 
 struct IrqSlot {
     IrqHandler handler{nullptr};
@@ -377,17 +380,21 @@ bool GicV2::dispatch_irq(uint32_t irq) noexcept {
     return true;
 }
 
-uint32_t GicV2::acknowledge_irq() noexcept {
+uint32_t GicV2::acknowledge_irq_raw() noexcept {
     const uintptr_t gicc = gicc_base();
     if (gicc == 0U) {
         return SPURIOUS_IRQ_THRESHOLD;
     }
     const auto* const gicc_iar = reinterpret_cast<const volatile uint32_t*>(gicc + GICC_IAR_OFF);
-    return *gicc_iar & GICC_IAR_INTID_MASK;
+    return *gicc_iar & GICC_IAR_RAW_MASK;
 }
 
-void GicV2::end_of_interrupt(uint32_t irq) noexcept {
-    if (irq >= SPURIOUS_IRQ_THRESHOLD) {
+uint32_t GicV2::acknowledge_irq() noexcept {
+    return acknowledge_irq_raw() & GICC_IAR_INTID_MASK;
+}
+
+void GicV2::end_of_interrupt_raw(uint32_t raw_iar) noexcept {
+    if ((raw_iar & GICC_IAR_INTID_MASK) >= SPURIOUS_IRQ_THRESHOLD) {
         return;
     }
     const uintptr_t gicc = gicc_base();
@@ -395,7 +402,52 @@ void GicV2::end_of_interrupt(uint32_t irq) noexcept {
         return;
     }
     auto* const gicc_eoir = reinterpret_cast<volatile uint32_t*>(gicc + GICC_EOIR_OFF);
-    *gicc_eoir = irq;
+    *gicc_eoir = raw_iar & GICC_IAR_RAW_MASK;
+}
+
+void GicV2::end_of_interrupt(uint32_t irq) noexcept {
+    end_of_interrupt_raw(irq & GICC_IAR_INTID_MASK);
+}
+
+void GicV2::init_secondary_cpu() noexcept {
+    const Sync::IrqGuard irq_guard{};
+    const uintptr_t gicd = gicd_base();
+    const uintptr_t gicc = gicc_base();
+    if (gicd == 0U || gicc == 0U || !g_initialized) {
+        return;
+    }
+
+    // Configure banked per-CPU SGI/PPI registers (INTIDs 0..31) without touching global GICD_CTLR
+    *reinterpret_cast<volatile uint32_t*>(gicd + GICD_IGROUPR_OFF) = 0U;
+    *reinterpret_cast<volatile uint32_t*>(gicd + GICD_ICENABLER_OFF) = 0xFFFF0000U; // Disable PPIs
+    *reinterpret_cast<volatile uint32_t*>(gicd + GICD_ISENABLER_OFF) = 0x0000FFFFU; // Enable SGIs
+    *reinterpret_cast<volatile uint32_t*>(gicd + GICD_ICPENDR_OFF) = 0xFFFFFFFFU;
+    *reinterpret_cast<volatile uint32_t*>(gicd + GICD_ICACTIVER_OFF) = 0xFFFFFFFFU;
+
+    const uint32_t prio_word = (static_cast<uint32_t>(DEFAULT_IRQ_PRIORITY) << 24U) |
+                               (static_cast<uint32_t>(DEFAULT_IRQ_PRIORITY) << 16U) |
+                               (static_cast<uint32_t>(DEFAULT_IRQ_PRIORITY) << 8U) |
+                               static_cast<uint32_t>(DEFAULT_IRQ_PRIORITY);
+    for (uint32_t word_off = 0U; word_off < 32U; word_off += 4U) {
+        *reinterpret_cast<volatile uint32_t*>(gicd + GICD_IPRIORITYR_OFF + word_off) = prio_word;
+    }
+
+    *reinterpret_cast<volatile uint32_t*>(gicc + GICC_PMR_OFF) = GICC_PMR_UNMASK_ALL;
+    *reinterpret_cast<volatile uint32_t*>(gicc + GICC_CTLR_OFF) = GICC_CTLR_ENABLE;
+}
+
+void GicV2::send_sgi(uint8_t sgi_id, uint8_t target_cpu_mask) noexcept {
+    if (sgi_id > MAX_SGI_IRQ || target_cpu_mask == 0U || !g_initialized) {
+        return;
+    }
+    const uintptr_t gicd = gicd_base();
+    if (gicd == 0U) {
+        return;
+    }
+    HAL::get_cpu().write_barrier();
+    const uint32_t sgir =
+        (static_cast<uint32_t>(target_cpu_mask) << 16U) | static_cast<uint32_t>(sgi_id);
+    *reinterpret_cast<volatile uint32_t*>(gicd + GICD_SGIR_OFF) = sgir;
 }
 
 } // namespace Kernel::Drivers::IRQ

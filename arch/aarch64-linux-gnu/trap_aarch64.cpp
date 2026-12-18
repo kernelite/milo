@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#include "core/PerCpu.hpp"
 #include "core/log.hpp"
 #include "cpu_context.hpp"
 #include "hal/console.hpp"
@@ -100,17 +101,30 @@ void dump_registers(const AArch64CpuContext* arch_ctx) noexcept {
 extern "C" {
 
 void aarch64_handle_irq_exception(HAL::CpuContext* ctx) noexcept {
-    const uint32_t irq = HAL::QemuVirt::GicV2::acknowledge_irq();
+    const uint32_t raw_iar = HAL::QemuVirt::GicV2::acknowledge_irq_raw();
+    const uint32_t irq = raw_iar & 0x3FFU;
     if (irq >= Kernel::Drivers::IRQ::SPURIOUS_IRQ_THRESHOLD) {
         return; // Spurious interrupt (1020..1023) — must not write EOIR
     }
 
     auto* const arch_ctx = reinterpret_cast<AArch64CpuContext*>(ctx);
     const bool from_user = (arch_ctx != nullptr) && ((arch_ctx->spsr_el1 & 0x0FU) == 0U);
+    auto& per_cpu = Kernel::Core::PerCpu::current();
+
+    if (irq < 16U) {
+        per_cpu.inc_ipi_count();
+        (void)Kernel::Drivers::IRQ::GicV2::dispatch_irq(irq);
+        HAL::QemuVirt::GicV2::end_of_interrupt_raw(raw_iar);
+        return;
+    }
 
     if (irq == HAL::QemuVirt::TIMER_PPI_IRQ) {
         HAL::QemuVirt::GenericTimer::reload();
-        HAL::QemuVirt::GicV2::end_of_interrupt(irq);
+        HAL::QemuVirt::GicV2::end_of_interrupt_raw(raw_iar);
+        per_cpu.inc_timer_ticks();
+        if (per_cpu.cpu_id() != 0U) {
+            return;
+        }
         if (from_user) {
             const uint64_t tk = Kernel::Scheduler::timer_ticks();
             if (tk >= 4500ULL && tk <= 4600ULL && (tk % 10ULL) == 0ULL) {
@@ -132,7 +146,7 @@ void aarch64_handle_irq_exception(HAL::CpuContext* ctx) noexcept {
         Kernel::Process::deliver_pending_signals(*ctx);
     }
 
-    HAL::QemuVirt::GicV2::end_of_interrupt(irq);
+    HAL::QemuVirt::GicV2::end_of_interrupt_raw(raw_iar);
 }
 
 void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t far) noexcept {

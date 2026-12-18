@@ -945,4 +945,166 @@ FwCfgDevice find_fw_cfg_device(uintptr_t dtb_paddr) noexcept {
     return dev;
 }
 
+bool find_cpu_topology(uintptr_t dtb_paddr, CpuTopology& out_topo) noexcept {
+    out_topo = CpuTopology{};
+
+    FdtHeader hdr{};
+    if (!parse_header(dtb_paddr, hdr, false)) {
+        return false;
+    }
+
+    const auto* const base = reinterpret_cast<const uint8_t*>(dtb_paddr);
+    const auto* const struct_base = base + hdr.off_dt_struct;
+    const auto* const strings_base = base + hdr.off_dt_strings;
+    const uint32_t struct_size = hdr.size_dt_struct;
+    const uint32_t strings_size = hdr.size_dt_strings;
+
+    constexpr size_t MAX_DTB_DEPTH = 16U;
+    struct NodeFrame {
+        const uint8_t* reg_data{nullptr};
+        uint32_t addr_cells{2U};
+        uint32_t reg_len{0U};
+        bool in_cpus{false};
+        bool is_cpu_node{false};
+        bool is_psci_node{false};
+        bool is_disabled{false};
+    };
+
+    NodeFrame stack[MAX_DTB_DEPTH]{};
+    uint32_t depth = 0U;
+
+    uint32_t offset = 0U;
+    while (offset + 4U <= struct_size) {
+        const uint32_t token = read_be32(struct_base + offset);
+        offset += 4U;
+
+        if (token == FDT_NOP) {
+            continue;
+        }
+        if (token == FDT_END) {
+            break;
+        }
+        if (token == FDT_BEGIN_NODE) {
+            const char* const node_name = reinterpret_cast<const char*>(struct_base + offset);
+            uint32_t name_end = offset;
+            while (name_end < struct_size && struct_base[name_end] != 0U) {
+                ++name_end;
+            }
+            if (name_end >= struct_size) {
+                break;
+            }
+            const size_t padded_len = align_up_4(static_cast<size_t>(name_end - offset) + 1U);
+            if (padded_len > struct_size - offset) {
+                break;
+            }
+            offset += static_cast<uint32_t>(padded_len);
+
+            if (depth < MAX_DTB_DEPTH) {
+                const uint32_t parent_ac = (depth > 0U) ? stack[depth - 1U].addr_cells : 2U;
+                const bool parent_in_cpus = (depth > 0U) && stack[depth - 1U].in_cpus;
+                const bool is_cpus_dir = (depth == 1U) && str_eq(node_name, "cpus");
+                const bool is_psci_dir = (depth == 1U) && (str_eq(node_name, "psci") ||
+                                                           str_starts_with(node_name, "psci@"));
+                const bool is_cpu_entry = parent_in_cpus && str_starts_with(node_name, "cpu@");
+                stack[depth] = NodeFrame{
+                    .reg_data = nullptr,
+                    .addr_cells = is_cpus_dir ? 1U : parent_ac,
+                    .reg_len = 0U,
+                    .in_cpus = is_cpus_dir,
+                    .is_cpu_node = is_cpu_entry,
+                    .is_psci_node = is_psci_dir,
+                    .is_disabled = false,
+                };
+            }
+            ++depth;
+            continue;
+        }
+        if (token == FDT_END_NODE) {
+            if (depth > 0U) {
+                --depth;
+                if (depth < MAX_DTB_DEPTH) {
+                    const NodeFrame& frame = stack[depth];
+                    if (frame.is_cpu_node && !frame.is_disabled && frame.reg_data != nullptr &&
+                        out_topo.count < CpuTopology::MAX_DISCOVERED_CPUS) {
+                        const uint32_t parent_ac = (depth > 0U) ? stack[depth - 1U].addr_cells : 1U;
+                        uint64_t mpidr = 0ULL;
+                        bool ok = false;
+                        if (parent_ac == 1U && frame.reg_len >= 4U) {
+                            mpidr = static_cast<uint64_t>(read_be32(frame.reg_data));
+                            ok = true;
+                        } else if (parent_ac == 2U && frame.reg_len >= 8U) {
+                            mpidr = read_be64(frame.reg_data);
+                            ok = true;
+                        }
+                        if (ok) {
+                            out_topo.mpidrs[out_topo.count++] = mpidr & 0xFF00FFFFFFULL;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if (token == FDT_PROP) {
+            if (offset + 8U > struct_size) {
+                break;
+            }
+            const uint32_t prop_len = read_be32(struct_base + offset);
+            const uint32_t nameoff = read_be32(struct_base + offset + 4U);
+            offset += 8U;
+
+            const size_t padded_len = align_up_4(prop_len);
+            if (padded_len > struct_size - offset) {
+                break;
+            }
+            const auto* const prop_data = struct_base + offset;
+            offset += static_cast<uint32_t>(padded_len);
+
+            if (depth == 0U || depth > MAX_DTB_DEPTH) {
+                continue;
+            }
+
+            const char* const prop_name = lookup_string(strings_base, strings_size, nameoff);
+            if (prop_name == nullptr) {
+                continue;
+            }
+
+            NodeFrame& frame = stack[depth - 1U];
+            if (str_eq(prop_name, "#address-cells") && prop_len == 4U) {
+                frame.addr_cells = read_be32(prop_data);
+            } else if (str_eq(prop_name, "device_type") &&
+                       prop_str_eq(prop_data, prop_len, "cpu")) {
+                frame.is_cpu_node = true;
+            } else if (str_eq(prop_name, "compatible")) {
+                if (prop_strlist_contains(prop_data, prop_len, "arm,psci-0.2") ||
+                    prop_strlist_contains(prop_data, prop_len, "arm,psci-1.0") ||
+                    prop_strlist_contains(prop_data, prop_len, "arm,psci")) {
+                    frame.is_psci_node = true;
+                }
+            } else if (str_eq(prop_name, "method") && frame.is_psci_node) {
+                if (prop_str_eq(prop_data, prop_len, "hvc")) {
+                    out_topo.psci_method = PsciMethod::Hvc;
+                } else if (prop_str_eq(prop_data, prop_len, "smc")) {
+                    out_topo.psci_method = PsciMethod::Smc;
+                }
+            } else if (str_eq(prop_name, "status")) {
+                frame.is_disabled = prop_str_eq(prop_data, prop_len, "disabled") ||
+                                    prop_str_eq(prop_data, prop_len, "fail");
+            } else if (str_eq(prop_name, "reg")) {
+                frame.reg_data = prop_data;
+                frame.reg_len = prop_len;
+            }
+            continue;
+        }
+        break;
+    }
+
+    return out_topo.count > 0U;
+}
+
+CpuTopology find_cpu_topology(uintptr_t dtb_paddr) noexcept {
+    CpuTopology topo{};
+    (void)find_cpu_topology(dtb_paddr, topo);
+    return topo;
+}
+
 } // namespace Kernel::Boot

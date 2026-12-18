@@ -55,6 +55,19 @@ struct FwCfgDevice {
     bool valid{false};
 };
 
+enum class PsciMethod : uint8_t {
+    None = 0U,
+    Hvc = 1U,
+    Smc = 2U,
+};
+
+struct CpuTopology {
+    static constexpr size_t MAX_DISCOVERED_CPUS = 16U;
+    uint64_t mpidrs[MAX_DISCOVERED_CPUS]{};
+    size_t count{0U};
+    PsciMethod psci_method{PsciMethod::None};
+};
+
 bool validate_header(uintptr_t dtb_paddr, size_t* out_totalsize = nullptr) noexcept;
 bool find_memory_regions(uintptr_t dtb_paddr, MemoryMap& out_map) noexcept;
 MemoryMap find_memory_regions(uintptr_t dtb_paddr) noexcept;
@@ -64,5 +77,7 @@ bool find_virtio_mmio_devices(uintptr_t dtb_paddr, VirtioMmioList& out_list) noe
 VirtioMmioList find_virtio_mmio_devices(uintptr_t dtb_paddr) noexcept;
 bool find_fw_cfg_device(uintptr_t dtb_paddr, FwCfgDevice& out_dev) noexcept;
 FwCfgDevice find_fw_cfg_device(uintptr_t dtb_paddr) noexcept;
+bool find_cpu_topology(uintptr_t dtb_paddr, CpuTopology& out_topo) noexcept;
+CpuTopology find_cpu_topology(uintptr_t dtb_paddr) noexcept;
 
 } // namespace Kernel::Boot

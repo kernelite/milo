@@ -448,10 +448,12 @@ distclean:
 QEMU             ?= qemu-system-aarch64
 QEMU_VNC_DISPLAY ?= 0.0.0.0:0
 QEMU_MEM         ?= 256M
+QEMU_SMP         ?= 1
 DISK_IMG         ?= disk.img
 DISK_SIZE_MB     ?= 4
 QEMU_COMMON_FLAGS := -M virt \
                      -cpu cortex-a57 \
+                     -smp $(QEMU_SMP) \
                      -m $(QEMU_MEM) \
                      -kernel $(BUILD_DIR)/$(TARGET) \
                      -initrd $(INITRD) \
