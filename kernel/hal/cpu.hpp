@@ -19,6 +19,13 @@ struct alignas(16) KernelContext {
 };
 static_assert(sizeof(KernelContext) == 112U, "KernelContext must be 112 bytes");
 
+enum class IpiVector : uint8_t {
+    Reschedule = 0U,
+    TlbShootdown = 1U,
+    Stop = 2U,
+    CallFunction = 3U,
+};
+
 struct PlatformInfo {
     uintptr_t ram_base;
     size_t ram_size;
@@ -95,6 +102,15 @@ class CpuControl {
     virtual void write_barrier() const noexcept = 0;
     virtual void io_barrier() const noexcept = 0;
     virtual void poll_interrupts_once() noexcept = 0;
+
+    // --- SMP & Per-CPU Primitives ---
+    virtual uint32_t cpu_id() const noexcept = 0;
+    virtual uint64_t hardware_cpu_id() const noexcept = 0;
+    virtual void set_per_cpu_pointer(uintptr_t ptr) noexcept = 0;
+    virtual uintptr_t get_per_cpu_pointer() const noexcept = 0;
+    virtual void cpu_relax() const noexcept = 0;
+    virtual void send_event() const noexcept = 0;
+    virtual void send_ipi(uint32_t target_cpu_mask, IpiVector vector) noexcept = 0;
 };
 
 CpuControl& get_cpu() noexcept;

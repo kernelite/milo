@@ -293,6 +293,35 @@ class AArch64CpuControl : public HAL::CpuControl {
                      :
                      : "memory");
     }
+
+    uint32_t cpu_id() const noexcept override {
+        return static_cast<uint32_t>(hardware_cpu_id() & 0xFFULL);
+    }
+
+    uint64_t hardware_cpu_id() const noexcept override {
+        uint64_t mpidr = 0ULL;
+        asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+        return mpidr & 0xFF00FFFFFFULL;
+    }
+
+    void set_per_cpu_pointer(uintptr_t ptr) noexcept override {
+        asm volatile("msr tpidr_el1, %0\n\tisb" : : "r"(ptr) : "memory");
+    }
+
+    uintptr_t get_per_cpu_pointer() const noexcept override {
+        uintptr_t ptr = 0U;
+        asm volatile("mrs %0, tpidr_el1" : "=r"(ptr));
+        return ptr;
+    }
+
+    void cpu_relax() const noexcept override { asm volatile("yield" ::: "memory"); }
+
+    void send_event() const noexcept override { asm volatile("sev" ::: "memory"); }
+
+    void send_ipi(uint32_t target_cpu_mask, HAL::IpiVector vector) noexcept override {
+        (void)target_cpu_mask;
+        (void)vector;
+    }
 };
 
 constinit AArch64CpuControl aarch64_cpu{};

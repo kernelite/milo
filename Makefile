@@ -72,13 +72,13 @@ HOST_COMMON_CXXFLAGS := -std=c++20 -g -Wall -Wextra -Werror -Wpedantic \
                         -Wshadow -Wconversion -Wsign-conversion -Wnull-dereference \
                         -fno-exceptions -fno-rtti -DHOST_TEST -DSNITCH_WITH_EXCEPTIONS=0 \
                         -MMD -MP
-HOST_COMMON_LDFLAGS  := -L/usr/local/lib -lsnitch
+HOST_COMMON_LDFLAGS  := -L/usr/local/lib -lsnitch -pthread
 
 HOST_CXXFLAGS := $(HOST_COMMON_CXXFLAGS) -O1 -fsanitize=address,undefined -fno-omit-frame-pointer
 HOST_LDFLAGS  := -fsanitize=address,undefined $(HOST_COMMON_LDFLAGS)
 HOST_INCLUDES := -Iinclude -Ikernel -Iarch/$(ARCH) -Itests/host
 
-HOST_COV_CXXFLAGS := $(HOST_COMMON_CXXFLAGS) -O0 --coverage
+HOST_COV_CXXFLAGS := $(HOST_COMMON_CXXFLAGS) -O0 --coverage -fprofile-update=atomic
 HOST_COV_LDFLAGS  := --coverage $(HOST_COMMON_LDFLAGS)
 
 HOST_TEST_CASE_SRCS := $(sort $(wildcard tests/host/*.cpp) $(wildcard tests/host/mocks/*.cpp))

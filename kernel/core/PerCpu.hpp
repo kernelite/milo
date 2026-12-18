@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace Kernel::Process {
+class Process;
+} // namespace Kernel::Process
+
+namespace Kernel::Core {
+
+constexpr uint32_t MAX_CPUS = 8U;
+
+// Cache-line-aligned per-CPU execution state, bound to the current core via HAL::CpuControl
+// (TPIDR_EL1 on AArch64, thread-local pointer in host tests).
+class alignas(64) PerCpu final {
+  public:
+    constexpr PerCpu() noexcept = default;
+    ~PerCpu() noexcept = default;
+
+    PerCpu(const PerCpu&) = delete;
+    PerCpu& operator=(const PerCpu&) = delete;
+    PerCpu(PerCpu&&) = delete;
+    PerCpu& operator=(PerCpu&&) = delete;
+
+    static void init_bsp(uint64_t mpidr) noexcept;
+    static PerCpu* init_secondary(uint32_t cpu_id, uint64_t mpidr, uintptr_t kstack_top) noexcept;
+    static void bind_current(PerCpu* cpu) noexcept;
+
+    [[nodiscard]] static PerCpu& current() noexcept;
+    [[nodiscard]] static PerCpu* try_current() noexcept;
+    [[nodiscard]] static PerCpu* by_id(uint32_t cpu_id) noexcept;
+    [[nodiscard]] static uint32_t online_count() noexcept;
+    [[nodiscard]] static uint32_t current_cpu_id() noexcept;
+    static void reset_for_test() noexcept;
+
+    [[nodiscard]] uint32_t cpu_id() const noexcept { return m_cpu_id; }
+    [[nodiscard]] uint64_t mpidr() const noexcept { return m_mpidr; }
+
+    [[nodiscard]] bool is_online() const noexcept {
+        return __atomic_load_n(&m_online, __ATOMIC_ACQUIRE);
+    }
+    void set_online(bool online) noexcept;
+
+    [[nodiscard]] Process::Process* current_process() const noexcept { return m_current_process; }
+    void set_current_process(Process::Process* proc) noexcept { m_current_process = proc; }
+
+    [[nodiscard]] Process::Process* idle_process() const noexcept { return m_idle_process; }
+    void set_idle_process(Process::Process* proc) noexcept { m_idle_process = proc; }
+
+    [[nodiscard]] uintptr_t kernel_stack_top() const noexcept { return m_kernel_stack_top; }
+    void set_kernel_stack_top(uintptr_t top) noexcept { m_kernel_stack_top = top; }
+
+    [[nodiscard]] uint32_t irq_depth() const noexcept { return m_irq_depth; }
+    void enter_irq() noexcept { ++m_irq_depth; }
+    void exit_irq() noexcept {
+        if (m_irq_depth > 0U) {
+            --m_irq_depth;
+        }
+    }
+    [[nodiscard]] bool in_irq() const noexcept { return m_irq_depth > 0U; }
+
+    [[nodiscard]] uint32_t preempt_depth() const noexcept { return m_preempt_depth; }
+    void preempt_disable() noexcept { ++m_preempt_depth; }
+    void preempt_enable() noexcept {
+        if (m_preempt_depth > 0U) {
+            --m_preempt_depth;
+        }
+    }
+
+  private:
+    void reset_slot(uint32_t id, uint64_t hw_mpidr, uintptr_t kstack_top, bool online) noexcept;
+
+    uint32_t m_cpu_id{0U};
+    uint64_t m_mpidr{0ULL};
+    bool m_online{false};
+    Process::Process* m_current_process{nullptr};
+    Process::Process* m_idle_process{nullptr};
+    uintptr_t m_kernel_stack_top{0U};
+    uint32_t m_irq_depth{0U};
+    uint32_t m_preempt_depth{0U};
+};
+
+} // namespace Kernel::Core
