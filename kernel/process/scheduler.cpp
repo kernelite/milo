@@ -114,8 +114,8 @@ void Runqueue::remove(Process::Process* proc) noexcept {
 void init() noexcept {
     const Sync::IrqGuard irq_guard;
     g_runqueue = Runqueue{};
-    g_timer_wq = Process::WaitQueue{};
-    g_poll_wq = Process::WaitQueue{};
+    g_timer_wq.reset();
+    g_poll_wq.reset();
     g_timer_ticks = 0ULL;
     g_in_schedule = false;
 }

@@ -4,7 +4,7 @@
 #include "drivers/irq/gicv2.hpp"
 
 #include "mm/AddressSpace.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 
 namespace Kernel::Drivers::IRQ {
 
@@ -39,6 +39,8 @@ struct IrqSlot {
     void* context{nullptr};
 };
 
+constinit Sync::IrqSpinLock g_gic_lock{};
+
 uintptr_t g_gicd_phys_base = 0U;
 uintptr_t g_gicc_phys_base = 0U;
 uintptr_t g_gicd_virt_base = 0U;
@@ -70,16 +72,71 @@ void write_byte_in_word(uintptr_t reg_addr, uint32_t byte_index, uint8_t value) 
     *reg = current;
 }
 
+void enable_irq_locked(uint32_t irq) noexcept {
+    const uintptr_t gicd = gicd_base();
+    if (gicd == 0U) {
+        return;
+    }
+    auto* const isenabler = reinterpret_cast<volatile uint32_t*>(
+        gicd + GICD_ISENABLER_OFF + (static_cast<uintptr_t>(irq / 32U) * 4U));
+    *isenabler = 1U << (irq % 32U);
+}
+
+void disable_irq_locked(uint32_t irq) noexcept {
+    const uintptr_t gicd = gicd_base();
+    if (gicd == 0U) {
+        return;
+    }
+    auto* const icenabler = reinterpret_cast<volatile uint32_t*>(
+        gicd + GICD_ICENABLER_OFF + (static_cast<uintptr_t>(irq / 32U) * 4U));
+    *icenabler = 1U << (irq % 32U);
+}
+
+void set_irq_priority_locked(uint32_t irq, uint8_t priority) noexcept {
+    const uintptr_t gicd = gicd_base();
+    if (gicd == 0U) {
+        return;
+    }
+    const uintptr_t aligned_off = static_cast<uintptr_t>(irq & ~3U);
+    write_byte_in_word(gicd + GICD_IPRIORITYR_OFF + aligned_off, irq & 3U, priority);
+}
+
+void set_spi_target_locked(uint32_t irq, uint8_t cpu_mask) noexcept {
+    const uintptr_t gicd = gicd_base();
+    if (gicd == 0U) {
+        return;
+    }
+    const uintptr_t aligned_off = static_cast<uintptr_t>(irq & ~3U);
+    write_byte_in_word(gicd + GICD_ITARGETSR_OFF + aligned_off, irq & 3U, cpu_mask);
+}
+
+void set_irq_trigger_locked(uint32_t irq, IrqTriggerMode mode) noexcept {
+    const uintptr_t gicd = gicd_base();
+    if (gicd == 0U) {
+        return;
+    }
+    const uintptr_t reg_off = static_cast<uintptr_t>(irq / 16U) * 4U;
+    auto* const icfgr = reinterpret_cast<volatile uint32_t*>(gicd + GICD_ICFGR_OFF + reg_off);
+
+    const uint32_t bit_shift = (irq % 16U) * 2U;
+    const uint32_t field_mask = 0x3U << bit_shift;
+    const uint32_t encoded = (mode == IrqTriggerMode::EdgeRising) ? (0x2U << bit_shift) : 0U;
+
+    uint32_t current = *icfgr;
+    current = (current & ~field_mask) | encoded;
+    *icfgr = current;
+}
+
 } // namespace
 
 void GicV2::set_mmio_bases(uintptr_t gicd_virt_base, uintptr_t gicc_virt_base) noexcept {
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
     g_gicd_virt_base = gicd_virt_base;
     g_gicc_virt_base = gicc_virt_base;
 }
 
 void GicV2::on_mmu_enabled() noexcept {
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
     if (g_gicd_phys_base != 0U) {
         g_gicd_virt_base = Kernel::MM::phys_to_virt(g_gicd_phys_base);
     }
@@ -89,7 +146,7 @@ void GicV2::on_mmu_enabled() noexcept {
 }
 
 void GicV2::reset_handlers() noexcept {
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
     for (auto& slot : g_irq_handlers) {
         slot = IrqSlot{};
     }
@@ -104,7 +161,7 @@ uint32_t GicV2::supported_irq_lines() noexcept {
 }
 
 void GicV2::init(uintptr_t gicd_phys_base, uintptr_t gicc_phys_base) noexcept {
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
 
     if (gicd_phys_base != 0U) {
         g_gicd_phys_base = gicd_phys_base;
@@ -191,28 +248,16 @@ void GicV2::enable_irq(uint32_t irq) noexcept {
     if (irq >= MAX_IRQ_LINES) {
         return;
     }
-    const Sync::IrqGuard irq_guard{};
-    const uintptr_t gicd = gicd_base();
-    if (gicd == 0U) {
-        return;
-    }
-    auto* const isenabler = reinterpret_cast<volatile uint32_t*>(
-        gicd + GICD_ISENABLER_OFF + (static_cast<uintptr_t>(irq / 32U) * 4U));
-    *isenabler = 1U << (irq % 32U);
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
+    enable_irq_locked(irq);
 }
 
 void GicV2::disable_irq(uint32_t irq) noexcept {
     if (irq >= MAX_IRQ_LINES) {
         return;
     }
-    const Sync::IrqGuard irq_guard{};
-    const uintptr_t gicd = gicd_base();
-    if (gicd == 0U) {
-        return;
-    }
-    auto* const icenabler = reinterpret_cast<volatile uint32_t*>(
-        gicd + GICD_ICENABLER_OFF + (static_cast<uintptr_t>(irq / 32U) * 4U));
-    *icenabler = 1U << (irq % 32U);
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
+    disable_irq_locked(irq);
 }
 
 bool GicV2::is_irq_enabled(uint32_t irq) noexcept {
@@ -232,47 +277,24 @@ void GicV2::set_irq_priority(uint32_t irq, uint8_t priority) noexcept {
     if (irq >= MAX_IRQ_LINES) {
         return;
     }
-    const Sync::IrqGuard irq_guard{};
-    const uintptr_t gicd = gicd_base();
-    if (gicd == 0U) {
-        return;
-    }
-    const uintptr_t aligned_off = static_cast<uintptr_t>(irq & ~3U);
-    write_byte_in_word(gicd + GICD_IPRIORITYR_OFF + aligned_off, irq & 3U, priority);
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
+    set_irq_priority_locked(irq, priority);
 }
 
 void GicV2::set_spi_target(uint32_t irq, uint8_t cpu_mask) noexcept {
     if (irq < MIN_SPI_IRQ || irq > MAX_SPI_IRQ) {
         return;
     }
-    const Sync::IrqGuard irq_guard{};
-    const uintptr_t gicd = gicd_base();
-    if (gicd == 0U) {
-        return;
-    }
-    const uintptr_t aligned_off = static_cast<uintptr_t>(irq & ~3U);
-    write_byte_in_word(gicd + GICD_ITARGETSR_OFF + aligned_off, irq & 3U, cpu_mask);
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
+    set_spi_target_locked(irq, cpu_mask);
 }
 
 void GicV2::set_irq_trigger(uint32_t irq, IrqTriggerMode mode) noexcept {
     if (irq < MIN_SPI_IRQ || irq > MAX_SPI_IRQ) {
         return;
     }
-    const Sync::IrqGuard irq_guard{};
-    const uintptr_t gicd = gicd_base();
-    if (gicd == 0U) {
-        return;
-    }
-    const uintptr_t reg_off = static_cast<uintptr_t>(irq / 16U) * 4U;
-    auto* const icfgr = reinterpret_cast<volatile uint32_t*>(gicd + GICD_ICFGR_OFF + reg_off);
-
-    const uint32_t bit_shift = (irq % 16U) * 2U;
-    const uint32_t field_mask = 0x3U << bit_shift;
-    const uint32_t encoded = (mode == IrqTriggerMode::EdgeRising) ? (0x2U << bit_shift) : 0U;
-
-    uint32_t current = *icfgr;
-    current = (current & ~field_mask) | encoded;
-    *icfgr = current;
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
+    set_irq_trigger_locked(irq, mode);
 }
 
 bool GicV2::register_ppi_handler(uint32_t irq, IrqHandler handler, void* context,
@@ -281,14 +303,14 @@ bool GicV2::register_ppi_handler(uint32_t irq, IrqHandler handler, void* context
         return false;
     }
 
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
     const uintptr_t gicd = gicd_base();
     if (gicd == 0U) {
         return false;
     }
 
-    disable_irq(irq);
-    set_irq_priority(irq, priority);
+    disable_irq_locked(irq);
+    set_irq_priority_locked(irq, priority);
 
     auto* const icpendr = reinterpret_cast<volatile uint32_t*>(gicd + GICD_ICPENDR_OFF);
     *icpendr = 1U << irq;
@@ -298,7 +320,7 @@ bool GicV2::register_ppi_handler(uint32_t irq, IrqHandler handler, void* context
         .context = context,
     };
 
-    enable_irq(irq);
+    enable_irq_locked(irq);
     return true;
 }
 
@@ -306,8 +328,8 @@ bool GicV2::unregister_ppi_handler(uint32_t irq) noexcept {
     if (irq > MAX_SGI_PPI_IRQ) {
         return false;
     }
-    const Sync::IrqGuard irq_guard{};
-    disable_irq(irq);
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
+    disable_irq_locked(irq);
     g_irq_handlers[irq] = IrqSlot{};
     return true;
 }
@@ -319,16 +341,16 @@ bool GicV2::register_spi_handler(uint32_t irq, IrqHandler handler, void* context
         return false;
     }
 
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
     const uintptr_t gicd = gicd_base();
     if (gicd == 0U) {
         return false;
     }
 
-    disable_irq(irq);
-    set_spi_target(irq, cpu_target_mask);
-    set_irq_priority(irq, priority);
-    set_irq_trigger(irq, trigger);
+    disable_irq_locked(irq);
+    set_spi_target_locked(irq, cpu_target_mask);
+    set_irq_priority_locked(irq, priority);
+    set_irq_trigger_locked(irq, trigger);
 
     // Clear any stale pending interrupt before enabling
     auto* const icpendr = reinterpret_cast<volatile uint32_t*>(
@@ -340,7 +362,7 @@ bool GicV2::register_spi_handler(uint32_t irq, IrqHandler handler, void* context
         .context = context,
     };
 
-    enable_irq(irq);
+    enable_irq_locked(irq);
     return true;
 }
 
@@ -348,8 +370,8 @@ bool GicV2::unregister_spi_handler(uint32_t irq) noexcept {
     if (irq < MIN_SPI_IRQ || irq > MAX_SPI_IRQ) {
         return false;
     }
-    const Sync::IrqGuard irq_guard{};
-    disable_irq(irq);
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
+    disable_irq_locked(irq);
     g_irq_handlers[irq] = IrqSlot{};
     return true;
 }
@@ -358,7 +380,7 @@ bool GicV2::has_handler(uint32_t irq) noexcept {
     if (irq >= MAX_IRQ_LINES) {
         return false;
     }
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
     return g_irq_handlers[irq].handler != nullptr;
 }
 
@@ -369,7 +391,7 @@ bool GicV2::dispatch_irq(uint32_t irq) noexcept {
 
     IrqSlot slot{};
     {
-        const Sync::IrqGuard irq_guard{};
+        const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
         slot = g_irq_handlers[irq];
     }
 
@@ -410,7 +432,7 @@ void GicV2::end_of_interrupt(uint32_t irq) noexcept {
 }
 
 void GicV2::init_secondary_cpu() noexcept {
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_gic_lock);
     const uintptr_t gicd = gicd_base();
     const uintptr_t gicc = gicc_base();
     if (gicd == 0U || gicc == 0U || !g_initialized) {

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "sync/SpinLock.hpp"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -20,11 +22,18 @@ class WaitQueue {
     void wake_all() noexcept;
     void wake_if(bool (*predicate)(const Process&, uint64_t) noexcept, uint64_t ctx) noexcept;
     void remove(Process* proc) noexcept;
+    void reset() noexcept {
+        const Sync::IrqSpinLockGuard guard(m_lock);
+        m_head = nullptr;
+        m_tail = nullptr;
+        m_count = 0U;
+    }
 
     [[nodiscard]] bool empty() const noexcept { return m_head == nullptr; }
     [[nodiscard]] size_t size() const noexcept { return m_count; }
 
   private:
+    mutable Sync::IrqSpinLock m_lock;
     Process* m_head{nullptr};
     Process* m_tail{nullptr};
     size_t m_count{0U};

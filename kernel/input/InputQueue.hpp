@@ -5,6 +5,7 @@
 
 #include "input/InputEvent.hpp"
 #include "process/wait_queue.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -52,6 +53,7 @@ class InputQueue final {
     }
 
   private:
+    mutable Sync::IrqSpinLock m_lock;
     InputEvent m_ring[INPUT_QUEUE_CAPACITY]{};
     size_t m_head{0U};
     size_t m_tail{0U};

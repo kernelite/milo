@@ -6,7 +6,7 @@
 #include "hal/cpu.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstring>
 #include <new>
@@ -14,6 +14,8 @@
 namespace Kernel::Drivers::Virtio {
 
 namespace {
+
+constinit Sync::IrqSpinLock g_virtio_gpu_lock{};
 
 [[nodiscard]] bool is_valid_display_mode(const virtio_gpu_display_one& mode) noexcept {
     if (mode.enabled == 0U) {
@@ -58,7 +60,7 @@ bool VirtioGpuDevice::submit_control_chain(const VirtqBuffer* buffers, size_t co
         return false;
     }
 
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_virtio_gpu_lock);
 
     uint16_t head_idx = VRING_INVALID_DESC;
     if (!m_control_queue.submit_chain(buffers, count, &head_idx) || head_idx >= VIRTQ_MAX_SIZE) {
