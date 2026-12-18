@@ -95,7 +95,9 @@
 #define WL_SEAT_CAP_POINTER 1U
 #define WL_SEAT_CAP_KEYBOARD 2U
 
-/* wl_pointer events */
+/* wl_pointer requests / events */
+#define WL_POINTER_SET_CURSOR 0U
+#define WL_POINTER_RELEASE 1U
 #define WL_POINTER_EVENT_ENTER 0U
 #define WL_POINTER_EVENT_LEAVE 1U
 #define WL_POINTER_EVENT_MOTION 2U
