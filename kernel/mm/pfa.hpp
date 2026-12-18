@@ -4,6 +4,7 @@
 #pragma once
 
 #include "boot/fdt.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -275,7 +276,10 @@ class PageFrameAllocator final {
 
   private:
     void mark_range_reserved(uintptr_t start, uintptr_t end) noexcept;
+    [[nodiscard]] uintptr_t alloc_frame_locked() noexcept;
+    void page_put_locked(uintptr_t paddr) noexcept;
 
+    mutable Kernel::Sync::IrqSpinLock m_lock;
     Page* m_pages{nullptr};
     uintptr_t m_pages_paddr{0U};
     size_t m_pages_bytes{0U};

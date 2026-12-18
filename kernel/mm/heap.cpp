@@ -10,7 +10,7 @@
 #include "hal/cpu.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstdint>
 
@@ -18,7 +18,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <mutex>
 #include <thread>
 #else
 #include "hal/console.hpp"
@@ -34,9 +33,7 @@ namespace Kernel::MM {
 
 namespace {
 
-#ifdef HOST_TEST
-std::mutex g_host_heap_mutex;
-#endif
+constinit Sync::IrqSpinLock g_heap_lock{};
 
 inline size_t page_size() noexcept {
     return HAL::get_platform_info().page_size;
@@ -57,11 +54,7 @@ class HeapLockGuard final {
     HeapLockGuard& operator=(HeapLockGuard&&) = delete;
 
   private:
-#ifdef HOST_TEST
-    std::lock_guard<std::mutex> m_lock{g_host_heap_mutex};
-#else
-    Sync::IrqGuard m_irq_guard;
-#endif
+    Sync::IrqSpinLockGuard m_guard{g_heap_lock};
 };
 
 constinit KernelHeap g_kernel_heap{};
