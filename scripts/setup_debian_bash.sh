@@ -45,6 +45,10 @@ mkdir -p "${ROOTFS_DIR}/bin" \
 install -m 0755 "${EXTRACT_DIR}/bin/bash" "${ROOTFS_DIR}/bin/bash"
 ln -sf bash "${ROOTFS_DIR}/bin/sh"
 
+# Install enter-debian helper for mounting Debian ext4 rootfs, starting wl_compositor,
+# and entering the chroot or launching Chromium directly
+install -m 0755 "${SCRIPT_DIR}/enter-debian" "${ROOTFS_DIR}/bin/enter-debian"
+
 # Install lightweight /usr/bin/ldd wrapper backed by Debian ld-linux-aarch64.so.1
 cat > "${ROOTFS_DIR}/usr/bin/ldd" << 'EOF'
 #!/bin/bash

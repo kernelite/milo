@@ -414,7 +414,7 @@ $(BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER
 setup-bash: $(BASH_CPIO)
 
 # --- Precompiled Debian arm64 GNU Bash Initrd (initrds/debian-bash.cpio) ---
-$(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(GLIBC_ABI_TEST_BIN) scripts/lib/debian_stage.sh scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh
+$(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(GLIBC_ABI_TEST_BIN) scripts/lib/debian_stage.sh scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh scripts/enter-debian
 	$(call stage_initrd_base,$(DEBIAN_BASH_ROOTFS_DIR),$(DEBIAN_COMMON_USER_BINS))
 	@bash scripts/setup_debian_bash.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_BASH_ROOTFS_DIR)
 	$(call pack_initrd_cpio,$(DEBIAN_BASH_ROOTFS_DIR),$(DEBIAN_BASH_CPIO))
@@ -422,7 +422,7 @@ $(DEBIAN_BASH_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(
 setup-debian-bash: $(DEBIAN_BASH_CPIO)
 
 # --- Precompiled Debian arm64 Wayland Clients Initrd (initrds/debian-wayland.cpio) ---
-$(DEBIAN_WAYLAND_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(GLIBC_ABI_TEST_BIN) scripts/lib/debian_stage.sh scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh scripts/setup_debian_wayland.sh | $(DEBIAN_BASH_CPIO)
+$(DEBIAN_WAYLAND_CPIO): $(BUILD_DIR)/user/hello $(MUSL_USER_BIN) $(DYN_USER_BIN) $(FB_USER_BIN) $(EVDEV_USER_BIN) $(UNIX_SRV_BIN) $(UNIX_CLI_BIN) $(UNIX_SMOKE_BIN) $(TEST_MILO_USER_BIN) $(STRESS_MILO_USER_BIN) $(WL_COMPOSITOR_BIN) $(WL_CLIENT_BIN) $(GLIBC_ABI_TEST_BIN) scripts/lib/debian_stage.sh scripts/setup_debian_bash.sh scripts/setup_debian_coreutils.sh scripts/setup_debian_wayland.sh scripts/enter-debian | $(DEBIAN_BASH_CPIO)
 	$(call stage_initrd_base,$(DEBIAN_WAYLAND_ROOTFS_DIR),$(DEBIAN_COMMON_USER_BINS))
 	@bash scripts/setup_debian_wayland.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_WAYLAND_ROOTFS_DIR)
 	$(call pack_initrd_cpio,$(DEBIAN_WAYLAND_ROOTFS_DIR),$(DEBIAN_WAYLAND_CPIO))
@@ -447,7 +447,9 @@ distclean:
 # QEMU Executable & Flags
 QEMU             ?= qemu-system-aarch64
 QEMU_VNC_DISPLAY ?= 0.0.0.0:0
-QEMU_MEM ?= 256M
+QEMU_MEM         ?= 256M
+DISK_IMG         ?= disk.img
+DISK_SIZE_MB     ?= 4
 QEMU_COMMON_FLAGS := -M virt \
                      -cpu cortex-a57 \
                      -m $(QEMU_MEM) \
@@ -464,9 +466,6 @@ QEMU_COMMON_FLAGS := -M virt \
 QEMUFLAGS      := $(QEMU_COMMON_FLAGS) -nographic
 QEMU_VNC_FLAGS := $(QEMU_COMMON_FLAGS) -vnc $(QEMU_VNC_DISPLAY) -serial mon:stdio
 GDB       ?= gdb-multiarch
-
-DISK_IMG ?= disk.img
-DISK_SIZE_MB ?= 4
 
 ifeq ($(filter $(DISK_IMG),$(DEBIAN_APT_IMG) $(DEBIAN_CHROMIUM_IMG)),)
 $(DISK_IMG):

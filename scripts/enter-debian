@@ -1,0 +1,217 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+
+# Mount the staged Debian ext4 rootfs, start Milo's Wayland compositor, and
+# enter the Debian chroot (or launch Chromium directly with --chromium).
+
+set -eu
+
+DEV="/dev/vda"
+MNT="/mnt"
+START_COMPOSITOR=1
+LAUNCH_CHROMIUM=0
+CHROMIUM_URL="file:///tmp/test.html"
+
+usage() {
+    cat <<'EOF'
+Usage: enter-debian [OPTIONS] [-- COMMAND [ARGS...]]
+
+Mount the Debian ext4 rootfs, start /bin/wl_compositor, and enter the chroot.
+
+Options:
+  --chromium [URL]   Launch Chromium in Wayland mode (default: file:///tmp/test.html)
+  --no-compositor    Do not start /bin/wl_compositor
+  --device DEV       Block device to mount as ext4 (default: /dev/vda)
+  --mountpoint DIR   Mount point for Debian rootfs (default: /mnt)
+  -h, --help         Show this help message
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --chromium)
+            LAUNCH_CHROMIUM=1
+            shift
+            if [ "$#" -gt 0 ]; then
+                case "$1" in
+                    -*) ;;
+                    *)
+                        CHROMIUM_URL="$1"
+                        shift
+                        ;;
+                esac
+            fi
+            ;;
+        --no-compositor)
+            START_COMPOSITOR=0
+            shift
+            ;;
+        --device)
+            if [ "$#" -lt 2 ]; then
+                echo "enter-debian: --device requires an argument" >&2
+                exit 1
+            fi
+            DEV="$2"
+            shift 2
+            ;;
+        --mountpoint)
+            if [ "$#" -lt 2 ]; then
+                echo "enter-debian: --mountpoint requires an argument" >&2
+                exit 1
+            fi
+            MNT="$2"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            echo "enter-debian: unknown option '$1'" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+is_mounted() {
+    local target="$1"
+    local dev mnt rest
+    if [ ! -r /proc/mounts ]; then
+        return 1
+    fi
+    while IFS=' ' read -r dev mnt rest; do
+        if [ "${mnt}" = "${target}" ]; then
+            return 0
+        fi
+    done < /proc/mounts
+    return 1
+}
+
+mount_if_needed() {
+    local fstype="$1"
+    local src="$2"
+    local dst="$3"
+    if ! is_mounted "${dst}"; then
+        mkdir -p "${dst}"
+        mount -t "${fstype}" "${src}" "${dst}"
+    fi
+}
+
+mount_if_needed ext4 "${DEV}" "${MNT}"
+mount_if_needed devfs devfs "${MNT}/dev"
+mount_if_needed proc proc "${MNT}/proc"
+mount_if_needed sysfs sysfs "${MNT}/sys"
+mount_if_needed tmpfs tmpfs "${MNT}/tmp"
+mount_if_needed tmpfs tmpfs "${MNT}/run"
+
+mkdir -p "${MNT}/run/user/0" "${MNT}/tmp/shm"
+
+CHROOT=""
+if [ -x "${MNT}/usr/sbin/chroot" ]; then
+    CHROOT="${MNT}/usr/sbin/chroot"
+elif [ -x "${MNT}/sbin/chroot" ]; then
+    CHROOT="${MNT}/sbin/chroot"
+else
+    echo "enter-debian: chroot binary not found under ${MNT}" >&2
+    exit 1
+fi
+
+WL_SOCK="${MNT}/run/user/0/wayland-0"
+WL_PID_FILE="${MNT}/run/user/0/wl_compositor.pid"
+
+is_compositor_running() {
+    local pid line is_wl is_alive
+    if [ ! -r "${WL_PID_FILE}" ]; then
+        return 1
+    fi
+    read -r pid < "${WL_PID_FILE}" || return 1
+    if [ -z "${pid}" ] || [ ! -r "/proc/${pid}/status" ]; then
+        return 1
+    fi
+    is_wl=0
+    is_alive=1
+    while IFS= read -r line; do
+        case "${line}" in
+            Name:*wl_compositor*)
+                is_wl=1
+                ;;
+            State:*Z*)
+                is_alive=0
+                ;;
+        esac
+    done < "/proc/${pid}/status"
+    [ "${is_wl}" -eq 1 ] && [ "${is_alive}" -eq 1 ]
+}
+
+if [ "${START_COMPOSITOR}" -eq 1 ] && [ -x /bin/wl_compositor ]; then
+    if ! is_compositor_running || [ ! -S "${WL_SOCK}" ]; then
+        rm -f "${WL_SOCK}" "${WL_PID_FILE}"
+        XDG_RUNTIME_DIR="${MNT}/run/user/0" /bin/wl_compositor --timeout-ms 0 &
+        printf '%s\n' "$!" > "${WL_PID_FILE}"
+        tries=0
+        while [ ! -S "${WL_SOCK}" ] && [ "${tries}" -lt 50 ]; do
+            tries=$((tries + 1))
+            if [ -x "${MNT}/bin/sleep" ]; then
+                "${MNT}/bin/sleep" 0.1
+            elif [ -x "${MNT}/usr/bin/sleep" ]; then
+                "${MNT}/usr/bin/sleep" 0.1
+            fi
+        done
+    fi
+fi
+
+ENV_ARGS=(
+    HOME=/root
+    LC_ALL=C.UTF-8
+    LANG=C.UTF-8
+    LANGUAGE=en_US:en
+    XDG_RUNTIME_DIR=/run/user/0
+    WAYLAND_DISPLAY=wayland-0
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
+)
+
+if [ "${LAUNCH_CHROMIUM}" -eq 1 ]; then
+    if [ ! -x "${MNT}/usr/lib/chromium/chromium" ]; then
+        echo "enter-debian: /usr/lib/chromium/chromium not found in ${MNT}" >&2
+        exit 1
+    fi
+    if [ "${CHROMIUM_URL}" = "file:///tmp/test.html" ] && [ ! -f "${MNT}/tmp/test.html" ]; then
+        printf '<html><body style="background:#202838;color:white"><h1>Hello Milo</h1></body></html>\n' > "${MNT}/tmp/test.html"
+    fi
+    rm -f "${MNT}/tmp/chrome-prof/SingletonLock" \
+          "${MNT}/tmp/chrome-prof/SingletonSocket" \
+          "${MNT}/tmp/chrome-prof/SingletonCookie"
+    exec "${CHROOT}" "${MNT}" /usr/bin/env "${ENV_ARGS[@]}" \
+        /usr/lib/chromium/chromium \
+        --no-sandbox \
+        --single-process \
+        --ozone-platform=wayland \
+        --disable-gpu \
+        --disable-gpu-compositing \
+        --disable-gpu-watchdog \
+        --disable-dev-shm-usage \
+        --password-store=basic \
+        --no-zygote \
+        --no-first-run \
+        --no-default-browser-check \
+        --disable-extensions \
+        --disable-background-networking \
+        --disable-component-update \
+        --disable-default-apps \
+        --disable-sync \
+        --user-data-dir=/tmp/chrome-prof \
+        --lang=en-US \
+        "${CHROMIUM_URL}"
+fi
+
+if [ "$#" -gt 0 ]; then
+    exec "${CHROOT}" "${MNT}" /usr/bin/env "${ENV_ARGS[@]}" "$@"
+fi
+
+exec "${CHROOT}" "${MNT}" /usr/bin/env "${ENV_ARGS[@]}" /bin/bash -i
