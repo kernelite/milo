@@ -25,8 +25,8 @@
 #include <unistd.h>
 
 #define MAX_CLIENTS 4
-#define MAX_POOLS 32
-#define MAX_BUFFERS 64
+#define MAX_POOLS 64
+#define MAX_BUFFERS 128
 #define MAX_SURFACES 32
 #define MAX_REGIONS 32
 #define MAX_EVDEV 2
@@ -44,16 +44,17 @@ enum ep_tag {
 
 struct shm_pool {
     int in_use;
-    uint32_t id;
+    uint32_t id; /* 0 once client calls wl_shm_pool.destroy while buffers remain live */
     int fd;
     size_t size;
     uint8_t* map;
+    int buffer_refs;
 };
 
 struct shm_buffer {
     int in_use;
     uint32_t id;
-    uint32_t pool_id;
+    int pool_index;
     int32_t offset;
     int32_t width;
     int32_t height;
@@ -68,6 +69,7 @@ struct wl_surface_state {
     int has_pending_buffer;
     uint32_t active_buffer_id;
     uint32_t frame_cb_id;
+    int is_cursor;
 };
 
 struct xdg_surface_state {
@@ -220,12 +222,29 @@ static void fb_flush(struct compositor* comp) {
 }
 
 static struct shm_pool* find_pool(struct wl_client* c, uint32_t id) {
+    if (id == 0U) {
+        return NULL;
+    }
     for (int i = 0; i < MAX_POOLS; ++i) {
         if (c->pools[i].in_use && c->pools[i].id == id) {
             return &c->pools[i];
         }
     }
     return NULL;
+}
+
+static void release_pool_if_unused(struct shm_pool* pool) {
+    if (!pool->in_use || pool->id != 0U || pool->buffer_refs > 0) {
+        return;
+    }
+    if (pool->map != NULL) {
+        munmap(pool->map, pool->size);
+    }
+    if (pool->fd >= 0) {
+        close(pool->fd);
+    }
+    memset(pool, 0, sizeof(*pool));
+    pool->fd = -1;
 }
 
 static struct shm_buffer* find_buffer(struct wl_client* c, uint32_t id) {
@@ -547,15 +566,15 @@ static void composite_all(struct compositor* comp) {
         }
         for (int si = 0; si < MAX_SURFACES; ++si) {
             struct wl_surface_state* surf = &c->surfaces[si];
-            if (!surf->in_use || surf->active_buffer_id == 0U) {
+            if (!surf->in_use || surf->is_cursor || surf->active_buffer_id == 0U) {
                 continue;
             }
             struct shm_buffer* buf = find_buffer(c, surf->active_buffer_id);
-            if (buf == NULL) {
+            if (buf == NULL || buf->pool_index < 0 || buf->pool_index >= MAX_POOLS) {
                 continue;
             }
-            struct shm_pool* pool = find_pool(c, buf->pool_id);
-            if (pool == NULL || pool->map == NULL) {
+            struct shm_pool* pool = &c->pools[buf->pool_index];
+            if (!pool->in_use || pool->map == NULL) {
                 continue;
             }
             if (buf->width <= 0 || buf->height <= 0 || buf->stride < buf->width * 4) {
@@ -868,6 +887,7 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                             c->pools[i].fd = pool_fd;
                             c->pools[i].size = (size_t)size;
                             c->pools[i].map = (uint8_t*)mapped;
+                            c->pools[i].buffer_refs = 0;
                             stored = 1;
                             break;
                         }
@@ -902,6 +922,34 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
             c->keyboard_id = new_id;
             c->keyboard_entered = 0;
             send_keyboard_keymap(c);
+        }
+        return;
+    }
+
+    if (obj_id == c->pointer_id && c->pointer_id != 0U) {
+        if (opcode == WL_POINTER_SET_CURSOR) {
+            uint32_t serial = 0U;
+            uint32_t surf_id = 0U;
+            int32_t hot_x = 0, hot_y = 0;
+            if (wl_r_u32(&r, &serial) == 0 && wl_r_u32(&r, &surf_id) == 0 &&
+                wl_r_i32(&r, &hot_x) == 0 && wl_r_i32(&r, &hot_y) == 0) {
+                (void)serial;
+                (void)hot_x;
+                (void)hot_y;
+                if (surf_id != 0U) {
+                    struct wl_surface_state* cursor_surf = find_surface(c, surf_id);
+                    if (cursor_surf != NULL) {
+                        cursor_surf->is_cursor = 1;
+                    }
+                }
+            }
+        } else if (opcode == WL_POINTER_RELEASE) {
+            c->pointer_id = 0U;
+            c->pointer_entered = 0;
+            struct wl_writer w;
+            wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
+            wl_w_u32(&w, obj_id);
+            (void)wl_send_msg(c->fd, &w, -1);
         }
         return;
     }
@@ -986,12 +1034,13 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                     if (!c->buffers[i].in_use) {
                         c->buffers[i].in_use = 1;
                         c->buffers[i].id = buf_id;
-                        c->buffers[i].pool_id = pool->id;
+                        c->buffers[i].pool_index = (int)(pool - c->pools);
                         c->buffers[i].offset = offset;
                         c->buffers[i].width = width;
                         c->buffers[i].height = height;
                         c->buffers[i].stride = stride;
                         c->buffers[i].format = format;
+                        pool->buffer_refs++;
                         break;
                     }
                 }
@@ -1010,14 +1059,8 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                 }
             }
         } else if (opcode == WL_SHM_POOL_DESTROY) {
-            if (pool->map != NULL) {
-                munmap(pool->map, pool->size);
-            }
-            if (pool->fd >= 0) {
-                close(pool->fd);
-            }
-            memset(pool, 0, sizeof(*pool));
-            pool->fd = -1;
+            pool->id = 0U;
+            release_pool_if_unused(pool);
             struct wl_writer w;
             wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
             wl_w_u32(&w, obj_id);
@@ -1029,7 +1072,16 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
     struct shm_buffer* buf = find_buffer(c, obj_id);
     if (buf != NULL) {
         if (opcode == WL_BUFFER_DESTROY) {
+            int pool_index = buf->pool_index;
             memset(buf, 0, sizeof(*buf));
+            buf->pool_index = -1;
+            if (pool_index >= 0 && pool_index < MAX_POOLS) {
+                struct shm_pool* bpool = &c->pools[pool_index];
+                if (bpool->buffer_refs > 0) {
+                    bpool->buffer_refs--;
+                }
+                release_pool_if_unused(bpool);
+            }
             struct wl_writer w;
             wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
             wl_w_u32(&w, obj_id);
@@ -1069,8 +1121,8 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                 comp->frames_committed++;
             }
 
-            /* Ensure pointer/keyboard enter sent once a surface is live */
-            if (c->pointer_id != 0U && !c->pointer_entered) {
+            /* Ensure pointer/keyboard enter sent once a non-cursor surface is live */
+            if (!surf->is_cursor && c->pointer_id != 0U && !c->pointer_entered) {
                 struct wl_writer w;
                 wl_w_begin(&w, c->pointer_id, WL_POINTER_EVENT_ENTER);
                 wl_w_u32(&w, ++comp->serial);
@@ -1080,7 +1132,7 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                 (void)wl_send_msg(c->fd, &w, -1);
                 c->pointer_entered = 1;
             }
-            if (c->keyboard_id != 0U && !c->keyboard_entered) {
+            if (!surf->is_cursor && c->keyboard_id != 0U && !c->keyboard_entered) {
                 struct wl_writer w;
                 wl_w_begin(&w, c->keyboard_id, WL_KEYBOARD_EVENT_ENTER);
                 wl_w_u32(&w, ++comp->serial);
