@@ -8,6 +8,7 @@
 #include "ipc/ServiceRegistry.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
+#include "sync/SpinLock.hpp"
 #include "syscalls/SyscallInternal.hpp"
 #include "uapi/errno.hpp"
 #include "uapi/event.hpp"
@@ -30,6 +31,7 @@ struct VfsState {
 };
 
 VfsState g_vfs{};
+constinit Sync::IrqSpinLock g_vfs_pool_lock{};
 
 void notify_inotify(const Dentry* dentry, const Inode* target_inode, uint32_t event_mask,
                     uint32_t cookie = 0U) noexcept {
@@ -843,6 +845,7 @@ int32_t File::fsync(int32_t datasync) noexcept {
 // --- VFS lifecycle, pools & namespace operations ---
 
 void vfs_reset() noexcept {
+    const Sync::IrqSpinLockGuard guard(g_vfs_pool_lock);
     for (auto& sb : g_vfs.superblocks) {
         sb.reset();
     }
@@ -862,6 +865,7 @@ void vfs_reset() noexcept {
 }
 
 VfsStats vfs_stats() noexcept {
+    const Sync::IrqSpinLockGuard guard(g_vfs_pool_lock);
     VfsStats stats{};
     for (const auto& sb : g_vfs.superblocks) {
         if (sb.is_active()) {
@@ -892,6 +896,7 @@ VfsStats vfs_stats() noexcept {
 }
 
 Superblock* vfs_alloc_superblock() noexcept {
+    const Sync::IrqSpinLockGuard guard(g_vfs_pool_lock);
     for (auto& sb : g_vfs.superblocks) {
         if (!sb.is_active()) {
             sb.activate();
@@ -902,6 +907,7 @@ Superblock* vfs_alloc_superblock() noexcept {
 }
 
 void vfs_free_superblock(Superblock* sb) noexcept {
+    const Sync::IrqSpinLockGuard guard(g_vfs_pool_lock);
     if (sb == nullptr || !sb->is_active()) {
         return;
     }
@@ -917,6 +923,7 @@ Inode* vfs_alloc_inode(Superblock* sb) noexcept {
             return nullptr;
         }
     }
+    const Sync::IrqSpinLockGuard guard(g_vfs_pool_lock);
     for (auto& ino : g_vfs.inodes) {
         if (!ino.is_active()) {
             ino.activate(sb);
@@ -931,6 +938,7 @@ Dentry* vfs_alloc_dentry(Superblock* sb, Dentry* parent, StringView name) noexce
     if (name.size() > kMaxNameLen) {
         return nullptr;
     }
+    const Sync::IrqSpinLockGuard guard(g_vfs_pool_lock);
     for (auto& entry : g_vfs.dentries) {
         if (!entry.is_active()) {
             entry.activate(sb, parent, name);
@@ -941,6 +949,7 @@ Dentry* vfs_alloc_dentry(Superblock* sb, Dentry* parent, StringView name) noexce
 }
 
 File* vfs_alloc_file() noexcept {
+    const Sync::IrqSpinLockGuard guard(g_vfs_pool_lock);
     for (auto& file : g_vfs.files) {
         if (!file.is_active()) {
             file.activate();

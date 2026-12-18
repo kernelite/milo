@@ -7,13 +7,15 @@
 #include "hal/mmu.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstring>
 
 namespace Kernel::Drivers::Firmware {
 
 namespace {
+
+constinit Sync::IrqSpinLock g_fw_cfg_lock{};
 
 [[nodiscard]] constexpr uint16_t bswap16(uint16_t val) noexcept {
     const auto hi = static_cast<uint16_t>(val >> 8U);
@@ -266,7 +268,7 @@ FwCfgError FwCfgDevice::read_mmio(uint16_t selector, void* dst, size_t len) cons
         return FwCfgError::InvalidArg;
     }
 
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_fw_cfg_lock);
     write_selector_be16(selector);
 
     auto* out = static_cast<uint8_t*>(dst);
@@ -304,7 +306,7 @@ FwCfgError FwCfgDevice::execute_dma(uint32_t control_flags, uint16_t selector, u
         return FwCfgError::BoundsError;
     }
 
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_fw_cfg_lock);
 
     const uintptr_t desc_kva = Kernel::MM::phys_to_virt(m_dma_ctrl_paddr);
     auto* const desc = reinterpret_cast<volatile FWCfgDmaAccess*>(desc_kva);
@@ -389,7 +391,7 @@ FwCfgError FwCfgDevice::find_file(const char* name, FwCfgFileEntry& out_entry) n
         return FwCfgError::InvalidArg;
     }
 
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_fw_cfg_lock);
     write_selector_be16(FW_CFG_FILE_DIR);
 
     uint8_t count_bytes[4]{};

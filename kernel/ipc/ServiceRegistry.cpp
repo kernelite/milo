@@ -9,7 +9,7 @@
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
 #include "process/stack_builder.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 #include "uapi/errno.hpp"
 
 #include <cstring>
@@ -17,6 +17,8 @@
 namespace Kernel::IPC {
 
 namespace {
+
+constinit Sync::IrqSpinLock g_svc_registry_lock{};
 
 constexpr size_t kMaxServerElfBytes = 4UL * 1024UL * 1024UL;
 
@@ -153,7 +155,7 @@ int64_t ServiceRegistry::register_service(const Kernel::UAPI::service_desc& desc
 
     Endpoint* old_ep = nullptr;
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_svc_registry_lock);
         size_t idx = find_slot_locked(desc.name);
         if (idx < Kernel::UAPI::SERVICE_MAX_ENTRIES) {
             auto& slot = g_services[idx];
@@ -203,7 +205,7 @@ int64_t ServiceRegistry::unregister_service(const char* name, uint32_t caller_pi
 
     Endpoint* ep_to_release = nullptr;
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_svc_registry_lock);
         const size_t idx = find_slot_locked(name);
         if (idx >= Kernel::UAPI::SERVICE_MAX_ENTRIES) {
             return Kernel::UAPI::ERR_ENOENT;
@@ -240,7 +242,7 @@ int64_t ServiceRegistry::lookup_endpoint(const char* name, Endpoint*& out_endpoi
     Endpoint* stale_ep = nullptr;
     int64_t rc = 0;
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_svc_registry_lock);
         const size_t idx = find_slot_locked(name);
         if (idx >= Kernel::UAPI::SERVICE_MAX_ENTRIES) {
             const auto inferred = infer_well_known_kind(name, default_kind);
@@ -301,7 +303,7 @@ int64_t ServiceRegistry::mark_starting(const char* name, Kernel::UAPI::ServiceKi
         return Kernel::UAPI::ERR_EINVAL;
     }
 
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_svc_registry_lock);
     size_t idx = find_slot_locked(name);
     if (idx < Kernel::UAPI::SERVICE_MAX_ENTRIES) {
         const auto& existing = g_services[idx];
@@ -346,7 +348,7 @@ int64_t ServiceRegistry::spawn_server(const char* elf_path, const char* service_
     }
 
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_svc_registry_lock);
         const size_t existing_idx = find_slot_locked(service_name);
         if (existing_idx < Kernel::UAPI::SERVICE_MAX_ENTRIES) {
             if (g_services[existing_idx].state == Kernel::UAPI::ServiceState::Ready) {
@@ -441,7 +443,7 @@ int64_t ServiceRegistry::stat_service(const char* name,
         return Kernel::UAPI::ERR_EINVAL;
     }
 
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_svc_registry_lock);
     const size_t idx = find_slot_locked(name);
     if (idx >= Kernel::UAPI::SERVICE_MAX_ENTRIES) {
         const auto inferred = infer_well_known_kind(name, Kernel::UAPI::ServiceKind::Generic);
@@ -468,7 +470,7 @@ Kernel::UAPI::ServiceState ServiceRegistry::query_state(const char* name) noexce
     if (!is_valid_service_name(name, name_len)) {
         return Kernel::UAPI::ServiceState::Absent;
     }
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_svc_registry_lock);
     const size_t idx = find_slot_locked(name);
     if (idx >= Kernel::UAPI::SERVICE_MAX_ENTRIES) {
         return Kernel::UAPI::ServiceState::Absent;
@@ -477,7 +479,7 @@ Kernel::UAPI::ServiceState ServiceRegistry::query_state(const char* name) noexce
 }
 
 size_t ServiceRegistry::active_service_count() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_svc_registry_lock);
     size_t count = 0U;
     for (const auto& slot : g_services) {
         if (slot.in_use && (slot.state == Kernel::UAPI::ServiceState::Ready ||
@@ -496,7 +498,7 @@ void ServiceRegistry::on_process_exit(uint32_t tgid) noexcept {
     size_t release_count = 0U;
 
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_svc_registry_lock);
         for (auto& slot : g_services) {
             if (!slot.in_use || slot.owner_pid != tgid) {
                 continue;
@@ -535,7 +537,7 @@ void ServiceRegistry::reset() noexcept {
     Endpoint* to_release[Kernel::UAPI::SERVICE_MAX_ENTRIES]{};
     size_t release_count = 0U;
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_svc_registry_lock);
         for (auto& slot : g_services) {
             if (slot.endpoint != nullptr) {
                 to_release[release_count++] = slot.endpoint;

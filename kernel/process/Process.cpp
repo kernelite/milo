@@ -16,7 +16,7 @@
 #include "mm/pfa.hpp"
 #include "process/scheduler.hpp"
 #include "sync/Futex.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 #include "syscalls/SyscallRouter.hpp"
 
 #include <new>
@@ -24,6 +24,7 @@
 namespace {
 
 constexpr const char* kProcTag = "proc";
+constinit Kernel::Sync::IrqSpinLock g_process_lock{};
 
 Kernel::Process::Process* g_process_list_head = nullptr;
 Kernel::Process::Process* g_process_list_tail = nullptr;
@@ -224,7 +225,7 @@ int64_t Process::execute() noexcept {
 
 Process* Process::create(uint32_t ppid) noexcept {
     reap_zombie_threads();
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_process_lock);
 
     if (active_count() >= default_rlimit_nproc()) {
         return nullptr;
@@ -312,7 +313,7 @@ Process* Process::create(uint32_t ppid) noexcept {
 
 Process* Process::create_thread(Process& parent) noexcept {
     reap_zombie_threads();
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_process_lock);
 
     if (parent.m_shared == nullptr || active_count() >= default_rlimit_nproc()) {
         return nullptr;
@@ -372,18 +373,22 @@ Process* Process::create_thread(Process& parent) noexcept {
 }
 
 void Process::reap_zombie_threads() noexcept {
-    const Sync::IrqGuard irq_guard;
-    bool reaped = true;
-    while (reaped) {
-        reaped = false;
-        for (Process* proc = g_process_list_head; proc != nullptr; proc = proc->m_global_next) {
-            if (proc != g_current_process && proc->m_is_thread &&
-                proc->m_state == ProcessState::Zombie) {
-                destroy(*proc);
-                reaped = true;
-                break;
+    while (true) {
+        Process* victim = nullptr;
+        {
+            const Sync::IrqSpinLockGuard irq_guard(g_process_lock);
+            for (Process* proc = g_process_list_head; proc != nullptr; proc = proc->m_global_next) {
+                if (proc != g_current_process && proc->m_is_thread &&
+                    proc->m_state == ProcessState::Zombie) {
+                    victim = proc;
+                    break;
+                }
             }
         }
+        if (victim == nullptr) {
+            break;
+        }
+        destroy(*victim);
     }
 }
 
@@ -409,7 +414,7 @@ void Process::destroy(Process& proc) noexcept {
 
     SharedProcessState* shared_to_free = nullptr;
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_process_lock);
 
         Scheduler::remove(&proc);
         if (proc.m_active_wq != nullptr) {

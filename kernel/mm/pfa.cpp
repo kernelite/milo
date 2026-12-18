@@ -257,7 +257,7 @@ void PageFrameAllocator::page_get(uintptr_t paddr) const noexcept {
     }
 }
 
-void PageFrameAllocator::page_put(uintptr_t paddr) noexcept {
+void PageFrameAllocator::page_put_locked(uintptr_t paddr) noexcept {
     Page* const page = page_from_paddr(paddr);
     if (page == nullptr || !page->release_ref()) {
         return;
@@ -273,6 +273,11 @@ void PageFrameAllocator::page_put(uintptr_t paddr) noexcept {
     }
 }
 
+void PageFrameAllocator::page_put(uintptr_t paddr) noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
+    page_put_locked(paddr);
+}
+
 uint32_t PageFrameAllocator::page_ref_count(uintptr_t paddr) const noexcept {
     const Page* const page = page_from_paddr(paddr);
     if (page == nullptr) {
@@ -281,10 +286,9 @@ uint32_t PageFrameAllocator::page_ref_count(uintptr_t paddr) const noexcept {
     return page->ref_count();
 }
 
-uintptr_t PageFrameAllocator::alloc_frame() noexcept {
+uintptr_t PageFrameAllocator::alloc_frame_locked() noexcept {
     if (m_pages == nullptr || __atomic_load_n(&m_free_pages, __ATOMIC_RELAXED) == 0U ||
         m_total_pages == 0U) {
-        Kernel::Log::warn("pfa", "Out of physical memory frames!");
         return 0U;
     }
 
@@ -302,8 +306,19 @@ uintptr_t PageFrameAllocator::alloc_frame() noexcept {
         }
     }
 
-    Kernel::Log::warn("pfa", "Out of physical memory frames!");
     return 0U;
+}
+
+uintptr_t PageFrameAllocator::alloc_frame() noexcept {
+    uintptr_t frame = 0U;
+    {
+        const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
+        frame = alloc_frame_locked();
+    }
+    if (frame == 0U) {
+        Kernel::Log::warn("pfa", "Out of physical memory frames!");
+    }
+    return frame;
 }
 
 uintptr_t PageFrameAllocator::alloc_frames(size_t count) noexcept {
@@ -313,51 +328,57 @@ uintptr_t PageFrameAllocator::alloc_frames(size_t count) noexcept {
     if (count == 1U) {
         return alloc_frame();
     }
-    if (m_pages == nullptr || __atomic_load_n(&m_free_pages, __ATOMIC_RELAXED) < count ||
-        count > m_total_pages) {
-        Kernel::Log::warn("pfa", "Out of physical memory frames!");
-        return 0U;
-    }
 
-    size_t run_start = 0U;
-    size_t run_len = 0U;
-
-    for (size_t idx = 0U; idx < m_total_pages; ++idx) {
-        if (m_pages[idx].is_free()) {
-            if (run_len == 0U) {
-                run_start = idx;
-            }
-            ++run_len;
-            if (run_len == count) {
-                size_t claimed = 0U;
-                while (claimed < count) {
-                    if (!m_pages[run_start + claimed].try_claim_free()) {
-                        break;
-                    }
-                    ++claimed;
-                }
-
-                if (claimed == count) {
-                    __atomic_sub_fetch(&m_free_pages, count, __ATOMIC_RELAXED);
-                    const size_t next_hint =
-                        (run_start + count < m_total_pages) ? (run_start + count) : 0U;
-                    __atomic_store_n(&m_search_hint, next_hint, __ATOMIC_RELAXED);
-                    return m_ram_start + (run_start << page_shift());
-                }
-
-                // Roll back partial claim if another core raced on a page in the span
-                for (size_t rollback = 0U; rollback < claimed; ++rollback) {
-                    m_pages[run_start + rollback].rollback_claim();
-                }
-                run_len = 0U;
-            }
+    uintptr_t result = 0U;
+    {
+        const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
+        if (m_pages == nullptr || __atomic_load_n(&m_free_pages, __ATOMIC_RELAXED) < count ||
+            count > m_total_pages) {
+            result = 0U;
         } else {
-            run_len = 0U;
+            size_t run_start = 0U;
+            size_t run_len = 0U;
+
+            for (size_t idx = 0U; idx < m_total_pages; ++idx) {
+                if (m_pages[idx].is_free()) {
+                    if (run_len == 0U) {
+                        run_start = idx;
+                    }
+                    ++run_len;
+                    if (run_len == count) {
+                        size_t claimed = 0U;
+                        while (claimed < count) {
+                            if (!m_pages[run_start + claimed].try_claim_free()) {
+                                break;
+                            }
+                            ++claimed;
+                        }
+
+                        if (claimed == count) {
+                            __atomic_sub_fetch(&m_free_pages, count, __ATOMIC_RELAXED);
+                            const size_t next_hint =
+                                (run_start + count < m_total_pages) ? (run_start + count) : 0U;
+                            __atomic_store_n(&m_search_hint, next_hint, __ATOMIC_RELAXED);
+                            result = m_ram_start + (run_start << page_shift());
+                            break;
+                        }
+
+                        for (size_t rollback = 0U; rollback < claimed; ++rollback) {
+                            m_pages[run_start + rollback].rollback_claim();
+                        }
+                        run_len = 0U;
+                    }
+                } else {
+                    run_len = 0U;
+                }
+            }
         }
     }
 
-    Kernel::Log::warn("pfa", "Out of physical memory frames!");
-    return 0U;
+    if (result == 0U) {
+        Kernel::Log::warn("pfa", "Out of physical memory frames!");
+    }
+    return result;
 }
 
 void PageFrameAllocator::free_frame(uintptr_t paddr) noexcept {
@@ -367,24 +388,32 @@ void PageFrameAllocator::free_frame(uintptr_t paddr) noexcept {
         return;
     }
 
-    if (m_pages == nullptr || paddr < m_ram_start || paddr >= m_ram_end) {
+    bool out_of_bounds = false;
+    bool double_free = false;
+    {
+        const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
+        if (m_pages == nullptr || paddr < m_ram_start || paddr >= m_ram_end) {
+            out_of_bounds = true;
+        } else {
+            const size_t idx = (paddr - m_ram_start) >> page_shift();
+            if (m_pages[idx].is_reserved()) {
+                return;
+            }
+            if (m_pages[idx].is_free() || m_pages[idx].ref_count() == 0U) {
+                double_free = true;
+            } else {
+                page_put_locked(paddr);
+            }
+        }
+    }
+
+    if (out_of_bounds) {
         Kernel::Log::error("pfa", "Out of bounds address passed to free_frame: {:x}",
                            Kernel::Log::hex(paddr));
-        return;
-    }
-
-    const size_t idx = (paddr - m_ram_start) >> page_shift();
-    if (m_pages[idx].is_reserved()) {
-        return;
-    }
-
-    if (m_pages[idx].is_free() || m_pages[idx].ref_count() == 0U) {
+    } else if (double_free) {
         Kernel::Log::warn("pfa", "Double-free detected at physical address: {:x}",
                           Kernel::Log::hex(paddr));
-        return;
     }
-
-    page_put(paddr);
 }
 
 void PageFrameAllocator::free_frames(uintptr_t paddr, size_t count) noexcept {

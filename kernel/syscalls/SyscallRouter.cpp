@@ -5,7 +5,7 @@
 
 #include "ipc/ServiceRegistry.hpp"
 #include "mm/AddressSpace.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 #include "syscalls/SyscallInternal.hpp"
 #include "uapi/errno.hpp"
 #include "uapi/event.hpp"
@@ -19,6 +19,8 @@
 namespace Kernel::Syscalls {
 
 namespace {
+
+constinit Sync::IrqSpinLock g_syscall_router_lock{};
 
 constexpr size_t kMaxDomainHandlers = 8U;
 constexpr size_t kMaxSyscallRoutes = 32U;
@@ -413,7 +415,7 @@ bool SyscallRouter::register_domain_handler(const char* name,
         return false;
     }
 
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
     size_t free_idx = kMaxDomainHandlers;
     for (size_t idx = 0U; idx < kMaxDomainHandlers; ++idx) {
         if (g_domain_handlers[idx].in_use &&
@@ -443,7 +445,7 @@ void SyscallRouter::unregister_domain_handler(const char* name) noexcept {
         return;
     }
 
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
     for (auto& slot : g_domain_handlers) {
         if (slot.in_use && bounded_str_eq(slot.name, name, kDomainNameMax)) {
             slot.in_use = false;
@@ -455,7 +457,7 @@ void SyscallRouter::unregister_domain_handler(const char* name) noexcept {
 }
 
 size_t SyscallRouter::domain_handler_count() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
     size_t count = 0U;
     for (const auto& slot : g_domain_handlers) {
         if (slot.in_use) {
@@ -552,7 +554,7 @@ int64_t SyscallRouter::register_syscall_route(uint64_t syscall_num, const char* 
         return Kernel::UAPI::ERR_EPERM;
     }
 
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
     size_t free_idx = kMaxSyscallRoutes;
     for (size_t idx = 0U; idx < kMaxSyscallRoutes; ++idx) {
         if (g_syscall_routes[idx].in_use && g_syscall_routes[idx].syscall_num == syscall_num) {
@@ -587,7 +589,7 @@ int64_t SyscallRouter::register_syscall_route(uint64_t syscall_num, const char* 
 
 int64_t SyscallRouter::unregister_syscall_route(uint64_t syscall_num,
                                                 uint32_t caller_pid) noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
     for (auto& slot : g_syscall_routes) {
         if (slot.in_use && slot.syscall_num == syscall_num) {
             if (slot.owner_pid != 0U && caller_pid != 0U && slot.owner_pid != caller_pid) {
@@ -610,7 +612,7 @@ int64_t SyscallRouter::register_path_route(const char* prefix, const char* servi
         return Kernel::UAPI::ERR_EINVAL;
     }
 
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
     size_t free_idx = kMaxPathRoutes;
     for (size_t idx = 0U; idx < kMaxPathRoutes; ++idx) {
         if (g_path_routes[idx].in_use && bounded_str_eq(g_path_routes[idx].prefix, prefix,
@@ -653,7 +655,7 @@ int64_t SyscallRouter::unregister_path_route(const char* prefix, uint32_t caller
         return Kernel::UAPI::ERR_EINVAL;
     }
 
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
     for (auto& slot : g_path_routes) {
         if (slot.in_use &&
             bounded_str_eq(slot.prefix, prefix, Kernel::UAPI::SERVICE_ROUTE_PREFIX_MAX)) {
@@ -685,7 +687,7 @@ bool SyscallRouter::try_route_openat(Kernel::Process::Process& proc, const char*
     uint32_t best_len = 0U;
 
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
         for (const auto& slot : g_path_routes) {
             if (!slot.in_use) {
                 continue;
@@ -1127,7 +1129,7 @@ bool SyscallRouter::dispatch_extended(uint64_t syscall_num, const uint64_t args[
     SyscallDomainHandler handlers[kMaxDomainHandlers]{};
     size_t handler_count = 0U;
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
         for (const auto& slot : g_domain_handlers) {
             if (slot.in_use && slot.handler != nullptr) {
                 handlers[handler_count] = slot.handler;
@@ -1179,7 +1181,7 @@ bool SyscallRouter::dispatch_extended(uint64_t syscall_num, const uint64_t args[
     auto svc_kind = Kernel::UAPI::ServiceKind::Generic;
     bool found_route = false;
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
         for (const auto& slot : g_syscall_routes) {
             if (slot.in_use && slot.syscall_num == syscall_num) {
                 std::memcpy(svc_name, slot.service_name, sizeof(svc_name));
@@ -1241,7 +1243,7 @@ bool SyscallRouter::dispatch_extended(uint64_t syscall_num, const uint64_t args[
 }
 
 size_t SyscallRouter::syscall_route_count() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
     size_t count = 0U;
     for (const auto& slot : g_syscall_routes) {
         if (slot.in_use) {
@@ -1259,7 +1261,7 @@ void SyscallRouter::on_process_exit(uint32_t tgid) noexcept {
     if (tgid == 0U) {
         return;
     }
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
     for (auto& slot : g_syscall_routes) {
         if (!slot.in_use || slot.owner_pid != tgid) {
             continue;
@@ -1288,7 +1290,7 @@ void SyscallRouter::on_process_exit(uint32_t tgid) noexcept {
 }
 
 void SyscallRouter::reset() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_syscall_router_lock);
     for (auto& slot : g_syscall_routes) {
         slot = SyscallRouteSlot{};
     }

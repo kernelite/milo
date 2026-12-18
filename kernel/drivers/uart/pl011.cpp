@@ -78,6 +78,7 @@ bool Pl011Uart::try_putc(char chr) noexcept {
 }
 
 void Pl011Uart::putc(char chr) {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     if (m_mmio_base == 0U) {
         return;
     }
@@ -87,6 +88,7 @@ void Pl011Uart::putc(char chr) {
 }
 
 bool Pl011Uart::try_getc(uint8_t& out_byte) noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     if (m_mmio_base == 0U || is_rx_empty()) {
         return false;
     }

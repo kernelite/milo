@@ -22,9 +22,8 @@ std::atomic<uint64_t> g_next_fd_generation{1ULL};
 } // namespace
 
 bool FdTable::init(size_t initial_capacity) noexcept {
-    if (m_entries != nullptr) {
-        destroy();
-    }
+    destroy();
+    const Sync::IrqSpinLockGuard guard(m_lock);
     if (initial_capacity == 0U) {
         initial_capacity = INITIAL_FD_CAPACITY;
     }
@@ -44,24 +43,43 @@ bool FdTable::init(size_t initial_capacity) noexcept {
     return true;
 }
 
-void FdTable::destroy() noexcept {
-    if (m_entries == nullptr) {
-        m_capacity = 0U;
+void FdTable::close_locked(size_t fd_idx, Kernel::Core::KernelHandle*& out_handle) noexcept {
+    out_handle = nullptr;
+    if (m_entries == nullptr || fd_idx >= m_capacity) {
         return;
     }
-
-    for (size_t idx = 0U; idx < m_capacity; ++idx) {
-        if (m_entries[idx].is_open()) {
-            close(idx);
-        }
+    auto& desc = m_entries[fd_idx];
+    if (!desc.is_open()) {
+        desc.reset();
+        return;
     }
-
-    MM::kfree(m_entries);
-    m_entries = nullptr;
-    m_capacity = 0U;
+    out_handle = desc.handle();
+    desc.reset();
 }
 
-bool FdTable::ensure_capacity(size_t required_slots, uint64_t max_fds) noexcept {
+void FdTable::destroy() noexcept {
+    FileDescriptor* entries_to_free = nullptr;
+    size_t cap = 0U;
+    {
+        const Sync::IrqSpinLockGuard guard(m_lock);
+        entries_to_free = m_entries;
+        cap = m_capacity;
+        m_entries = nullptr;
+        m_capacity = 0U;
+    }
+    if (entries_to_free == nullptr) {
+        return;
+    }
+    for (size_t idx = 0U; idx < cap; ++idx) {
+        if (entries_to_free[idx].is_open()) {
+            entries_to_free[idx].handle()->release();
+            entries_to_free[idx].reset();
+        }
+    }
+    MM::kfree(entries_to_free);
+}
+
+bool FdTable::ensure_capacity_locked(size_t required_slots, uint64_t max_fds) noexcept {
     if (required_slots > max_fds) {
         return false;
     }
@@ -98,14 +116,20 @@ bool FdTable::ensure_capacity(size_t required_slots, uint64_t max_fds) noexcept 
     return true;
 }
 
+bool FdTable::ensure_capacity(size_t required_slots, uint64_t max_fds) noexcept {
+    const Sync::IrqSpinLockGuard guard(m_lock);
+    return ensure_capacity_locked(required_slots, max_fds);
+}
+
 int FdTable::allocate(uint64_t max_fds, size_t min_fd) noexcept {
+    const Sync::IrqSpinLockGuard guard(m_lock);
     const auto limit = static_cast<size_t>(max_fds);
     if (min_fd >= limit) {
         return ERR_EMFILE;
     }
 
     if (m_entries == nullptr || min_fd >= m_capacity) {
-        if (!ensure_capacity(min_fd + 1U, max_fds)) {
+        if (!ensure_capacity_locked(min_fd + 1U, max_fds)) {
             return ERR_EMFILE;
         }
     }
@@ -122,7 +146,7 @@ int FdTable::allocate(uint64_t max_fds, size_t min_fd) noexcept {
     }
 
     const size_t next_slot = m_capacity;
-    if (!ensure_capacity(next_slot + 1U, max_fds)) {
+    if (!ensure_capacity_locked(next_slot + 1U, max_fds)) {
         return ERR_EMFILE;
     }
 
@@ -131,17 +155,25 @@ int FdTable::allocate(uint64_t max_fds, size_t min_fd) noexcept {
 
 bool FdTable::install(size_t fd_idx, Kernel::Core::KernelHandle* handle,
                       uint32_t fd_flags) noexcept {
-    if (m_entries == nullptr || fd_idx >= m_capacity) {
-        return false;
+    Kernel::Core::KernelHandle* old_handle = nullptr;
+    {
+        const Sync::IrqSpinLockGuard guard(m_lock);
+        if (m_entries == nullptr || fd_idx >= m_capacity) {
+            return false;
+        }
+        if (m_entries[fd_idx].is_open()) {
+            close_locked(fd_idx, old_handle);
+        }
+        m_entries[fd_idx] = FileDescriptor(handle, fd_flags, next_fd_generation());
     }
-    if (m_entries[fd_idx].is_open()) {
-        close(fd_idx);
+    if (old_handle != nullptr) {
+        old_handle->release();
     }
-    m_entries[fd_idx] = FileDescriptor(handle, fd_flags, next_fd_generation());
     return true;
 }
 
 FileDescriptor* FdTable::at(size_t fd_idx) noexcept {
+    const Sync::IrqSpinLockGuard guard(m_lock);
     if (m_entries == nullptr || fd_idx >= m_capacity) {
         return nullptr;
     }
@@ -149,6 +181,7 @@ FileDescriptor* FdTable::at(size_t fd_idx) noexcept {
 }
 
 const FileDescriptor* FdTable::at(size_t fd_idx) const noexcept {
+    const Sync::IrqSpinLockGuard guard(m_lock);
     if (m_entries == nullptr || fd_idx >= m_capacity) {
         return nullptr;
     }
@@ -156,6 +189,7 @@ const FileDescriptor* FdTable::at(size_t fd_idx) const noexcept {
 }
 
 Kernel::Core::KernelHandle* FdTable::get_handle(uint64_t raw_fd) const noexcept {
+    const Sync::IrqSpinLockGuard guard(m_lock);
     if (m_entries == nullptr || raw_fd >= m_capacity) {
         return nullptr;
     }
@@ -164,6 +198,7 @@ Kernel::Core::KernelHandle* FdTable::get_handle(uint64_t raw_fd) const noexcept 
 }
 
 uint64_t FdTable::get_generation(uint64_t raw_fd) const noexcept {
+    const Sync::IrqSpinLockGuard guard(m_lock);
     if (m_entries == nullptr || raw_fd >= m_capacity) {
         return 0ULL;
     }
@@ -172,51 +207,75 @@ uint64_t FdTable::get_generation(uint64_t raw_fd) const noexcept {
 }
 
 bool FdTable::dup_slot(size_t dst_idx, size_t src_idx, bool clear_cloexec) noexcept {
-    if (m_entries == nullptr || dst_idx >= m_capacity || src_idx >= m_capacity) {
-        return false;
-    }
-    if (dst_idx == src_idx) {
-        return true;
-    }
-    if (m_entries[dst_idx].is_open()) {
-        close(dst_idx);
-    }
+    Kernel::Core::KernelHandle* old_handle = nullptr;
+    {
+        const Sync::IrqSpinLockGuard guard(m_lock);
+        if (m_entries == nullptr || dst_idx >= m_capacity || src_idx >= m_capacity) {
+            return false;
+        }
+        if (dst_idx == src_idx) {
+            return true;
+        }
+        if (m_entries[dst_idx].is_open()) {
+            close_locked(dst_idx, old_handle);
+        }
 
-    const FileDescriptor& src_desc = m_entries[src_idx];
-    uint32_t new_flags = src_desc.flags();
-    if (clear_cloexec) {
-        new_flags &= ~FD_FLAG_CLOEXEC;
+        const FileDescriptor& src_desc = m_entries[src_idx];
+        uint32_t new_flags = src_desc.flags();
+        if (clear_cloexec) {
+            new_flags &= ~FD_FLAG_CLOEXEC;
+        }
+        if (src_desc.is_open()) {
+            src_desc.handle()->retain();
+        }
+        m_entries[dst_idx] = FileDescriptor(src_desc.handle(), new_flags,
+                                            src_desc.is_open() ? next_fd_generation() : 0ULL);
     }
-    if (src_desc.is_open()) {
-        src_desc.handle()->retain();
+    if (old_handle != nullptr) {
+        old_handle->release();
     }
-    m_entries[dst_idx] = FileDescriptor(src_desc.handle(), new_flags,
-                                        src_desc.is_open() ? next_fd_generation() : 0ULL);
     return true;
 }
 
 void FdTable::close(size_t fd_idx) noexcept {
-    if (m_entries == nullptr || fd_idx >= m_capacity) {
-        return;
+    Kernel::Core::KernelHandle* old_handle = nullptr;
+    {
+        const Sync::IrqSpinLockGuard guard(m_lock);
+        close_locked(fd_idx, old_handle);
     }
-
-    auto& desc = m_entries[fd_idx];
-    if (!desc.is_open()) {
-        desc.reset();
-        return;
+    if (old_handle != nullptr) {
+        old_handle->release();
     }
-
-    desc.handle()->release();
-    desc.reset();
 }
 
 void FdTable::close_cloexec() noexcept {
-    if (m_entries == nullptr) {
-        return;
-    }
-    for (size_t idx = 0U; idx < m_capacity; ++idx) {
-        if (m_entries[idx].is_open() && m_entries[idx].has_cloexec()) {
-            close(idx);
+    size_t idx = 0U;
+    while (true) {
+        Kernel::Core::KernelHandle* old_handle = nullptr;
+        bool done = false;
+        {
+            const Sync::IrqSpinLockGuard guard(m_lock);
+            if (m_entries == nullptr || idx >= m_capacity) {
+                done = true;
+            } else {
+                while (idx < m_capacity) {
+                    if (m_entries[idx].is_open() && m_entries[idx].has_cloexec()) {
+                        close_locked(idx, old_handle);
+                        ++idx;
+                        break;
+                    }
+                    ++idx;
+                }
+                if (old_handle == nullptr && idx >= m_capacity) {
+                    done = true;
+                }
+            }
+        }
+        if (old_handle != nullptr) {
+            old_handle->release();
+        }
+        if (done) {
+            break;
         }
     }
 }
@@ -227,14 +286,16 @@ bool FdTable::clone_from(const FdTable& src) noexcept {
         return true;
     }
 
-    for (size_t idx = 0U; idx < m_capacity; ++idx) {
-        if (m_entries[idx].is_open()) {
-            close(idx);
-        }
+    destroy();
+    const Sync::IrqSpinLockGuard dst_guard(m_lock);
+    const Sync::IrqSpinLockGuard src_guard(src.m_lock);
+
+    if (src.m_entries == nullptr || src.m_capacity == 0U) {
+        return true;
     }
 
     if (m_capacity < src.m_capacity) {
-        if (!ensure_capacity(src.m_capacity, src.m_capacity)) {
+        if (!ensure_capacity_locked(src.m_capacity, src.m_capacity)) {
             return false;
         }
     }

@@ -8,7 +8,7 @@
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 #include "uapi/signal.hpp"
 
 namespace Kernel::Process {
@@ -215,6 +215,8 @@ void SignalTable::clone_from(const SignalTable& src) noexcept {
     }
 }
 
+constinit Sync::IrqSpinLock g_signal_lock{};
+
 void send_signal(Process& target, uint32_t sig) noexcept {
     linux_siginfo_t info{};
     info.si_signo = static_cast<int32_t>(sig);
@@ -228,7 +230,7 @@ void send_signal_info(Process& target, uint32_t sig, const linux_siginfo_t& info
         return;
     }
 
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_signal_lock);
 
     if (sig == SIG_CONT) {
         target.signals().clear_stop_signals();
