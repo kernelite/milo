@@ -25,7 +25,16 @@ make setup-debian-chromium-disk
 - `scripts/setup_debian_chromium_disk.sh` builds a `1280 MiB` `ext4` disk image (`build/debian-chromium.img`) containing Debian Bookworm `arm64` `chromium` and its transitive `Depends` + `Pre-Depends` (`249` packages).
 - `make run-debian-chromium` boots `build/kernel.bin` with `initrds/debian-bash.cpio`, `build/debian-chromium.img`, and `QEMU_MEM=4096M`.
 
-### 2.2 In-Guest Mounts & Wayland Compositor
+### 2.2 Quick Start (`enter-debian`)
+Inside the `milo>` shell, start `bash` and use `/bin/enter-debian` (staged into `initrds/debian-bash.cpio`):
+```sh
+milo> bash
+enter-debian                  # mounts /mnt, starts /bin/wl_compositor, drops into chroot /bin/bash
+enter-debian --chromium       # mounts /mnt, starts /bin/wl_compositor, launches Chromium on Wayland
+```
+`enter-debian` is idempotent (safe to re-run when `/mnt` or `/bin/wl_compositor` is already active) and accepts `--chromium [URL]`, `--no-compositor`, `--device DEV`, `--mountpoint DIR`, or `-- COMMAND [ARGS...]`.
+
+### 2.3 Manual Mounts & Wayland Compositor
 Inside the `milo>` shell, start `bash` and mount the `ext4` disk image and virtual filesystems:
 ```sh
 mkdir -p /mnt && mount -t ext4 /dev/vda /mnt
