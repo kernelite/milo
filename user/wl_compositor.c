@@ -18,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/timerfd.h>
 #include <sys/un.h>
 #include <time.h>
@@ -137,6 +138,9 @@ struct compositor {
     int32_t cursor_x;
     int32_t cursor_y;
     int cursor_visible;
+
+    uint32_t mods_depressed;
+    uint32_t mods_locked;
 };
 
 static volatile sig_atomic_t g_sig_stop = 0;
@@ -268,6 +272,240 @@ static struct xdg_surface_state* find_xdg_surface_by_toplevel(struct wl_client* 
         }
     }
     return NULL;
+}
+
+static const char kMinimalUsXkbKeymap[] =
+    "xkb_keymap {\n"
+    "xkb_keycodes \"evdev+aliases(qwerty)\" {\n"
+    "    minimum = 8;\n"
+    "    maximum = 255;\n"
+    "    <ESC>  = 9;\n"
+    "    <AE01> = 10; <AE02> = 11; <AE03> = 12; <AE04> = 13; <AE05> = 14;\n"
+    "    <AE06> = 15; <AE07> = 16; <AE08> = 17; <AE09> = 18; <AE10> = 19;\n"
+    "    <AE11> = 20; <AE12> = 21; <BKSP> = 22; <TAB>  = 23;\n"
+    "    <AD01> = 24; <AD02> = 25; <AD03> = 26; <AD04> = 27; <AD05> = 28;\n"
+    "    <AD06> = 29; <AD07> = 30; <AD08> = 31; <AD09> = 32; <AD10> = 33;\n"
+    "    <AD11> = 34; <AD12> = 35; <RTRN> = 36; <LCTL> = 37;\n"
+    "    <AC01> = 38; <AC02> = 39; <AC03> = 40; <AC04> = 41; <AC05> = 42;\n"
+    "    <AC06> = 43; <AC07> = 44; <AC08> = 45; <AC09> = 46; <AC10> = 47;\n"
+    "    <AC11> = 48; <TLDE> = 49; <LFSH> = 50; <BKSL> = 51;\n"
+    "    <AB01> = 52; <AB02> = 53; <AB03> = 54; <AB04> = 55; <AB05> = 56;\n"
+    "    <AB06> = 57; <AB07> = 58; <AB08> = 59; <AB09> = 60; <AB10> = 61;\n"
+    "    <RTSH> = 62; <LALT> = 64; <SPCE> = 65; <CAPS> = 66;\n"
+    "    <FK01> = 67; <FK02> = 68; <FK03> = 69; <FK04> = 70; <FK05> = 71;\n"
+    "    <FK06> = 72; <FK07> = 73; <FK08> = 74; <FK09> = 75; <FK10> = 76;\n"
+    "    <FK11> = 95; <FK12> = 96; <RCTL> = 105; <RALT> = 108;\n"
+    "    <HOME> = 110; <UP>   = 111; <PGUP> = 112; <LEFT> = 113;\n"
+    "    <RGHT> = 114; <END>  = 115; <DOWN> = 116; <PGDN> = 117;\n"
+    "    <INS>  = 118; <DELE> = 119; <LWIN> = 133; <RWIN> = 134;\n"
+    "};\n"
+    "xkb_types \"complete\" {\n"
+    "    virtual_modifiers NumLock,Alt,LevelThree,LAlt,RAlt,RControl,LControl,"
+    "ScrollLock,LevelFive,AltGr,Meta,Super,Hyper;\n"
+    "    type \"ONE_LEVEL\" {\n"
+    "        modifiers= none;\n"
+    "        level_name[Level1]= \"Any\";\n"
+    "    };\n"
+    "    type \"TWO_LEVEL\" {\n"
+    "        modifiers= Shift;\n"
+    "        map[Shift]= Level2;\n"
+    "        level_name[Level1]= \"Base\";\n"
+    "        level_name[Level2]= \"Shift\";\n"
+    "    };\n"
+    "    type \"ALPHABETIC\" {\n"
+    "        modifiers= Shift+Lock;\n"
+    "        map[Shift]= Level2;\n"
+    "        map[Lock]= Level2;\n"
+    "        level_name[Level1]= \"Base\";\n"
+    "        level_name[Level2]= \"Caps\";\n"
+    "    };\n"
+    "};\n"
+    "xkb_compatibility \"complete\" {\n"
+    "    virtual_modifiers NumLock,Alt,LevelThree,LAlt,RAlt,RControl,LControl,"
+    "ScrollLock,LevelFive,AltGr,Meta,Super,Hyper;\n"
+    "    interpret.useModMapMods= AnyLevel;\n"
+    "    interpret.repeat= False;\n"
+    "    interpret Shift_L+AnyOf(all) { action= SetMods(modifiers=Shift); };\n"
+    "    interpret Shift_R+AnyOf(all) { action= SetMods(modifiers=Shift); };\n"
+    "    interpret Control_L+AnyOf(all) { action= SetMods(modifiers=Control); };\n"
+    "    interpret Control_R+AnyOf(all) { action= SetMods(modifiers=Control); };\n"
+    "    interpret Alt_L+AnyOf(all) { action= SetMods(modifiers=Mod1); };\n"
+    "    interpret Alt_R+AnyOf(all) { action= SetMods(modifiers=Mod1); };\n"
+    "    interpret Super_L+AnyOf(all) { action= SetMods(modifiers=Mod4); };\n"
+    "    interpret Super_R+AnyOf(all) { action= SetMods(modifiers=Mod4); };\n"
+    "    interpret Caps_Lock+AnyOfOrNone(all) { action= LockMods(modifiers=Lock); };\n"
+    "    interpret Any+AnyOf(all) { action= SetMods(modifiers=modMapMods,clearLocks); };\n"
+    "};\n"
+    "xkb_symbols \"pc+us\" {\n"
+    "    name[group1]=\"English (US)\";\n"
+    "    key <ESC>  { [ Escape ] };\n"
+    "    key <AE01> { [ 1, exclam ] };\n"
+    "    key <AE02> { [ 2, at ] };\n"
+    "    key <AE03> { [ 3, numbersign ] };\n"
+    "    key <AE04> { [ 4, dollar ] };\n"
+    "    key <AE05> { [ 5, percent ] };\n"
+    "    key <AE06> { [ 6, asciicircum ] };\n"
+    "    key <AE07> { [ 7, ampersand ] };\n"
+    "    key <AE08> { [ 8, asterisk ] };\n"
+    "    key <AE09> { [ 9, parenleft ] };\n"
+    "    key <AE10> { [ 0, parenright ] };\n"
+    "    key <AE11> { [ minus, underscore ] };\n"
+    "    key <AE12> { [ equal, plus ] };\n"
+    "    key <BKSP> { [ BackSpace ] };\n"
+    "    key <TAB>  { [ Tab, ISO_Left_Tab ] };\n"
+    "    key <AD01> { [ q, Q ] };\n"
+    "    key <AD02> { [ w, W ] };\n"
+    "    key <AD03> { [ e, E ] };\n"
+    "    key <AD04> { [ r, R ] };\n"
+    "    key <AD05> { [ t, T ] };\n"
+    "    key <AD06> { [ y, Y ] };\n"
+    "    key <AD07> { [ u, U ] };\n"
+    "    key <AD08> { [ i, I ] };\n"
+    "    key <AD09> { [ o, O ] };\n"
+    "    key <AD10> { [ p, P ] };\n"
+    "    key <AD11> { [ bracketleft, braceleft ] };\n"
+    "    key <AD12> { [ bracketright, braceright ] };\n"
+    "    key <RTRN> { [ Return ] };\n"
+    "    key <LCTL> { [ Control_L ] };\n"
+    "    key <AC01> { [ a, A ] };\n"
+    "    key <AC02> { [ s, S ] };\n"
+    "    key <AC03> { [ d, D ] };\n"
+    "    key <AC04> { [ f, F ] };\n"
+    "    key <AC05> { [ g, G ] };\n"
+    "    key <AC06> { [ h, H ] };\n"
+    "    key <AC07> { [ j, J ] };\n"
+    "    key <AC08> { [ k, K ] };\n"
+    "    key <AC09> { [ l, L ] };\n"
+    "    key <AC10> { [ semicolon, colon ] };\n"
+    "    key <AC11> { [ apostrophe, quotedbl ] };\n"
+    "    key <TLDE> { [ grave, asciitilde ] };\n"
+    "    key <LFSH> { [ Shift_L ] };\n"
+    "    key <BKSL> { [ backslash, bar ] };\n"
+    "    key <AB01> { [ z, Z ] };\n"
+    "    key <AB02> { [ x, X ] };\n"
+    "    key <AB03> { [ c, C ] };\n"
+    "    key <AB04> { [ v, V ] };\n"
+    "    key <AB05> { [ b, B ] };\n"
+    "    key <AB06> { [ n, N ] };\n"
+    "    key <AB07> { [ m, M ] };\n"
+    "    key <AB08> { [ comma, less ] };\n"
+    "    key <AB09> { [ period, greater ] };\n"
+    "    key <AB10> { [ slash, question ] };\n"
+    "    key <RTSH> { [ Shift_R ] };\n"
+    "    key <LALT> { [ Alt_L ] };\n"
+    "    key <SPCE> { [ space ] };\n"
+    "    key <CAPS> { [ Caps_Lock ] };\n"
+    "    key <FK01> { [ F1 ] };\n"
+    "    key <FK02> { [ F2 ] };\n"
+    "    key <FK03> { [ F3 ] };\n"
+    "    key <FK04> { [ F4 ] };\n"
+    "    key <FK05> { [ F5 ] };\n"
+    "    key <FK06> { [ F6 ] };\n"
+    "    key <FK07> { [ F7 ] };\n"
+    "    key <FK08> { [ F8 ] };\n"
+    "    key <FK09> { [ F9 ] };\n"
+    "    key <FK10> { [ F10 ] };\n"
+    "    key <FK11> { [ F11 ] };\n"
+    "    key <FK12> { [ F12 ] };\n"
+    "    key <RCTL> { [ Control_R ] };\n"
+    "    key <RALT> { [ Alt_R ] };\n"
+    "    key <HOME> { [ Home ] };\n"
+    "    key <UP>   { [ Up ] };\n"
+    "    key <PGUP> { [ Prior ] };\n"
+    "    key <LEFT> { [ Left ] };\n"
+    "    key <RGHT> { [ Right ] };\n"
+    "    key <END>  { [ End ] };\n"
+    "    key <DOWN> { [ Down ] };\n"
+    "    key <PGDN> { [ Next ] };\n"
+    "    key <INS>  { [ Insert ] };\n"
+    "    key <DELE> { [ Delete ] };\n"
+    "    key <LWIN> { [ Super_L ] };\n"
+    "    key <RWIN> { [ Super_R ] };\n"
+    "    modifier_map Shift   { <LFSH>, <RTSH> };\n"
+    "    modifier_map Lock    { <CAPS> };\n"
+    "    modifier_map Control { <LCTL>, <RCTL> };\n"
+    "    modifier_map Mod1    { <LALT>, <RALT> };\n"
+    "    modifier_map Mod4    { <LWIN>, <RWIN> };\n"
+    "};\n"
+    "};\n";
+
+static int create_keymap_fd(size_t* out_size) {
+    const size_t total = sizeof(kMinimalUsXkbKeymap); /* includes trailing NUL */
+    int fd = -1;
+#ifdef SYS_memfd_create
+    fd = (int)syscall(SYS_memfd_create, "wl-keymap", 1U /* MFD_CLOEXEC */);
+#endif
+    if (fd < 0) {
+        char tmpl[] = "/tmp/wl-keymap-XXXXXX";
+        fd = mkstemp(tmpl);
+        if (fd >= 0) {
+            (void)unlink(tmpl);
+        }
+    }
+    if (fd < 0) {
+        return -1;
+    }
+
+    size_t written = 0U;
+    while (written < total) {
+        ssize_t n = write(fd, kMinimalUsXkbKeymap + written, total - written);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            close(fd);
+            return -1;
+        }
+        if (n == 0) {
+            close(fd);
+            return -1;
+        }
+        written += (size_t)n;
+    }
+
+    if (lseek(fd, 0, SEEK_SET) < 0) {
+        close(fd);
+        return -1;
+    }
+    if (out_size != NULL) {
+        *out_size = total;
+    }
+    return fd;
+}
+
+static void send_keyboard_modifiers(struct compositor* comp, struct wl_client* c) {
+    if (c->keyboard_id == 0U) {
+        return;
+    }
+    struct wl_writer w;
+    wl_w_begin(&w, c->keyboard_id, WL_KEYBOARD_EVENT_MODIFIERS);
+    wl_w_u32(&w, ++comp->serial);
+    wl_w_u32(&w, comp->mods_depressed);
+    wl_w_u32(&w, 0U); /* mods_latched */
+    wl_w_u32(&w, comp->mods_locked);
+    wl_w_u32(&w, 0U); /* group */
+    (void)wl_send_msg(c->fd, &w, -1);
+}
+
+static void send_keyboard_keymap(struct wl_client* c) {
+    if (c->keyboard_id == 0U) {
+        return;
+    }
+    size_t km_size = 0U;
+    int km_fd = create_keymap_fd(&km_size);
+    if (km_fd >= 0) {
+        struct wl_writer w;
+        wl_w_begin(&w, c->keyboard_id, WL_KEYBOARD_EVENT_KEYMAP);
+        wl_w_u32(&w, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1);
+        wl_w_u32(&w, (uint32_t)km_size);
+        (void)wl_send_msg(c->fd, &w, km_fd);
+        close(km_fd);
+    }
+    struct wl_writer rw;
+    wl_w_begin(&rw, c->keyboard_id, WL_KEYBOARD_EVENT_REPEAT_INFO);
+    wl_w_i32(&rw, 25);  /* 25 chars/sec */
+    wl_w_i32(&rw, 600); /* 600 ms delay */
+    (void)wl_send_msg(c->fd, &rw, -1);
 }
 
 static void send_xdg_configure(struct compositor* comp, struct wl_client* c,
@@ -663,6 +901,19 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
         } else if (opcode == WL_SEAT_GET_KEYBOARD && wl_r_u32(&r, &new_id) == 0) {
             c->keyboard_id = new_id;
             c->keyboard_entered = 0;
+            send_keyboard_keymap(c);
+        }
+        return;
+    }
+
+    if (obj_id == c->keyboard_id && c->keyboard_id != 0U) {
+        if (opcode == WL_KEYBOARD_RELEASE) {
+            c->keyboard_id = 0U;
+            c->keyboard_entered = 0;
+            struct wl_writer w;
+            wl_w_begin(&w, WL_DISPLAY_ID, WL_DISPLAY_EVENT_DELETE_ID);
+            wl_w_u32(&w, obj_id);
+            (void)wl_send_msg(c->fd, &w, -1);
         }
         return;
     }
@@ -837,6 +1088,7 @@ static void handle_client_message(struct compositor* comp, struct wl_client* c, 
                 wl_w_u32(&w, 0U); /* empty keys wl_array */
                 (void)wl_send_msg(c->fd, &w, -1);
                 c->keyboard_entered = 1;
+                send_keyboard_modifiers(comp, c);
             }
 
             if (surf->active_buffer_id != 0U) {
@@ -979,6 +1231,30 @@ static void handle_evdev_readable(struct compositor* comp, int ev_idx) {
                     (void)write(comp->wake_efd, &one, sizeof(one));
                 }
                 int is_btn = (code >= BTN_MOUSE && code < BTN_JOYSTICK);
+                int mods_changed = 0;
+                if (!is_btn) {
+                    uint32_t mod_bit = 0U;
+                    if (code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT) {
+                        mod_bit = 0x01U; /* Shift */
+                    } else if (code == KEY_LEFTCTRL || code == KEY_RIGHTCTRL) {
+                        mod_bit = 0x04U; /* Control */
+                    } else if (code == KEY_LEFTALT || code == KEY_RIGHTALT) {
+                        mod_bit = 0x08U; /* Mod1 */
+                    } else if (code == KEY_LEFTMETA || code == KEY_RIGHTMETA) {
+                        mod_bit = 0x40U; /* Mod4 */
+                    }
+                    if (mod_bit != 0U) {
+                        uint32_t next_depressed = (val != 0) ? (comp->mods_depressed | mod_bit)
+                                                             : (comp->mods_depressed & ~mod_bit);
+                        if (next_depressed != comp->mods_depressed) {
+                            comp->mods_depressed = next_depressed;
+                            mods_changed = 1;
+                        }
+                    } else if (code == KEY_CAPSLOCK && val == 1) {
+                        comp->mods_locked ^= 0x02U; /* Lock */
+                        mods_changed = 1;
+                    }
+                }
                 for (int ci = 0; ci < MAX_CLIENTS; ++ci) {
                     struct wl_client* c = &comp->clients[ci];
                     if (!c->active) {
@@ -1004,6 +1280,9 @@ static void handle_evdev_readable(struct compositor* comp, int ev_idx) {
                         wl_w_u32(&w, (uint32_t)code);
                         wl_w_u32(&w, (val != 0) ? 1U : 0U);
                         (void)wl_send_msg(c->fd, &w, -1);
+                        if (mods_changed) {
+                            send_keyboard_modifiers(comp, c);
+                        }
                         comp->input_events_forwarded++;
                     }
                 }
