@@ -7,6 +7,7 @@
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
 #include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 
 namespace Kernel::Process {
 
@@ -70,16 +71,23 @@ void WaitQueue::remove(Process* proc) noexcept {
 
 void WaitQueue::sleep() noexcept {
     const Sync::IrqGuard irq_guard;
-    auto* const current = Process::current();
-    if (current != nullptr) {
-        enqueue(current);
-        current->set_state(ProcessState::Blocked);
+    bool should_schedule = false;
+    {
+        const Sync::IrqSpinLockGuard guard(m_lock);
+        auto* const current = Process::current();
+        if (current != nullptr) {
+            enqueue(current);
+            current->set_state(ProcessState::Blocked);
+            should_schedule = true;
+        }
+    }
+    if (should_schedule) {
         Scheduler::schedule();
     }
 }
 
 void WaitQueue::park(Process* proc) noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard guard(m_lock);
     if (proc != nullptr) {
         enqueue(proc);
         proc->set_state(ProcessState::Blocked);
@@ -87,20 +95,27 @@ void WaitQueue::park(Process* proc) noexcept {
 }
 
 void WaitQueue::wake_one() noexcept {
-    const Sync::IrqGuard irq_guard;
-    Process* const proc = dequeue();
+    Process* proc = nullptr;
+    {
+        const Sync::IrqSpinLockGuard guard(m_lock);
+        proc = dequeue();
+    }
     if (proc != nullptr) {
         Scheduler::enqueue(proc);
     }
 }
 
 void WaitQueue::wake_all() noexcept {
-    const Sync::IrqGuard irq_guard;
-    while (m_head != nullptr) {
-        Process* const proc = dequeue();
-        if (proc != nullptr) {
-            Scheduler::enqueue(proc);
+    while (true) {
+        Process* proc = nullptr;
+        {
+            const Sync::IrqSpinLockGuard guard(m_lock);
+            proc = dequeue();
         }
+        if (proc == nullptr) {
+            break;
+        }
+        Scheduler::enqueue(proc);
     }
 }
 
@@ -109,15 +124,26 @@ void WaitQueue::wake_if(bool (*predicate)(const Process&, uint64_t) noexcept,
     if (predicate == nullptr) {
         return;
     }
-    const Sync::IrqGuard irq_guard;
-    Process* proc = m_head;
-    while (proc != nullptr) {
-        Process* const next = proc->wq_next();
-        if (predicate(*proc, ctx)) {
-            remove(proc);
-            Scheduler::enqueue(proc);
+    Process* to_wake[32]{};
+    size_t wake_count = 0U;
+    {
+        const Sync::IrqSpinLockGuard guard(m_lock);
+        Process* proc = m_head;
+        while (proc != nullptr) {
+            Process* const next = proc->wq_next();
+            if (predicate(*proc, ctx)) {
+                remove(proc);
+                if (wake_count < 32U) {
+                    to_wake[wake_count++] = proc;
+                } else {
+                    Scheduler::enqueue(proc);
+                }
+            }
+            proc = next;
         }
-        proc = next;
+    }
+    for (size_t i = 0U; i < wake_count; ++i) {
+        Scheduler::enqueue(to_wake[i]);
     }
 }
 

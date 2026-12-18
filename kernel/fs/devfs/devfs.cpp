@@ -29,7 +29,7 @@
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 #include "uapi/fb.hpp"
 #include "uapi/fs.hpp"
 #include "uapi/input.hpp"
@@ -41,6 +41,8 @@
 namespace Kernel::FS {
 
 namespace {
+
+constinit Kernel::Sync::IrqSpinLock g_devfs_tty_lock{};
 
 constexpr uint16_t kDefaultTtyRows = 24U;
 constexpr uint16_t kDefaultTtyCols = 80U;
@@ -84,7 +86,7 @@ class ConsoleTty final {
     }
 
     void poll_rx() noexcept {
-        const Kernel::Sync::IrqGuard irq_guard{};
+        const Kernel::Sync::IrqSpinLockGuard irq_guard(g_devfs_tty_lock);
         pump_uart_unlocked();
     }
 
@@ -274,7 +276,7 @@ class ConsoleTty final {
                 return kEfault;
             }
             {
-                const Kernel::Sync::IrqGuard irq_guard{};
+                const Kernel::Sync::IrqSpinLockGuard irq_guard(g_devfs_tty_lock);
                 m_termios = updated;
                 if (cmd == Kernel::UAPI::TCSETSF) {
                     flush_rx_unlocked();
@@ -387,13 +389,13 @@ class ConsoleTty final {
     }
 
     [[nodiscard]] size_t rx_available() noexcept {
-        const Kernel::Sync::IrqGuard irq_guard{};
+        const Kernel::Sync::IrqSpinLockGuard irq_guard(g_devfs_tty_lock);
         pump_uart_unlocked();
         return m_rx_count;
     }
 
     [[nodiscard]] bool try_pop_byte(uint8_t& out_byte) noexcept {
-        const Kernel::Sync::IrqGuard irq_guard{};
+        const Kernel::Sync::IrqSpinLockGuard irq_guard(g_devfs_tty_lock);
         pump_uart_unlocked();
         if (m_rx_count == 0U) {
             return false;

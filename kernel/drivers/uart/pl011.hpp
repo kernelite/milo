@@ -4,6 +4,7 @@
 #pragma once
 
 #include "hal/console.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -111,6 +112,7 @@ class Pl011Uart final : public HAL::Console {
     [[nodiscard]] uint32_t read_reg(uintptr_t offset) const noexcept;
     void write_reg(uintptr_t offset, uint32_t value) const noexcept;
 
+    mutable Kernel::Sync::IrqSpinLock m_lock;
     uintptr_t m_phys_base{0U};
     uintptr_t m_mmio_base{0U};
     bool m_higher_half_active{false};

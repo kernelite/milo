@@ -5,7 +5,7 @@
 
 #include "process/Process.hpp"
 #include "process/Signal.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 #include "uapi/errno.hpp"
 
 #include <cstring>
@@ -14,6 +14,8 @@
 namespace Kernel::IPC {
 
 namespace {
+
+constinit Sync::IrqSpinLock g_inotify_lock{};
 
 constexpr uint32_t kPollIn = 0x0001U;
 constexpr uint32_t kPollRdNorm = 0x0040U;
@@ -131,7 +133,7 @@ void InotifyInstance::release() noexcept {
 }
 
 void InotifyInstance::reset_registry() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
     for (auto& slot : g_inotify_instances) {
         slot = nullptr;
     }
@@ -139,7 +141,7 @@ void InotifyInstance::reset_registry() noexcept {
 }
 
 uint32_t InotifyInstance::next_cookie() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
     return g_next_cookie++;
 }
 
@@ -147,7 +149,7 @@ void InotifyInstance::register_instance(InotifyInstance* inst) noexcept {
     if (inst == nullptr) {
         return;
     }
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
     for (auto& slot : g_inotify_instances) {
         if (slot == inst) {
             return;
@@ -162,7 +164,7 @@ void InotifyInstance::register_instance(InotifyInstance* inst) noexcept {
 }
 
 void InotifyInstance::unregister_instance(const InotifyInstance* inst) noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
     for (auto& slot : g_inotify_instances) {
         if (slot == inst) {
             slot = nullptr;
@@ -176,7 +178,7 @@ void InotifyInstance::detach_all_watches() noexcept {
     size_t release_count = 0U;
 
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
         for (auto& w : m_watches) {
             if (w.active) {
                 to_release[release_count] = w.inode_ctx;
@@ -244,7 +246,7 @@ int32_t InotifyInstance::add_watch(const void* inode_key, void* inode_ctx,
     int32_t result_wd = static_cast<int32_t>(Kernel::UAPI::ERR_ENOSPC);
 
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
         for (auto& w : m_watches) {
             if (w.active && w.inode_key == inode_key) {
                 if ((mask & Kernel::UAPI::IN_MASK_ADD) != 0U) {
@@ -294,7 +296,7 @@ int32_t InotifyInstance::rm_watch(int32_t wd) noexcept {
     bool found = false;
 
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
         for (auto& w : m_watches) {
             if (w.active && w.wd == wd) {
                 ctx_to_release = w.inode_ctx;
@@ -320,7 +322,7 @@ int64_t InotifyInstance::read_events(void* dst, size_t count, bool nonblock) noe
 
     for (;;) {
         {
-            const Sync::IrqGuard irq_guard;
+            const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
             if (m_count > 0U) {
                 const QueuedEvent& first = m_events[m_head];
                 const size_t first_size = sizeof(linux_inotify_event) + first.padded_name_len;
@@ -372,7 +374,7 @@ int64_t InotifyInstance::read_events(void* dst, size_t count, bool nonblock) noe
 }
 
 int16_t InotifyInstance::poll(int16_t events) const noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
     const uint32_t req = static_cast<uint16_t>(events);
     uint32_t revents = 0U;
     if (m_count > 0U) {
@@ -395,7 +397,7 @@ void InotifyInstance::handle_notify(const void* dir_inode_key, const void* targe
     size_t rel_cnt = 0U;
 
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
         for (auto& w : m_watches) {
             if (!w.active || (w.mask & base_mask) == 0U) {
                 continue;
@@ -432,7 +434,7 @@ void InotifyInstance::notify(const void* dir_inode_key, const void* target_inode
     InotifyInstance* snapshot[kInotifyMaxInstances]{};
     size_t count = 0U;
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(g_inotify_lock);
         for (auto* const inst : g_inotify_instances) {
             if (inst != nullptr) {
                 inst->retain();

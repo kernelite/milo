@@ -4,6 +4,7 @@
 #pragma once
 
 #include "process/FileDescriptor.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -18,7 +19,12 @@ class FdTable final {
     FdTable(const FdTable&) = delete;
     FdTable& operator=(const FdTable&) = delete;
 
-    FdTable(FdTable&& other) noexcept : m_entries(other.m_entries), m_capacity(other.m_capacity) {
+    FdTable(FdTable&& other) noexcept {
+        const Sync::IrqSpinLockGuard guard(other.m_lock);
+        // NOLINTBEGIN(cppcoreguidelines-prefer-member-initializer)
+        m_entries = other.m_entries;
+        m_capacity = other.m_capacity;
+        // NOLINTEND(cppcoreguidelines-prefer-member-initializer)
         other.m_entries = nullptr;
         other.m_capacity = 0U;
     }
@@ -26,6 +32,8 @@ class FdTable final {
     FdTable& operator=(FdTable&& other) noexcept {
         if (this != &other) {
             destroy();
+            const Sync::IrqSpinLockGuard dst_guard(m_lock);
+            const Sync::IrqSpinLockGuard src_guard(other.m_lock);
             m_entries = other.m_entries;
             m_capacity = other.m_capacity;
             other.m_entries = nullptr;
@@ -56,6 +64,10 @@ class FdTable final {
     [[nodiscard]] bool is_initialized() const noexcept { return m_entries != nullptr; }
 
   private:
+    [[nodiscard]] bool ensure_capacity_locked(size_t required_slots, uint64_t max_fds) noexcept;
+    void close_locked(size_t fd_idx, Kernel::Core::KernelHandle*& out_handle) noexcept;
+
+    mutable Sync::IrqSpinLock m_lock;
     FileDescriptor* m_entries{nullptr};
     size_t m_capacity{0U};
 };

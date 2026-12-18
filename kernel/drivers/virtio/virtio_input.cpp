@@ -7,7 +7,7 @@
 #include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 #include "time/Duration.hpp"
 #include "uapi/input.hpp"
 
@@ -16,6 +16,8 @@
 namespace Kernel::Drivers::Virtio {
 
 namespace {
+
+constinit Sync::IrqSpinLock g_virtio_input_lock{};
 
 uint64_t read_event_timestamp_ns() noexcept {
     const uint64_t freq = HAL::Platform::timer_frequency_hz();
@@ -336,7 +338,7 @@ size_t VirtioInputDevice::poll_events() noexcept {
     }
 
     Input::InputQueue& out_queue = event_stream_queue();
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_virtio_input_lock);
     virtio_rmb();
 
     size_t drained = 0U;
