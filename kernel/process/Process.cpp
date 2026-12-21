@@ -664,6 +664,7 @@ void cleanup_robust_list(Process& proc) noexcept {
         IPC::Endpoint::on_thread_exit(proc->pid());
         proc->set_exit_status(exit_code);
         proc->set_state(ProcessState::Zombie);
+        proc->complete_vfork();
         record_reaped_ticks(proc->pid(), proc->utime() + proc->stime());
         Scheduler::remove(proc);
         Scheduler::schedule();
@@ -718,6 +719,7 @@ void cleanup_robust_list(Process& proc) noexcept {
 
     proc->set_exit_status(exit_code);
     proc->set_state(ProcessState::Zombie);
+    proc->complete_vfork();
     record_reaped_ticks(proc->pid(), proc->utime() + proc->stime());
 
     cleanup_robust_list(*proc);

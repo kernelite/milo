@@ -336,12 +336,15 @@ int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_s
     }
 
     constexpr uint64_t UNSUPPORTED_CLONE_FLAGS =
-        CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_VFORK | CLONE_THREAD;
-    constexpr uint64_t ALLOWED_CLONE_FLAGS = CSIGNAL_MASK | CLONE_PARENT_SETTID |
-                                             CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID |
-                                             CLONE_SETTLS;
+        CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
+    constexpr uint64_t ALLOWED_CLONE_FLAGS = CSIGNAL_MASK | CLONE_VM | CLONE_VFORK |
+                                             CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID |
+                                             CLONE_CHILD_SETTID | CLONE_SETTLS;
 
     if ((flags & UNSUPPORTED_CLONE_FLAGS) != 0ULL || (flags & ~ALLOWED_CLONE_FLAGS) != 0ULL) {
+        return ERR_EINVAL;
+    }
+    if ((flags & CLONE_VM) != 0ULL && (flags & CLONE_VFORK) == 0ULL) {
         return ERR_EINVAL;
     }
 
@@ -422,9 +425,18 @@ int64_t sys_clone(HAL::CpuContext& parent_ctx, uint64_t flags, uintptr_t child_s
     if ((flags & CLONE_SETTLS) != 0ULL) {
         cpu.set_user_tls_pointer(child->context(), static_cast<uintptr_t>(tls));
     }
+    const bool is_vfork = (flags & CLONE_VFORK) != 0ULL;
+    if (is_vfork) {
+        child->set_vfork_pending(true);
+    }
+
     cpu.set_syscall_return(child->context(), 0);
     child->set_kctx_initialized(false);
     Kernel::Scheduler::enqueue(child);
+
+    if (is_vfork) {
+        child->wait_vfork_done();
+    }
 
     return static_cast<int64_t>(child->pid());
 }
@@ -762,6 +774,7 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
                        Kernel::Log::hex(at_base),
                        Kernel::Log::hex(proc->user_stack().final_sp_el0));
 
+    proc->complete_vfork();
     Kernel::MM::free_frame(scratch_paddr);
     return 0;
 }
