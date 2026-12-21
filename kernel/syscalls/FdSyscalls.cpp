@@ -256,11 +256,6 @@ int64_t sys_pipe2(uintptr_t user_pipefd, uint64_t flags) noexcept {
         return ERR_EINVAL;
     }
 
-    const int read_fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
-    if (read_fd < 0) {
-        return read_fd;
-    }
-
     const uint32_t open_extra = ((flags & O_NONBLOCK) != 0ULL) ? Kernel::Core::kHandleNonBlock : 0U;
     const uint32_t fd_extra = ((flags & O_CLOEXEC) != 0ULL) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
 
@@ -271,17 +266,15 @@ int64_t sys_pipe2(uintptr_t user_pipefd, uint64_t flags) noexcept {
         return prc;
     }
 
-    (void)proc->fds().install(static_cast<size_t>(read_fd), read_handle, fd_extra);
-
-    const int write_fd =
-        proc->fds().allocate(proc->rlim_nofile().rlim_cur, static_cast<size_t>(read_fd) + 1U);
-    if (write_fd < 0) {
-        proc->fds().close(static_cast<size_t>(read_fd));
+    int read_fd = -1;
+    int write_fd = -1;
+    const int alloc_rc = proc->fds().allocate_pair_and_install(
+        proc->rlim_nofile().rlim_cur, read_handle, write_handle, fd_extra, read_fd, write_fd);
+    if (alloc_rc < 0) {
+        read_handle->release();
         write_handle->release();
-        return write_fd;
+        return alloc_rc;
     }
-
-    (void)proc->fds().install(static_cast<size_t>(write_fd), write_handle, fd_extra);
 
     const int32_t pair[2] = {read_fd, write_fd};
     if (Kernel::MM::copy_to_user(proc->address_space(), user_pipefd, pair, sizeof(pair)) < 0) {

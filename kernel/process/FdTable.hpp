@@ -49,6 +49,13 @@ class FdTable final {
     [[nodiscard]] int allocate(uint64_t max_fds, size_t min_fd = 0U) noexcept;
     bool install(size_t fd_idx, Kernel::Core::KernelHandle* handle,
                  uint32_t fd_flags = 0U) noexcept;
+    [[nodiscard]] int allocate_and_install(uint64_t max_fds, Kernel::Core::KernelHandle* handle,
+                                           uint32_t fd_flags = 0U, size_t min_fd = 0U) noexcept;
+    [[nodiscard]] int allocate_pair_and_install(uint64_t max_fds,
+                                                Kernel::Core::KernelHandle* handle0,
+                                                Kernel::Core::KernelHandle* handle1,
+                                                uint32_t fd_flags, int& out_fd0,
+                                                int& out_fd1) noexcept;
 
     [[nodiscard]] FileDescriptor* at(size_t fd_idx) noexcept;
     [[nodiscard]] const FileDescriptor* at(size_t fd_idx) const noexcept;
@@ -65,6 +72,7 @@ class FdTable final {
 
   private:
     [[nodiscard]] bool ensure_capacity_locked(size_t required_slots, uint64_t max_fds) noexcept;
+    [[nodiscard]] int allocate_locked(uint64_t max_fds, size_t min_fd) noexcept;
     void close_locked(size_t fd_idx, Kernel::Core::KernelHandle*& out_handle) noexcept;
 
     mutable Sync::IrqSpinLock m_lock;

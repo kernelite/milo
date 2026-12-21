@@ -196,13 +196,11 @@ int64_t sys_openat(int32_t dirfd, uintptr_t user_pathname, uint64_t flags, uint6
         return open_rc;
     }
 
-    const int slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
+    const int slot = proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, file, fd_flags);
     if (slot < 0) {
         (void)Kernel::FS::vfs_close(file);
         return slot;
     }
-
-    (void)proc->fds().install(static_cast<size_t>(slot), file, fd_flags);
     return slot;
 }
 
@@ -993,11 +991,6 @@ int64_t sys_memfd_create(uintptr_t user_name, uint32_t flags) noexcept {
     }
     (void)name_len;
 
-    const int fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
-    if (fd < 0) {
-        return fd;
-    }
-
     Kernel::FS::File* memfd_file = nullptr;
     const int32_t rc = Kernel::FS::tmpfs_create_anon_file(Kernel::FS::kOpenReadWrite, &memfd_file);
     if (rc != Kernel::FS::kOk || memfd_file == nullptr) {
@@ -1016,9 +1009,11 @@ int64_t sys_memfd_create(uintptr_t user_name, uint32_t flags) noexcept {
 
     const uint32_t fd_flags =
         ((flags & Kernel::UAPI::MFD_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), memfd_file, fd_flags)) {
+    const int fd =
+        proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, memfd_file, fd_flags);
+    if (fd < 0) {
         (void)Kernel::FS::vfs_close(memfd_file);
-        return ERR_EMFILE;
+        return fd;
     }
     return fd;
 }
