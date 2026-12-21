@@ -3,17 +3,16 @@
 
 # Hardware & Architecture Isolation Rule
 
-Keep all architecture-specific and board/MMIO-specific code strictly inside the designated hardware-dependent directories:
+Keep architecture- and board/MMIO-specific code strictly inside:
+- `arch/<ARCH>/` (CPU/MMU/trap/context-switch/assembly)
+- `kernel/hal/targets/<target>/` (board/SoC MMIO, IRQ, target platform glue)
 
-- **Allowed hardware-dependent directories**:
-  - `arch/<ARCH>/` (e.g. `arch/aarch64-linux-gnu/`): CPU exception/trap handling, MMU/page-table primitives, context switching, cache/barrier ops, and assembly helpers.
-  - `kernel/hal/targets/<target>/` (e.g. `kernel/hal/targets/qemu_virt/`): target-specific platform wiring, GIC/timer/MMIO base addresses, and device discovery glue.
+Forbidden outside those directories (all other `kernel/` and `tests/host/` files):
+- Inline assembly (`asm`, `__asm__`).
+- Raw machine-code/opcode arrays or instruction emitters.
+- Direct CPU system-register accesses or hardcoded physical MMIO addresses.
 
-- **Forbidden outside those directories** (all other `kernel/` and `tests/host/` files):
-  - Inline assembly (`asm`, `__asm__`).
-  - Raw precompiled machine-code arrays or hand-encoded instruction emitters (e.g., `uint32_t` opcode arrays emitting `svc #0`, `mov`, `ldr`, `b`, etc.).
-  - Direct CPU system register accesses or hardcoded physical MMIO base addresses.
-
-- **Required alternatives**:
-  - Expose CPU/MMU/platform capabilities through `kernel/hal/` interfaces implemented in `arch/<ARCH>/` or `kernel/hal/targets/<target>/`.
-  - Write EL0 test payloads as standalone `user/*.c` or `user/*.s` programs built by `Makefile` and bundled in `initrds/*.cpio` (or place low-level EL0/EL1 fault-test stubs in `arch/<ARCH>/`).
+Required alternatives:
+- Expose capabilities via `kernel/hal/` interfaces implemented in `arch/<ARCH>/` or `kernel/hal/targets/<target>/`.
+- Put EL0 test payloads in `user/*.c` or `user/*.s` (built via `Makefile` into `initrds/*.cpio`), or low-level fault-test stubs in `arch/<ARCH>/`.
+- For audit/refactor procedures, use the `hardware-isolation` skill.
