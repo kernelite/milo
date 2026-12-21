@@ -264,11 +264,20 @@ cpu_switch_context:
     ret
 
 // ==========================================================================
+// EL0 First-Entry Trampoline (releases scheduler lock held across switch)
+// ==========================================================================
+.global user_first_entry
+user_first_entry:
+    bl      scheduler_finish_switch
+    b       user_trap_exit
+
+// ==========================================================================
 // EL1 Kernel Thread Bootstrap Trampoline
 // Expects x19 = entry function pointer, x20 = uintptr_t argument
 // ==========================================================================
 .global kernel_thread_trampoline
 kernel_thread_trampoline:
+    bl      scheduler_finish_switch
     msr     daifclr, #2         // Unmask IRQs so timer ticks can preempt EL1 worker threads
     isb
     mov     x0, x20             // arg0 = uintptr_t arg

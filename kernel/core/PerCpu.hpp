@@ -54,6 +54,22 @@ class alignas(64) PerCpu final {
     [[nodiscard]] uintptr_t kernel_stack_top() const noexcept { return m_kernel_stack_top; }
     void set_kernel_stack_top(uintptr_t top) noexcept { m_kernel_stack_top = top; }
 
+    [[nodiscard]] bool is_idle() const noexcept {
+        return __atomic_load_n(&m_is_idle, __ATOMIC_ACQUIRE);
+    }
+    void set_idle(bool idle) noexcept { __atomic_store_n(&m_is_idle, idle, __ATOMIC_RELEASE); }
+
+    [[nodiscard]] bool in_schedule() const noexcept { return m_in_schedule; }
+    void set_in_schedule(bool active) noexcept { m_in_schedule = active; }
+
+    [[nodiscard]] bool holds_sched_lock() const noexcept { return m_holds_sched_lock; }
+    void set_holds_sched_lock(bool held) noexcept { m_holds_sched_lock = held; }
+
+    [[nodiscard]] Process::Process* prev_switched_out() const noexcept {
+        return m_prev_switched_out;
+    }
+    void set_prev_switched_out(Process::Process* proc) noexcept { m_prev_switched_out = proc; }
+
     [[nodiscard]] uint32_t irq_depth() const noexcept { return m_irq_depth; }
     void enter_irq() noexcept { ++m_irq_depth; }
     void exit_irq() noexcept {
@@ -91,6 +107,7 @@ class alignas(64) PerCpu final {
     uint64_t m_mpidr{0ULL};
     Process::Process* m_current_process{nullptr};
     Process::Process* m_idle_process{nullptr};
+    Process::Process* m_prev_switched_out{nullptr};
     uintptr_t m_kernel_stack_top{0U};
     uint64_t m_timer_ticks{0ULL};
     uint64_t m_ipi_count{0ULL};
@@ -98,6 +115,9 @@ class alignas(64) PerCpu final {
     uint32_t m_irq_depth{0U};
     uint32_t m_preempt_depth{0U};
     bool m_online{false};
+    bool m_is_idle{false};
+    bool m_in_schedule{false};
+    bool m_holds_sched_lock{false};
 };
 
 } // namespace Kernel::Core

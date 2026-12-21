@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#include "core/PerCpu.hpp"
 #include "hal/cpu.hpp"
 #include "process/Process.hpp"
 #include "process/Signal.hpp"
@@ -11,6 +12,23 @@
 namespace Kernel::Syscalls {
 
 namespace {
+
+[[nodiscard]] uint64_t online_cpu_mask() noexcept {
+    uint64_t mask = 0ULL;
+    for (uint32_t cpu = 0U; cpu < Kernel::Core::MAX_CPUS; ++cpu) {
+        const auto* const slot = Kernel::Core::PerCpu::by_id(cpu);
+        if (slot != nullptr && slot->is_online()) {
+            mask |= (1ULL << cpu);
+        }
+    }
+    if (mask == 0ULL) {
+        const uint32_t count = Kernel::Core::PerCpu::online_count();
+        for (uint32_t cpu = 0U; cpu < count && cpu < 64U; ++cpu) {
+            mask |= (1ULL << cpu);
+        }
+    }
+    return (mask != 0ULL) ? mask : 1ULL;
+}
 
 [[nodiscard]] Kernel::Process::Process* resolve_sched_target(int32_t pid,
                                                              int64_t& out_err) noexcept {
@@ -378,7 +396,7 @@ int64_t sys_sched_setaffinity(int32_t pid, uint64_t cpusetsize, uintptr_t user_m
     if (Kernel::MM::copy_from_user(proc->address_space(), &mask, user_mask, sizeof(mask)) < 0) {
         return ERR_EFAULT;
     }
-    if ((mask & 1ULL) == 0ULL) {
+    if ((mask & online_cpu_mask()) == 0ULL) {
         return ERR_EINVAL;
     }
     return 0;
@@ -397,7 +415,7 @@ int64_t sys_sched_getaffinity(int32_t pid, uint64_t cpusetsize, uintptr_t user_m
         return ERR_EFAULT;
     }
     auto* const proc = Kernel::Process::Process::current();
-    const uint64_t mask = 1ULL;
+    const uint64_t mask = online_cpu_mask();
     if (Kernel::MM::copy_to_user(proc->address_space(), user_mask, &mask, sizeof(mask)) < 0) {
         return ERR_EFAULT;
     }

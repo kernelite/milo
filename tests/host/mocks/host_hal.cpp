@@ -12,6 +12,7 @@
 #include "memory_config.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
+#include "process/scheduler.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -118,6 +119,7 @@ class HostCpuControl final : public HAL::CpuControl {
                                const HAL::KernelContext* next) noexcept override {
         (void)prev;
         (void)next;
+        Kernel::Scheduler::finish_switch();
         if (g_switch_callback != nullptr) {
             g_switch_callback();
         }

@@ -37,7 +37,7 @@ struct PosixTimerSlot {
     int32_t overrun{0};
 };
 
-constexpr size_t KERNEL_STACK_PAGES = 8U; // 32 KiB per-process kernel stack
+constexpr size_t KERNEL_STACK_PAGES = 16U; // 64 KiB per-process kernel stack
 constexpr size_t MAX_PATH_LEN = 256U;
 
 enum class ProcessState : uint8_t { Unused = 0, Ready, Running, Blocked, Stopped, Zombie };
@@ -378,6 +378,11 @@ class Process {
 
     [[nodiscard]] Process* next_global() const noexcept { return m_global_next; }
 
+    [[nodiscard]] bool is_on_cpu() const noexcept {
+        return __atomic_load_n(&m_on_cpu, __ATOMIC_ACQUIRE);
+    }
+    void set_on_cpu(bool on_cpu) noexcept { __atomic_store_n(&m_on_cpu, on_cpu, __ATOMIC_RELEASE); }
+
     [[nodiscard]] constexpr bool is_on_runqueue() const noexcept { return m_on_runqueue; }
     constexpr void set_on_runqueue(bool on_rq) noexcept { m_on_runqueue = on_rq; }
     [[nodiscard]] constexpr Process* rq_next() const noexcept { return m_rq_next; }
@@ -479,6 +484,7 @@ class Process {
     Process* m_rq_next{nullptr};
     Process* m_rq_prev{nullptr};
     bool m_on_runqueue{false};
+    bool m_on_cpu{false};
 
     // Intrusive waitqueue links
     Process* m_wq_next{nullptr};

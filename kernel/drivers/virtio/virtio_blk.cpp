@@ -311,7 +311,12 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
     while (!req.completed.load(std::memory_order_acquire)) {
         m_sleep_count.fetch_add(1ULL, std::memory_order_relaxed);
         if (Process::Process::current() != nullptr) {
-            req.wait_queue.sleep();
+            req.wait_queue.sleep_if(
+                [](void* ctx) noexcept -> bool {
+                    return !static_cast<const VirtioBlkRequest*>(ctx)->completed.load(
+                        std::memory_order_acquire);
+                },
+                &req);
         } else {
             // Early boot / shell context without a scheduled process: briefly unmask IRQs
             // so GICv2 delivers the VirtIO SPI through the exception vector without hanging

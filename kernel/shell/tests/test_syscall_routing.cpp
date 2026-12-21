@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
 #include "core/log.hpp"
+#include "hal/cpu.hpp"
 #include "hal/mmu.hpp"
 #include "hal/platform.hpp"
 #include "hal/test_hooks.hpp"
@@ -191,10 +192,11 @@ void router_client_entry(uintptr_t raw_arg) noexcept {
         return;
     }
 
-    for (size_t attempt = 0U; attempt < 200U; ++attempt) {
+    for (size_t attempt = 0U; attempt < 200000U; ++attempt) {
         if (__atomic_load_n(&args->srv_args->ready, __ATOMIC_ACQUIRE)) {
             break;
         }
+        HAL::get_cpu().cpu_relax();
         Kernel::Scheduler::yield();
     }
 
@@ -267,10 +269,11 @@ void router_client_entry(uintptr_t raw_arg) noexcept {
 
     // Ask server to stop and wait until net.tcpip transitions to Stopped
     __atomic_store_n(&args->srv_args->stop_requested, true, __ATOMIC_RELEASE);
-    for (size_t attempt = 0U; attempt < 200U; ++attempt) {
+    for (size_t attempt = 0U; attempt < 200000U; ++attempt) {
         if (ServiceRegistry::query_state(kNetSvcName) == ServiceState::Stopped) {
             break;
         }
+        HAL::get_cpu().cpu_relax();
         Kernel::Scheduler::yield();
     }
 

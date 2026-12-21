@@ -53,10 +53,13 @@ void park_poll_waiter(Process::Process* proc) noexcept;
 [[nodiscard]] bool has_ready_processes() noexcept;
 [[nodiscard]] bool is_in_atomic_context() noexcept;
 void schedule() noexcept;
+void finish_switch() noexcept;
 void on_timer_tick(bool from_user) noexcept;
 [[nodiscard]] uint64_t timer_ticks() noexcept;
 void run_until_idle() noexcept;
 void run_until_quiescent() noexcept;
+[[noreturn]] void secondary_idle_loop() noexcept;
+void stop_other_cpus() noexcept;
 [[nodiscard]] HAL::KernelContext* idle_context() noexcept;
 
 } // namespace Kernel::Scheduler

@@ -460,8 +460,9 @@ def verify_minimal(
     kernel_bin: Path,
     initrd: Optional[Path] = None,
     log_dir: Optional[Path] = None,
+    smp: int = 1,
 ) -> None:
-    print(f"[QEMU][minimal] Booting {kernel_bin}...")
+    print(f"[QEMU][minimal] Booting {kernel_bin} (smp={smp})...")
     if not kernel_bin.is_file():
         raise RuntimeError(f"Missing minimal kernel image: {kernel_bin}")
 
@@ -475,6 +476,8 @@ def verify_minimal(
         "virt",
         "-cpu",
         "cortex-a57",
+        "-smp",
+        str(smp),
         "-m",
         "256M",
         "-nographic",
@@ -519,8 +522,9 @@ def verify_slim_desktop(
     kernel_bin: Path,
     debian_initrd: Path,
     log_dir: Optional[Path] = None,
+    smp: int = 1,
 ) -> None:
-    print(f"[QEMU][slim-desktop] Booting {kernel_bin} (no VirtIO-Blk/Net/ext2)...")
+    print(f"[QEMU][slim-desktop] Booting {kernel_bin} (no VirtIO-Blk/Net/ext2, smp={smp})...")
     if not kernel_bin.is_file():
         raise RuntimeError(f"Missing slimmed kernel image: {kernel_bin}")
     if not debian_initrd.is_file():
@@ -532,6 +536,8 @@ def verify_slim_desktop(
         "virt",
         "-cpu",
         "cortex-a57",
+        "-smp",
+        str(smp),
         "-m",
         "256M",
         "-kernel",
@@ -577,7 +583,7 @@ def verify_slim_desktop(
 
 
 def build_full_qemu_cmd(
-    qemu: str, kernel_bin: Path, initrd: Path, disk_img: str
+    qemu: str, kernel_bin: Path, initrd: Path, disk_img: str, smp: int = 1
 ) -> List[str]:
     return [
         qemu,
@@ -585,6 +591,8 @@ def build_full_qemu_cmd(
         "virt",
         "-cpu",
         "cortex-a57",
+        "-smp",
+        str(smp),
         "-m",
         "256M",
         "-kernel",
@@ -616,8 +624,9 @@ def verify_debian_bash(
     kernel_bin: Path,
     debian_initrd: Path,
     log_dir: Optional[Path] = None,
+    smp: int = 1,
 ) -> None:
-    print(f"[QEMU][debian-bash] Booting {kernel_bin} with {debian_initrd}...")
+    print(f"[QEMU][debian-bash] Booting {kernel_bin} with {debian_initrd} (smp={smp})...")
     if not kernel_bin.is_file():
         raise RuntimeError(f"Missing kernel image: {kernel_bin}")
     if not debian_initrd.is_file():
@@ -625,7 +634,7 @@ def verify_debian_bash(
 
     with tempfile.NamedTemporaryFile(suffix=".img") as img:
         create_ext2_image(img.name)
-        cmd = build_full_qemu_cmd(qemu, kernel_bin, debian_initrd, img.name)
+        cmd = build_full_qemu_cmd(qemu, kernel_bin, debian_initrd, img.name, smp=smp)
         interactions = [
             Interaction(b"milo> ", b"bash\r"),
             Interaction(b"milo-bash# ", b"echo BASH_ARITH=$((6 * 7))\r"),
@@ -728,8 +737,9 @@ def verify_full_suite(
     kernel_bin: Path,
     busybox_initrd: Path,
     log_dir: Optional[Path] = None,
+    smp: int = 1,
 ) -> None:
-    print(f"[QEMU][full-suite] Running `test all` on {kernel_bin} with {busybox_initrd}...")
+    print(f"[QEMU][full-suite] Running `test all` on {kernel_bin} with {busybox_initrd} (smp={smp})...")
     if not kernel_bin.is_file():
         raise RuntimeError(f"Missing kernel image: {kernel_bin}")
     if not busybox_initrd.is_file():
@@ -737,7 +747,7 @@ def verify_full_suite(
 
     with tempfile.NamedTemporaryFile(suffix=".img") as img:
         create_ext2_image(img.name)
-        cmd = build_full_qemu_cmd(qemu, kernel_bin, busybox_initrd, img.name)
+        cmd = build_full_qemu_cmd(qemu, kernel_bin, busybox_initrd, img.name, smp=smp)
         interactions = [
             Interaction(b"milo> ", b"test all\r"),
             Interaction(b"test summary (test all):"),
@@ -762,8 +772,9 @@ def verify_ext4(
     kernel_bin: Path,
     debian_initrd: Path,
     log_dir: Optional[Path] = None,
+    smp: int = 1,
 ) -> None:
-    print(f"[QEMU][ext4] Verifying standard mkfs.ext4 image on {kernel_bin}...")
+    print(f"[QEMU][ext4] Verifying standard mkfs.ext4 image on {kernel_bin} (smp={smp})...")
     if not kernel_bin.is_file():
         raise RuntimeError(f"Missing kernel image: {kernel_bin}")
     if not debian_initrd.is_file():
@@ -771,7 +782,7 @@ def verify_ext4(
 
     with tempfile.NamedTemporaryFile(suffix=".ext4.img") as img:
         create_ext4_image(img.name)
-        cmd = build_full_qemu_cmd(qemu, kernel_bin, debian_initrd, img.name)
+        cmd = build_full_qemu_cmd(qemu, kernel_bin, debian_initrd, img.name, smp=smp)
         interactions = [
             Interaction(b"milo> ", b"bash\r"),
             Interaction(b"milo-bash# ", b"/bin/test_milo -q\r"),
@@ -818,8 +829,9 @@ def verify_vfat(
     kernel_bin: Path,
     debian_initrd: Path,
     log_dir: Optional[Path] = None,
+    smp: int = 1,
 ) -> None:
-    print(f"[QEMU][vfat] Verifying FAT32 image with Debian coreutils on {kernel_bin}...")
+    print(f"[QEMU][vfat] Verifying FAT32 image with Debian coreutils on {kernel_bin} (smp={smp})...")
     if not kernel_bin.is_file():
         raise RuntimeError(f"Missing kernel image: {kernel_bin}")
     if not debian_initrd.is_file():
@@ -827,7 +839,7 @@ def verify_vfat(
 
     with tempfile.NamedTemporaryFile(suffix=".vfat.img") as img:
         create_fat32_image(img.name)
-        cmd = build_full_qemu_cmd(qemu, kernel_bin, debian_initrd, img.name)
+        cmd = build_full_qemu_cmd(qemu, kernel_bin, debian_initrd, img.name, smp=smp)
         interactions = [
             Interaction(b"milo> ", b"bash\r"),
             Interaction(
@@ -884,6 +896,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Verification stage to run (default: all).",
     )
     parser.add_argument("--qemu", default="qemu-system-aarch64", help="QEMU binary path.")
+    parser.add_argument(
+        "--smp",
+        type=int,
+        default=max(1, int(os.environ.get("QEMU_SMP", "1"))),
+        help="Number of QEMU vCPUs (default: QEMU_SMP env var or 1).",
+    )
     parser.add_argument("--kernel", type=Path, default=Path("build/kernel.bin"))
     parser.add_argument("--minimal-kernel", type=Path, default=Path("build/minimal/kernel.bin"))
     parser.add_argument(
@@ -925,17 +943,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     require_wayland=(args.stage == "debian-rootfs" and args.debian_wayland_initrd.is_file()),
                 )
             elif stage == "minimal":
-                verify_minimal(args.qemu, args.minimal_kernel, args.busybox_initrd, run_log_dir)
+                verify_minimal(
+                    args.qemu, args.minimal_kernel, args.busybox_initrd, run_log_dir, smp=args.smp
+                )
             elif stage == "slim-desktop":
-                verify_slim_desktop(args.qemu, args.slim_kernel, args.debian_bash_initrd, run_log_dir)
+                verify_slim_desktop(
+                    args.qemu, args.slim_kernel, args.debian_bash_initrd, run_log_dir, smp=args.smp
+                )
             elif stage == "debian-bash":
-                verify_debian_bash(args.qemu, args.kernel, args.debian_bash_initrd, run_log_dir)
+                verify_debian_bash(
+                    args.qemu, args.kernel, args.debian_bash_initrd, run_log_dir, smp=args.smp
+                )
             elif stage == "full-suite":
-                verify_full_suite(args.qemu, args.kernel, args.busybox_initrd, run_log_dir)
+                verify_full_suite(
+                    args.qemu, args.kernel, args.busybox_initrd, run_log_dir, smp=args.smp
+                )
             elif stage == "ext4":
-                verify_ext4(args.qemu, args.kernel, args.debian_bash_initrd, run_log_dir)
+                verify_ext4(
+                    args.qemu, args.kernel, args.debian_bash_initrd, run_log_dir, smp=args.smp
+                )
             elif stage == "vfat":
-                verify_vfat(args.qemu, args.kernel, args.debian_bash_initrd, run_log_dir)
+                verify_vfat(
+                    args.qemu, args.kernel, args.debian_bash_initrd, run_log_dir, smp=args.smp
+                )
             summary_lines.append(f"[PASS] {stage}")
     except Exception as exc:  # noqa: BLE001
         summary_lines.append(f"[FAIL] {exc}")
