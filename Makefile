@@ -304,7 +304,7 @@ $(BUILD_DIR)/user/test_milo: user/test_milo.c
 
 $(BUILD_DIR)/user/stress_milo: user/stress_milo.c
 	@mkdir -p $(dir $@)
-	$(MUSL_CC) -static -O2 -Wall -Wextra -Werror $< -o $@
+	$(MUSL_CC) -static -O2 -Wall -Wextra -Werror -pthread $< -o $@
 
 $(BUILD_DIR)/user/wl_compositor: user/wl_compositor.c user/wl_proto.h
 	@mkdir -p $(dir $@)

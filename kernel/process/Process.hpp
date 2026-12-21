@@ -11,6 +11,7 @@
 #include "process/resource.hpp"
 #include "process/stack_builder.hpp"
 #include "process/wait_queue.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -47,6 +48,7 @@ struct SharedProcessState {
     MM::AddressSpace address_space;
     FdTable fds;
     SignalTable signals;
+    Sync::IrqSpinLock vm_lock;
     uintptr_t brk_start{0U};
     uintptr_t brk_current{0U};
     uintptr_t mmap_next_vaddr{0U};
@@ -288,6 +290,7 @@ class Process {
     [[nodiscard]] const MM::AddressSpace& address_space() const noexcept {
         return m_shared->address_space;
     }
+    [[nodiscard]] Sync::IrqSpinLock& vm_lock() noexcept { return m_shared->vm_lock; }
 
     [[nodiscard]] uintptr_t brk_start() const noexcept { return m_shared->brk_start; }
     void set_brk_start(uintptr_t addr) noexcept { m_shared->brk_start = addr; }
