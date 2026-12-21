@@ -12,6 +12,7 @@ namespace Kernel::Process {
 
 namespace {
 
+constexpr int ERR_EINVAL = -22;
 constexpr int ERR_EMFILE = -24;
 std::atomic<uint64_t> g_next_fd_generation{1ULL};
 
@@ -121,8 +122,7 @@ bool FdTable::ensure_capacity(size_t required_slots, uint64_t max_fds) noexcept 
     return ensure_capacity_locked(required_slots, max_fds);
 }
 
-int FdTable::allocate(uint64_t max_fds, size_t min_fd) noexcept {
-    const Sync::IrqSpinLockGuard guard(m_lock);
+int FdTable::allocate_locked(uint64_t max_fds, size_t min_fd) noexcept {
     const auto limit = static_cast<size_t>(max_fds);
     if (min_fd >= limit) {
         return ERR_EMFILE;
@@ -151,6 +151,51 @@ int FdTable::allocate(uint64_t max_fds, size_t min_fd) noexcept {
     }
 
     return static_cast<int>(next_slot);
+}
+
+int FdTable::allocate(uint64_t max_fds, size_t min_fd) noexcept {
+    const Sync::IrqSpinLockGuard guard(m_lock);
+    return allocate_locked(max_fds, min_fd);
+}
+
+int FdTable::allocate_and_install(uint64_t max_fds, Kernel::Core::KernelHandle* handle,
+                                  uint32_t fd_flags, size_t min_fd) noexcept {
+    if (handle == nullptr) {
+        return ERR_EINVAL;
+    }
+    const Sync::IrqSpinLockGuard guard(m_lock);
+    const int slot = allocate_locked(max_fds, min_fd);
+    if (slot < 0) {
+        return slot;
+    }
+    m_entries[static_cast<size_t>(slot)] = FileDescriptor(handle, fd_flags, next_fd_generation());
+    return slot;
+}
+
+int FdTable::allocate_pair_and_install(uint64_t max_fds, Kernel::Core::KernelHandle* handle0,
+                                       Kernel::Core::KernelHandle* handle1, uint32_t fd_flags,
+                                       int& out_fd0, int& out_fd1) noexcept {
+    out_fd0 = -1;
+    out_fd1 = -1;
+    if (handle0 == nullptr || handle1 == nullptr) {
+        return ERR_EINVAL;
+    }
+    const Sync::IrqSpinLockGuard guard(m_lock);
+    const int fd0 = allocate_locked(max_fds, 0U);
+    if (fd0 < 0) {
+        return fd0;
+    }
+    // Temporarily occupy fd0 so the second allocate_locked picks a distinct slot.
+    m_entries[static_cast<size_t>(fd0)] = FileDescriptor(handle0, fd_flags, next_fd_generation());
+    const int fd1 = allocate_locked(max_fds, static_cast<size_t>(fd0) + 1U);
+    if (fd1 < 0) {
+        m_entries[static_cast<size_t>(fd0)] = FileDescriptor();
+        return fd1;
+    }
+    m_entries[static_cast<size_t>(fd1)] = FileDescriptor(handle1, fd_flags, next_fd_generation());
+    out_fd0 = fd0;
+    out_fd1 = fd1;
+    return 0;
 }
 
 bool FdTable::install(size_t fd_idx, Kernel::Core::KernelHandle* handle,

@@ -16,6 +16,7 @@
 #include "process/Process.hpp"
 #include "process/scheduler.hpp"
 #include "sync/SpinLock.hpp"
+#include "uapi/sys.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -184,16 +185,25 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
                 struct OptionalVmLockGuard {
                     Kernel::Sync::IrqSpinLock* lock{nullptr};
                     bool irq_was_enabled{false};
+                    bool locked{false};
                     OptionalVmLockGuard(Kernel::Process::Process* proc,
                                         uintptr_t current_root) noexcept {
                         if (proc != nullptr && proc->address_space().root_paddr() == current_root) {
                             lock = &proc->vm_lock();
-                            irq_was_enabled = lock->lock_irqsave();
+                            relock();
                         }
                     }
-                    ~OptionalVmLockGuard() noexcept {
-                        if (lock != nullptr) {
+                    ~OptionalVmLockGuard() noexcept { unlock(); }
+                    void unlock() noexcept {
+                        if (locked && lock != nullptr) {
                             lock->unlock_irqrestore(irq_was_enabled);
+                            locked = false;
+                        }
+                    }
+                    void relock() noexcept {
+                        if (!locked && lock != nullptr) {
+                            irq_was_enabled = lock->lock_irqsave();
+                            locked = true;
                         }
                     }
                     OptionalVmLockGuard(const OptionalVmLockGuard&) = delete;
@@ -204,14 +214,17 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
 
                 const uintptr_t current_root = HAL::AddressSpaceBackend::current_root_paddr();
                 auto* const cur_proc = Kernel::Process::Process::current();
-                const OptionalVmLockGuard vm_guard(cur_proc, current_root);
+                OptionalVmLockGuard vm_guard(cur_proc, current_root);
 
                 // 1. Lazy Demand-Zero & File-Backed Translation Fault Resolution
                 if (is_translation_fault) {
                     uint64_t raw_pte = 0ULL;
                     HAL::PageFlags intended_flags = HAL::PageFlags::None;
                     bool is_demand_zero = false;
-                    bool is_file_backed = false;
+                    Kernel::MM::MemoryObject* backing_obj = nullptr;
+                    uint64_t vma_map_flags = 0ULL;
+                    uint64_t vma_file_offset = 0ULL;
+                    uintptr_t vma_start_vaddr = 0U;
 
                     const bool has_pte =
                         HAL::AddressSpaceBackend::query_pte_flags(current_root, far, raw_pte);
@@ -233,8 +246,13 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
                         if (vma != nullptr && vma->is_anonymous()) {
                             intended_flags = vma->page_flags;
                             is_demand_zero = true;
-                        } else if (vma != nullptr && vma->is_file_backed()) {
-                            is_file_backed = true;
+                        } else if (vma != nullptr && vma->is_file_backed() &&
+                                   vma->backing_obj != nullptr) {
+                            intended_flags = vma->page_flags;
+                            vma_map_flags = vma->map_flags;
+                            vma_file_offset = vma->file_offset;
+                            vma_start_vaddr = vma->start_vaddr;
+                            backing_obj = vma->backing_obj;
                         }
                     }
 
@@ -264,11 +282,93 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
                                 Kernel::MM::free_frame(new_paddr);
                             }
                         }
-                    } else if (is_file_backed) {
-                        uintptr_t resolved_paddr = 0U;
-                        if (Kernel::MM::AddressSpace::resolve_file_backed_page(
-                                current_root, far, is_write, eclass == 0x20U, resolved_paddr)) {
-                            return; // Resume user execution; faulting instruction retries
+                    } else if (backing_obj != nullptr) {
+                        const bool perm_ok =
+                            HAL::has_flag(intended_flags, HAL::PageFlags::User) &&
+                            HAL::has_flag(intended_flags, HAL::PageFlags::Read) &&
+                            (eclass != 0x20U ||
+                             HAL::has_flag(intended_flags, HAL::PageFlags::Execute)) &&
+                            (!is_write || HAL::has_flag(intended_flags, HAL::PageFlags::Write));
+
+                        if (perm_ok) {
+                            const uintptr_t page_mask = Arch::AArch64::PAGE_SIZE - 1U;
+                            const uintptr_t aligned_vaddr = far & ~page_mask;
+                            const uint64_t page_offset =
+                                vma_file_offset +
+                                static_cast<uint64_t>(aligned_vaddr - vma_start_vaddr);
+
+                            // Retain backing_obj and release vm_lock before resolve_page(), which
+                            // may sleep on block/disk I/O.
+                            backing_obj->retain();
+                            vm_guard.unlock();
+
+                            uintptr_t cached_paddr = 0U;
+                            const int32_t pc_rc = backing_obj->resolve_page(
+                                page_offset, Arch::AArch64::PAGE_SIZE, cached_paddr);
+                            backing_obj->release();
+
+                            vm_guard.relock();
+
+                            if (pc_rc == 0 && cached_paddr != 0U) {
+                                uint64_t post_pte = 0ULL;
+                                if (HAL::AddressSpaceBackend::query_pte_flags(current_root, far,
+                                                                              post_pte) &&
+                                    (post_pte & 1ULL) != 0ULL) {
+                                    Kernel::MM::page_put(cached_paddr);
+                                    const bool write_ok =
+                                        !is_write || ((post_pte & (1ULL << 7U)) == 0ULL);
+                                    const bool exec_ok =
+                                        (eclass != 0x20U) || ((post_pte & DESC_UXN) == 0ULL);
+                                    if (write_ok && exec_ok) {
+                                        asm volatile("dsb ish\n\tisb" ::: "memory");
+                                        return;
+                                    }
+                                } else if (cur_proc != nullptr &&
+                                           cur_proc->address_space().root_paddr() == current_root) {
+                                    const Kernel::MM::Vma* const cur_vma =
+                                        cur_proc->address_space().find_vma(far);
+                                    if (cur_vma != nullptr && cur_vma->is_file_backed() &&
+                                        cur_vma->start_vaddr == vma_start_vaddr &&
+                                        cur_vma->file_offset == vma_file_offset) {
+                                        const bool is_private =
+                                            (vma_map_flags & Kernel::UAPI::MAP_PRIVATE) != 0ULL;
+                                        const bool wants_write =
+                                            HAL::has_flag(intended_flags, HAL::PageFlags::Write);
+                                        const bool use_cow_pte = is_private && wants_write;
+
+                                        Kernel::MM::page_get(cached_paddr);
+                                        const bool mapped =
+                                            use_cow_pte
+                                                ? HAL::AddressSpaceBackend::map_cow_user_page(
+                                                      current_root, aligned_vaddr, cached_paddr,
+                                                      intended_flags)
+                                                : HAL::AddressSpaceBackend::map_user_page(
+                                                      current_root, aligned_vaddr, cached_paddr,
+                                                      intended_flags);
+                                        Kernel::MM::page_put(cached_paddr);
+
+                                        if (mapped) {
+                                            if (HAL::has_flag(intended_flags,
+                                                              HAL::PageFlags::Execute)) {
+                                                HAL::get_cpu().invalidate_icache();
+                                            }
+                                            if (use_cow_pte && is_write) {
+                                                uintptr_t cow_paddr = 0U;
+                                                if (HAL::AddressSpaceBackend::resolve_cow_page(
+                                                        current_root, far, cow_paddr)) {
+                                                    return;
+                                                }
+                                            } else {
+                                                return;
+                                            }
+                                        }
+                                    } else {
+                                        Kernel::MM::page_put(cached_paddr);
+                                    }
+                                } else {
+                                    Kernel::MM::page_put(cached_paddr);
+                                }
+                            }
                         }
                     }
                 }

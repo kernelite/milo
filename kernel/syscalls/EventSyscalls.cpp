@@ -25,11 +25,6 @@ int64_t sys_eventfd2(uint32_t initval, uint32_t flags) noexcept {
         return ERR_EINVAL;
     }
 
-    const int fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
-    if (fd < 0) {
-        return fd;
-    }
-
     const uint32_t open_flags =
         ((flags & Kernel::UAPI::EFD_NONBLOCK) != 0U) ? Kernel::Core::kHandleNonBlock : 0U;
     const bool semaphore = (flags & Kernel::UAPI::EFD_SEMAPHORE) != 0U;
@@ -43,9 +38,11 @@ int64_t sys_eventfd2(uint32_t initval, uint32_t flags) noexcept {
 
     const uint32_t fd_flags =
         ((flags & Kernel::UAPI::EFD_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), efd_handle, fd_flags)) {
+    const int fd =
+        proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, efd_handle, fd_flags);
+    if (fd < 0) {
         efd_handle->release();
-        return ERR_EMFILE;
+        return fd;
     }
     return fd;
 }
@@ -59,11 +56,6 @@ int64_t sys_epoll_create1(uint32_t flags) noexcept {
         return ERR_EINVAL;
     }
 
-    const int fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
-    if (fd < 0) {
-        return fd;
-    }
-
     Kernel::Core::KernelHandle* ep_handle = nullptr;
     const int32_t rc = Kernel::IPC::EpollInstance::create_handle(&ep_handle);
     if (rc != 0 || ep_handle == nullptr) {
@@ -72,9 +64,11 @@ int64_t sys_epoll_create1(uint32_t flags) noexcept {
 
     const uint32_t fd_flags =
         ((flags & Kernel::UAPI::EPOLL_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), ep_handle, fd_flags)) {
+    const int fd =
+        proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, ep_handle, fd_flags);
+    if (fd < 0) {
         ep_handle->release();
-        return ERR_EMFILE;
+        return fd;
     }
     return fd;
 }
@@ -281,11 +275,6 @@ int64_t sys_timerfd_create(int32_t clockid, uint32_t flags) noexcept {
         return ERR_EINVAL;
     }
 
-    const int fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
-    if (fd < 0) {
-        return fd;
-    }
-
     const uint32_t open_flags =
         ((flags & Kernel::UAPI::TFD_NONBLOCK) != 0U) ? Kernel::Core::kHandleNonBlock : 0U;
     Kernel::Core::KernelHandle* tfd_handle = nullptr;
@@ -296,9 +285,11 @@ int64_t sys_timerfd_create(int32_t clockid, uint32_t flags) noexcept {
 
     const uint32_t fd_flags =
         ((flags & Kernel::UAPI::TFD_CLOEXEC) != 0U) ? Kernel::Process::FD_FLAG_CLOEXEC : 0U;
-    if (!proc->fds().install(static_cast<size_t>(fd), tfd_handle, fd_flags)) {
+    const int fd =
+        proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, tfd_handle, fd_flags);
+    if (fd < 0) {
         tfd_handle->release();
-        return ERR_EMFILE;
+        return fd;
     }
     return fd;
 }
@@ -513,20 +504,17 @@ int64_t sys_signalfd4(int32_t ufd, uintptr_t user_mask, uint64_t sizemask,
         return ufd;
     }
 
-    const int fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
-    if (fd < 0) {
-        return fd;
-    }
-
     Kernel::Core::KernelHandle* sfd_handle = nullptr;
     const int32_t rc = Kernel::IPC::SignalFd::create_handle(mask, open_flags, &sfd_handle);
     if (rc != 0 || sfd_handle == nullptr) {
         return (rc != 0) ? rc : ERR_ENOMEM;
     }
 
-    if (!proc->fds().install(static_cast<size_t>(fd), sfd_handle, fd_flags)) {
+    const int fd =
+        proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, sfd_handle, fd_flags);
+    if (fd < 0) {
         sfd_handle->release();
-        return ERR_EMFILE;
+        return fd;
     }
     return fd;
 }
@@ -541,11 +529,6 @@ int64_t sys_inotify_init1(uint32_t flags) noexcept {
         return ERR_EINVAL;
     }
 
-    const int fd = proc->fds().allocate(proc->rlim_nofile().rlim_cur);
-    if (fd < 0) {
-        return fd;
-    }
-
     const uint32_t open_flags =
         ((flags & Kernel::UAPI::IN_NONBLOCK) != 0U) ? Kernel::Core::kHandleNonBlock : 0U;
     const uint32_t fd_flags =
@@ -557,9 +540,11 @@ int64_t sys_inotify_init1(uint32_t flags) noexcept {
         return (rc != 0) ? rc : ERR_ENOMEM;
     }
 
-    if (!proc->fds().install(static_cast<size_t>(fd), in_handle, fd_flags)) {
+    const int fd =
+        proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, in_handle, fd_flags);
+    if (fd < 0) {
         in_handle->release();
-        return ERR_EMFILE;
+        return fd;
     }
     return fd;
 }

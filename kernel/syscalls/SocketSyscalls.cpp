@@ -369,10 +369,6 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
             protocol != Kernel::UAPI::NETLINK_KOBJECT_UEVENT) {
             return ERR_EPROTONOSUPPORT;
         }
-        const int slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
-        if (slot < 0) {
-            return slot;
-        }
         auto* const nl_sock = new (std::nothrow) Kernel::Net::NetlinkSocket(base_type, protocol);
         if (nl_sock == nullptr) {
             return ERR_ENOMEM;
@@ -389,9 +385,11 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
         if (frc != Kernel::FS::kOk || file == nullptr) {
             return (frc != Kernel::FS::kOk) ? frc : ERR_ENOMEM;
         }
-        if (!proc->fds().install(static_cast<size_t>(slot), file, fd_flags)) {
+        const int slot =
+            proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, file, fd_flags);
+        if (slot < 0) {
             (void)Kernel::FS::vfs_close(file);
-            return ERR_ENOMEM;
+            return slot;
         }
         return slot;
     }
@@ -409,11 +407,6 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
         if ((base_type == Kernel::UAPI::SOCK_STREAM && eff_proto != Kernel::UAPI::IPPROTO_TCP) ||
             (base_type == Kernel::UAPI::SOCK_DGRAM && eff_proto != Kernel::UAPI::IPPROTO_UDP)) {
             return ERR_EPROTONOSUPPORT;
-        }
-
-        const int slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
-        if (slot < 0) {
-            return slot;
         }
 
         auto* const inet_sock =
@@ -434,15 +427,12 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
         if (frc != Kernel::FS::kOk || file == nullptr) {
             return (frc != Kernel::FS::kOk) ? frc : ERR_ENOMEM;
         }
-        if (!proc->fds().install(static_cast<size_t>(slot), file, fd_flags)) {
+        const int slot =
+            proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, file, fd_flags);
+        if (slot < 0) {
             (void)Kernel::FS::vfs_close(file);
-            return ERR_ENOMEM;
+            return slot;
         }
-        return slot;
-    }
-
-    const int slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
-    if (slot < 0) {
         return slot;
     }
 
@@ -464,9 +454,10 @@ int64_t sys_socket(int32_t domain, int32_t raw_type, int32_t protocol) noexcept 
         return (frc != Kernel::FS::kOk) ? frc : ERR_ENOMEM;
     }
 
-    if (!proc->fds().install(static_cast<size_t>(slot), file, fd_flags)) {
+    const int slot = proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, file, fd_flags);
+    if (slot < 0) {
         (void)Kernel::FS::vfs_close(file);
-        return ERR_ENOMEM;
+        return slot;
     }
 
     return slot;
@@ -508,16 +499,6 @@ int64_t sys_socketpair(int32_t domain, int32_t raw_type, int32_t protocol,
         return ERR_EFAULT;
     }
 
-    const int fd0 = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
-    if (fd0 < 0) {
-        return fd0;
-    }
-    const int fd1 =
-        proc->fds().allocate(proc->rlim_nofile().rlim_cur, static_cast<size_t>(fd0) + 1U);
-    if (fd1 < 0) {
-        return fd1;
-    }
-
     Kernel::Net::UnixSocket* sock_a = nullptr;
     Kernel::Net::UnixSocket* sock_b = nullptr;
     const int32_t sp_rc = Kernel::Net::UnixSocket::create_socketpair(base_type, sock_a, sock_b);
@@ -551,8 +532,15 @@ int64_t sys_socketpair(int32_t domain, int32_t raw_type, int32_t protocol,
         return ERR_ENOMEM;
     }
 
-    (void)proc->fds().install(static_cast<size_t>(fd0), file_a, fd_flags);
-    (void)proc->fds().install(static_cast<size_t>(fd1), file_b, fd_flags);
+    int fd0 = -1;
+    int fd1 = -1;
+    const int alloc_rc = proc->fds().allocate_pair_and_install(proc->rlim_nofile().rlim_cur, file_a,
+                                                               file_b, fd_flags, fd0, fd1);
+    if (alloc_rc < 0) {
+        (void)Kernel::FS::vfs_close(file_a);
+        (void)Kernel::FS::vfs_close(file_b);
+        return alloc_rc;
+    }
 
     const int32_t sv[2] = {fd0, fd1};
     if (Kernel::MM::copy_to_user(root_paddr, user_sv, sv, sizeof(sv)) < 0) {
@@ -731,14 +719,11 @@ int64_t sys_accept4(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_addrlen
         if (f_rc != Kernel::FS::kOk || new_file == nullptr) {
             return (f_rc != Kernel::FS::kOk) ? f_rc : ERR_ENOMEM;
         }
-        const int new_slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
+        const int new_slot =
+            proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, new_file, fd_flags);
         if (new_slot < 0) {
             (void)Kernel::FS::vfs_close(new_file);
             return new_slot;
-        }
-        if (!proc->fds().install(static_cast<size_t>(new_slot), new_file, fd_flags)) {
-            (void)Kernel::FS::vfs_close(new_file);
-            return ERR_ENOMEM;
         }
         return new_slot;
     }
@@ -772,15 +757,11 @@ int64_t sys_accept4(uint64_t raw_fd, uintptr_t user_addr, uintptr_t user_addrlen
         return (f_rc != Kernel::FS::kOk) ? f_rc : ERR_ENOMEM;
     }
 
-    const int new_slot = proc->fds().allocate(proc->rlim_nofile().rlim_cur, 0U);
+    const int new_slot =
+        proc->fds().allocate_and_install(proc->rlim_nofile().rlim_cur, new_file, fd_flags);
     if (new_slot < 0) {
         (void)Kernel::FS::vfs_close(new_file);
         return new_slot;
-    }
-
-    if (!proc->fds().install(static_cast<size_t>(new_slot), new_file, fd_flags)) {
-        (void)Kernel::FS::vfs_close(new_file);
-        return ERR_ENOMEM;
     }
 
     return new_slot;
@@ -1609,13 +1590,9 @@ int64_t deliver_scm_rights_to_user(Kernel::Process::Process& proc, uintptr_t roo
     size_t installed_count = 0U;
 
     for (size_t idx = 0U; idx < to_install; ++idx) {
-        const int slot = proc.fds().allocate(proc.rlim_nofile().rlim_cur);
+        const int slot = proc.fds().allocate_and_install(proc.rlim_nofile().rlim_cur,
+                                                         rights.files[idx], fd_flags);
         if (slot < 0) {
-            msg_flags_u |= kCtruncFlag;
-            msg.msg_flags = static_cast<int32_t>(msg_flags_u);
-            break;
-        }
-        if (!proc.fds().install(static_cast<size_t>(slot), rights.files[idx], fd_flags)) {
             msg_flags_u |= kCtruncFlag;
             msg.msg_flags = static_cast<int32_t>(msg_flags_u);
             break;
