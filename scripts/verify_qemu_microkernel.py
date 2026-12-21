@@ -876,6 +876,66 @@ def verify_vfat(
         print("[QEMU][vfat] PASS (FAT32 mount -t vfat + Debian coreutils verified)")
 
 
+def verify_smp(
+    qemu: str,
+    kernel_bin: Path,
+    debian_initrd: Path,
+    log_dir: Optional[Path] = None,
+    smp: int = 4,
+) -> None:
+    target_smp = max(4, smp)
+    print(f"[QEMU][smp] Verifying 4-core SMP scheduler & stress on {kernel_bin} (smp={target_smp})...")
+    if not kernel_bin.is_file():
+        raise RuntimeError(f"Missing kernel image: {kernel_bin}")
+    if not debian_initrd.is_file():
+        raise RuntimeError(f"Missing Debian bash initrd: {debian_initrd}")
+
+    with tempfile.NamedTemporaryFile(suffix=".img") as img:
+        create_ext2_image(img.name)
+        cmd = build_full_qemu_cmd(qemu, kernel_bin, debian_initrd, img.name, smp=target_smp)
+        interactions = [
+            Interaction(b"milo> ", b"test cpu -v\r"),
+            Interaction(b"test summary (test cpu): passed=7 failed=0"),
+            Interaction(b"milo> ", b"bash\r"),
+            Interaction(
+                b"milo-bash# ",
+                b"cat /proc/cpuinfo && cat /proc/stat && printf 'SMP_PROC_%d_OK\\n' 1\r",
+            ),
+            Interaction(b"processor\t: 3"),
+            Interaction(b"cpu3 "),
+            Interaction(b"SMP_PROC_1_OK"),
+            Interaction(
+                b"milo-bash# ",
+                b"/bin/stress_milo --stage smp --iters 8 --jobs 4 && printf 'SMP_STRESS_%d_OK\\n' 1\r",
+            ),
+            Interaction(b"[STRESS] summary: passed=1 failed=0"),
+            Interaction(b"SMP_STRESS_1_OK"),
+            Interaction(
+                b"milo-bash# ",
+                b"/bin/glibc_abi_test && printf 'SMP_GLIBC_%d_OK\\n' 1\r",
+            ),
+            Interaction(b"PASS: TLS (TPIDR_EL0) & CLONE_THREAD/CLONE_SETTLS"),
+            Interaction(b"PASS: futex mutex, condvar broadcast & barrier"),
+            Interaction(b"SMP_GLIBC_1_OK"),
+            Interaction(
+                b"milo-bash# ",
+                b"for j in 1 2 3 4; do (echo PAR_JOB_$j) & done; wait && printf 'SMP_PAR_%d_OK\\n' 1\r",
+            ),
+            Interaction(b"SMP_PAR_1_OK"),
+            Interaction(b"milo-bash# ", b"exit 0\r"),
+            Interaction(b"milo> "),
+        ]
+        out, ok, step = run_qemu_session(cmd, interactions, timeout_s=90.0)
+        _write_stage_log(log_dir, "smp", out)
+        if not ok:
+            raise RuntimeError(
+                f"[smp] Failed at step {step}/{len(interactions)}; output tail:\n{out[-2000:]}"
+            )
+    print(
+        f"[QEMU][smp] PASS (smp={target_smp}: test cpu 7/7, /proc/cpuinfo+/proc/stat 4 CPUs, stress_milo --stage smp, glibc_abi_test, parallel subshells)"
+    )
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Automated QEMU verification for Milo microkernel workloads."
@@ -891,6 +951,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             "full-suite",
             "ext4",
             "vfat",
+            "smp",
         ),
         default="all",
         help="Verification stage to run (default: all).",
@@ -926,7 +987,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     stages = (
-        ("debian-rootfs", "minimal", "slim-desktop", "debian-bash", "full-suite", "ext4", "vfat")
+        ("debian-rootfs", "minimal", "slim-desktop", "debian-bash", "full-suite", "ext4", "vfat", "smp")
         if args.stage == "all"
         else (args.stage,)
     )
@@ -964,6 +1025,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 )
             elif stage == "vfat":
                 verify_vfat(
+                    args.qemu, args.kernel, args.debian_bash_initrd, run_log_dir, smp=args.smp
+                )
+            elif stage == "smp":
+                verify_smp(
                     args.qemu, args.kernel, args.debian_bash_initrd, run_log_dir, smp=args.smp
                 )
             summary_lines.append(f"[PASS] {stage}")

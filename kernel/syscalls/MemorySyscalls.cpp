@@ -6,6 +6,7 @@
 #include "fs/Vfs.hpp"
 #endif
 #include "process/stack_builder.hpp"
+#include "sync/SpinLock.hpp"
 #include "syscalls/SyscallInternal.hpp"
 
 namespace Kernel::Syscalls {
@@ -36,6 +37,7 @@ int64_t sys_brk(uintptr_t addr) noexcept {
     if (proc == nullptr) {
         return 0;
     }
+    const Kernel::Sync::IrqSpinLockGuard vm_guard(proc->vm_lock());
 
     if (addr == 0U || addr < proc->brk_start()) {
         return static_cast<int64_t>(proc->brk_current());
@@ -88,6 +90,7 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
+    const Kernel::Sync::IrqSpinLockGuard vm_guard(proc->vm_lock());
 
     const auto platform = HAL::get_platform_info();
     const size_t page_size = platform.page_size;
@@ -290,6 +293,7 @@ int64_t sys_munmap(uintptr_t addr, uint64_t length) noexcept {
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
+    const Kernel::Sync::IrqSpinLockGuard vm_guard(proc->vm_lock());
 
     const auto platform = HAL::get_platform_info();
     const size_t page_size = platform.page_size;
@@ -332,6 +336,7 @@ int64_t sys_mprotect(uintptr_t addr, uint64_t length, uint64_t prot) noexcept {
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
+    const Kernel::Sync::IrqSpinLockGuard vm_guard(proc->vm_lock());
 
     const size_t page_size = HAL::get_platform_info().page_size;
     const uintptr_t page_mask = page_size - 1U;
@@ -444,6 +449,7 @@ int64_t sys_mremap(uintptr_t old_addr, uint64_t old_size, uint64_t new_size, uin
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
+    const Kernel::Sync::IrqSpinLockGuard vm_guard(proc->vm_lock());
 
     const size_t page_size = HAL::get_platform_info().page_size;
     const uintptr_t page_mask = page_size - 1U;
@@ -676,6 +682,7 @@ int64_t sys_madvise(uintptr_t addr, uint64_t length, uint64_t advice) noexcept {
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
+    const Kernel::Sync::IrqSpinLockGuard vm_guard(proc->vm_lock());
     const size_t page_size = HAL::get_platform_info().page_size;
     const uintptr_t page_mask = page_size - 1U;
     const uintptr_t va_limit = Kernel::MM::user_addr_space_limit();

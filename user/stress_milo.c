@@ -5,7 +5,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -247,6 +249,181 @@ static void stress_proc(int iters, int jobs) {
     report_pass("proc", iters);
 }
 
+typedef struct {
+    pthread_mutex_t* mtx;
+    pthread_cond_t* cv;
+    int* ready_count;
+    int total_threads;
+    int tid;
+    int iters;
+    atomic_uint_fast64_t* shared_sum;
+    int ok;
+} SmpThreadArgs;
+
+static void* smp_thread_worker(void* raw) {
+    SmpThreadArgs* const args = (SmpThreadArgs*)raw;
+    const size_t page_sz = 4096U;
+    const size_t map_sz = 4U * page_sz;
+
+    pthread_mutex_lock(args->mtx);
+    ++(*args->ready_count);
+    if (*args->ready_count == args->total_threads) {
+        pthread_cond_broadcast(args->cv);
+    } else {
+        while (*args->ready_count < args->total_threads) {
+            pthread_cond_wait(args->cv, args->mtx);
+        }
+    }
+    pthread_mutex_unlock(args->mtx);
+
+    for (int i = 0; i < args->iters; ++i) {
+        void* p = mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) {
+            args->ok = 0;
+            return NULL;
+        }
+        volatile uint8_t* bytes = (volatile uint8_t*)p;
+        const uint8_t tag = (uint8_t)((args->tid * 31 + i) & 0xFF);
+        for (size_t off = 0U; off < map_sz; off += page_sz) {
+            bytes[off] = tag;
+        }
+        if (mprotect(p, map_sz, PROT_READ) != 0) {
+            (void)munmap(p, map_sz);
+            args->ok = 0;
+            return NULL;
+        }
+        for (size_t off = 0U; off < map_sz; off += page_sz) {
+            if (bytes[off] != tag) {
+                (void)munmap(p, map_sz);
+                args->ok = 0;
+                return NULL;
+            }
+        }
+        (void)munmap(p, map_sz);
+        atomic_fetch_add_explicit(args->shared_sum, 1ULL, memory_order_relaxed);
+    }
+    args->ok = 1;
+    return NULL;
+}
+
+static void stress_smp(int iters, int jobs) {
+    if (jobs < 2) {
+        jobs = 2;
+    }
+    if (jobs > 8) {
+        jobs = 8;
+    }
+
+    // 1. Concurrent pthread + futex (mutex/condvar) + mmap/mprotect workload
+    pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+    int ready_count = 0;
+    atomic_uint_fast64_t shared_sum = 0ULL;
+    pthread_t threads[8];
+    SmpThreadArgs targs[8];
+
+    for (int t = 0; t < jobs; ++t) {
+        targs[t].mtx = &mtx;
+        targs[t].cv = &cv;
+        targs[t].ready_count = &ready_count;
+        targs[t].total_threads = jobs;
+        targs[t].tid = t;
+        targs[t].iters = iters;
+        targs[t].shared_sum = &shared_sum;
+        targs[t].ok = 0;
+        if (pthread_create(&threads[t], NULL, smp_thread_worker, &targs[t]) != 0) {
+            for (int k = 0; k < t; ++k) {
+                (void)pthread_join(threads[k], NULL);
+            }
+            report_fail("smp", "pthread_create failed", errno);
+            return;
+        }
+    }
+    for (int t = 0; t < jobs; ++t) {
+        (void)pthread_join(threads[t], NULL);
+        if (!targs[t].ok) {
+            report_fail("smp", "pthread mmap/mprotect worker failed", 0);
+            return;
+        }
+    }
+    const uint64_t expected_sum = (uint64_t)jobs * (uint64_t)iters;
+    if (atomic_load_explicit(&shared_sum, memory_order_acquire) != expected_sum) {
+        report_fail("smp", "atomic shared_sum mismatch across threads", 0);
+        return;
+    }
+
+    // 2. Concurrent fork + pipe + mmap/mprotect children
+    pid_t pids[8];
+    int pfds[8][2];
+    for (int j = 0; j < jobs; ++j) {
+        if (pipe2(pfds[j], O_CLOEXEC) != 0) {
+            for (int k = 0; k < j; ++k) {
+                close(pfds[k][0]);
+                (void)waitpid(pids[k], NULL, 0);
+            }
+            report_fail("smp", "pipe2 failed", errno);
+            return;
+        }
+        const pid_t pid = fork();
+        if (pid < 0) {
+            close(pfds[j][0]);
+            close(pfds[j][1]);
+            for (int k = 0; k < j; ++k) {
+                close(pfds[k][0]);
+                (void)waitpid(pids[k], NULL, 0);
+            }
+            report_fail("smp", "fork failed", errno);
+            return;
+        }
+        if (pid == 0) {
+            close(pfds[j][0]);
+            uint64_t acc = 0ULL;
+            for (int i = 0; i < iters; ++i) {
+                void* p =
+                    mmap(NULL, 4096U, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (p == MAP_FAILED) {
+                    _exit(2);
+                }
+                volatile uint8_t* b = (volatile uint8_t*)p;
+                b[0] = (uint8_t)((j + i) & 0xFF);
+                if (mprotect(p, 4096U, PROT_READ) != 0) {
+                    _exit(3);
+                }
+                acc += b[0];
+                (void)munmap(p, 4096U);
+            }
+            const uint64_t token = ((uint64_t)j << 32U) ^ acc;
+            if (write(pfds[j][1], &token, sizeof(token)) != (ssize_t)sizeof(token)) {
+                _exit(4);
+            }
+            close(pfds[j][1]);
+            _exit(0);
+        }
+        close(pfds[j][1]);
+        pids[j] = pid;
+    }
+
+    for (int j = 0; j < jobs; ++j) {
+        uint64_t expected_acc = 0ULL;
+        for (int i = 0; i < iters; ++i) {
+            expected_acc += (uint64_t)((j + i) & 0xFF);
+        }
+        const uint64_t expected_token = ((uint64_t)j << 32U) ^ expected_acc;
+        uint64_t got_token = 0ULL;
+        const ssize_t nr = read(pfds[j][0], &got_token, sizeof(got_token));
+        close(pfds[j][0]);
+        int status = 0;
+        if (waitpid(pids[j], &status, 0) != pids[j] || !WIFEXITED(status) ||
+            WEXITSTATUS(status) != 0 || nr != (ssize_t)sizeof(got_token) ||
+            got_token != expected_token) {
+            report_fail("smp", "fork+pipe child verification failed", errno);
+            return;
+        }
+    }
+
+    report_pass("smp", iters);
+}
+
 int main(int argc, char** argv) {
     const char* stage = "all";
     int iters = 32;
@@ -262,8 +439,9 @@ int main(int argc, char** argv) {
         } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
             g_quiet = 1;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("Usage: %s [--stage all|vm|ipc|signal|vfs|proc] [--iters N] [--jobs J] [-q]\n",
-                   argv[0]);
+            printf(
+                "Usage: %s [--stage all|vm|ipc|signal|vfs|proc|smp] [--iters N] [--jobs J] [-q]\n",
+                argv[0]);
             return 0;
         }
     }
@@ -286,6 +464,9 @@ int main(int argc, char** argv) {
     }
     if (strcmp(stage, "all") == 0 || strcmp(stage, "proc") == 0) {
         stress_proc(iters, jobs);
+    }
+    if (strcmp(stage, "all") == 0 || strcmp(stage, "smp") == 0) {
+        stress_smp(iters, jobs);
     }
 
     printf("[STRESS] summary: passed=%d failed=%d\n", g_passed, g_failed);
