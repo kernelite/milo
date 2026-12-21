@@ -477,12 +477,15 @@ int64_t validate_and_decode_clone3_args(Kernel::MM::AddressSpace& as, uintptr_t 
         }
     } else {
         constexpr uint64_t UNSUPPORTED_CLONE_FLAGS =
-            CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_VFORK | CLONE_THREAD;
-        constexpr uint64_t ALLOWED_CLONE_FLAGS = CSIGNAL_MASK | CLONE_PARENT_SETTID |
-                                                 CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID |
-                                                 CLONE_SETTLS;
+            CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
+        constexpr uint64_t ALLOWED_CLONE_FLAGS = CSIGNAL_MASK | CLONE_VM | CLONE_VFORK |
+                                                 CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID |
+                                                 CLONE_CHILD_SETTID | CLONE_SETTLS;
         if ((legacy_flags & UNSUPPORTED_CLONE_FLAGS) != 0ULL ||
             (legacy_flags & ~ALLOWED_CLONE_FLAGS) != 0ULL) {
+            return ERR_EINVAL;
+        }
+        if ((legacy_flags & CLONE_VM) != 0ULL && (legacy_flags & CLONE_VFORK) == 0ULL) {
             return ERR_EINVAL;
         }
         const uint64_t exit_sig = legacy_flags & CSIGNAL_MASK;

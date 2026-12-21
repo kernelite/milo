@@ -421,9 +421,10 @@ TEST_CASE("Pipe and Endpoint edge cases: EAGAIN, EPIPE, EINTR, poll, and handle 
     CHECK((static_cast<uint16_t>(w_h->poll(POLLOUT)) & static_cast<uint16_t>(POLLOUT)) != 0U);
 
     // Fill pipe buffer completely and verify nonblock EAGAIN
-    std::array<uint8_t, 4096> full_buf{};
+    std::array<uint8_t, Kernel::IPC::PIPE_BUF_SIZE> full_buf{};
     full_buf.fill(0x5AU);
-    CHECK(w_h->write(full_buf.data(), full_buf.size()) == 4096);
+    CHECK(w_h->write(full_buf.data(), full_buf.size()) ==
+          static_cast<int64_t>(Kernel::IPC::PIPE_BUF_SIZE));
     CHECK(w_h->write(buf, 1U) == ERR_EAGAIN);
     CHECK((static_cast<uint16_t>(r_h->poll(POLLIN)) & static_cast<uint16_t>(POLLIN)) != 0U);
     CHECK(w_h->poll(POLLOUT) == 0);
@@ -439,7 +440,8 @@ TEST_CASE("Pipe and Endpoint edge cases: EAGAIN, EPIPE, EINTR, poll, and handle 
     CHECK(w_h->write(buf, 1U) == ERR_EINTR);
 
     // Drain pipe, then test blocking read EINTR
-    CHECK(r_h->read(full_buf.data(), full_buf.size()) == 4096);
+    CHECK(r_h->read(full_buf.data(), full_buf.size()) ==
+          static_cast<int64_t>(Kernel::IPC::PIPE_BUF_SIZE));
     CHECK(r_h->read(buf, 1U) == ERR_EINTR);
 
     // Closing write end -> POLLHUP and EOF (0)

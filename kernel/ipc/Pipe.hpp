@@ -12,7 +12,7 @@
 
 namespace Kernel::IPC {
 
-constexpr size_t PIPE_BUF_SIZE = 4096U;
+constexpr size_t PIPE_BUF_SIZE = 65536U;
 
 class Pipe final {
   public:

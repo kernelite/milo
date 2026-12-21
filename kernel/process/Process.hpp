@@ -416,6 +416,25 @@ class Process {
         m_active_wq = nullptr;
     }
 
+    void set_vfork_pending(bool pending) noexcept {
+        m_vfork_pending.store(pending, std::memory_order_release);
+    }
+    [[nodiscard]] bool vfork_pending() const noexcept {
+        return m_vfork_pending.load(std::memory_order_acquire);
+    }
+    void wait_vfork_done() noexcept {
+        m_vfork_wq.sleep_if(
+            [](void* ctx) noexcept -> bool {
+                return static_cast<const Process*>(ctx)->vfork_pending();
+            },
+            this);
+    }
+    void complete_vfork() noexcept {
+        if (m_vfork_pending.exchange(false, std::memory_order_acq_rel)) {
+            m_vfork_wq.wake_all();
+        }
+    }
+
   private:
     HAL::KernelContext m_kctx{};
     HAL::CpuContext m_context{};
@@ -488,6 +507,7 @@ class Process {
     Process* m_rq_prev{nullptr};
     bool m_on_runqueue{false};
     bool m_on_cpu{false};
+    std::atomic<bool> m_vfork_pending{false};
 
     // Intrusive waitqueue links
     Process* m_wq_next{nullptr};
@@ -495,6 +515,7 @@ class Process {
     WaitQueue* m_active_wq{nullptr};
     uint64_t m_sleep_deadline_ns{0ULL};
     const void* m_poll_wait_ep{nullptr};
+    WaitQueue m_vfork_wq;
 };
 
 uint64_t last_cpu_ticks_for_pid(uint32_t pid) noexcept;

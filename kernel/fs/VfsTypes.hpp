@@ -257,9 +257,9 @@ inline constexpr uint32_t kDentryMounted = (1U << 1U);
 inline constexpr size_t kMaxNameLen = 255U;
 inline constexpr size_t kMaxSuperblocks = 16U;
 inline constexpr size_t kMaxMounts = 16U;
-inline constexpr size_t kMaxInodes = 1024U;
-inline constexpr size_t kMaxDentries = 1024U;
-inline constexpr size_t kMaxFiles = 2048U;
+inline constexpr size_t kMaxInodes = 8192U;
+inline constexpr size_t kMaxDentries = 8192U;
+inline constexpr size_t kMaxFiles = 4096U;
 inline constexpr size_t kMaxSymlinkDepth = 8U;
 
 enum class SeekWhence : uint8_t {
