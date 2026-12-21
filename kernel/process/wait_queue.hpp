@@ -17,6 +17,7 @@ class WaitQueue {
     constexpr WaitQueue() = default;
 
     void sleep() noexcept;
+    void sleep_if(bool (*should_sleep)(void* ctx) noexcept, void* ctx) noexcept;
     void park(Process* proc) noexcept;
     void wake_one() noexcept;
     void wake_all() noexcept;

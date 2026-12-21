@@ -113,8 +113,14 @@ void aarch64_handle_irq_exception(HAL::CpuContext* ctx) noexcept {
 
     if (irq < 16U) {
         per_cpu.inc_ipi_count();
-        (void)Kernel::Drivers::IRQ::GicV2::dispatch_irq(irq);
         HAL::QemuVirt::GicV2::end_of_interrupt_raw(raw_iar);
+        if (irq == static_cast<uint32_t>(HAL::IpiVector::Stop)) {
+            HAL::get_cpu().disable_interrupts();
+            while (true) {
+                HAL::get_cpu().halt();
+            }
+        }
+        (void)Kernel::Drivers::IRQ::GicV2::dispatch_irq(irq);
         return;
     }
 
@@ -122,10 +128,7 @@ void aarch64_handle_irq_exception(HAL::CpuContext* ctx) noexcept {
         HAL::QemuVirt::GenericTimer::reload();
         HAL::QemuVirt::GicV2::end_of_interrupt_raw(raw_iar);
         per_cpu.inc_timer_ticks();
-        if (per_cpu.cpu_id() != 0U) {
-            return;
-        }
-        if (from_user) {
+        if (per_cpu.cpu_id() == 0U && from_user) {
             const uint64_t tk = Kernel::Scheduler::timer_ticks();
             if (tk >= 4500ULL && tk <= 4600ULL && (tk % 10ULL) == 0ULL) {
                 const auto* const cur = Kernel::Process::Process::current();
@@ -365,6 +368,10 @@ void aarch64_handle_sync_exception(HAL::CpuContext* ctx, uint64_t esr, uint64_t 
         print_hex64(esr);
         print_str(" FAR_EL1=");
         print_hex64(far);
+        print_str(" ELR_EL1=");
+        print_hex64(arch_ctx != nullptr ? arch_ctx->elr_el1 : 0ULL);
+        print_str(" CPU=");
+        print_hex64(Kernel::Core::PerCpu::current_cpu_id());
         print_str("\r\n");
 
         dump_registers(arch_ctx);
@@ -422,6 +429,7 @@ void aarch64_handle_invalid_exception(HAL::CpuContext* ctx, uint64_t type) noexc
         return_to_kernel(-3);
     }
 
+    Kernel::Scheduler::stop_other_cpus();
     while (true) {
         HAL::get_cpu().halt();
     }

@@ -3,6 +3,7 @@
 
 #include "fs/procfs/procfs.hpp"
 
+#include "core/PerCpu.hpp"
 #include "fs/Dentry.hpp"
 #include "fs/File.hpp"
 #include "fs/Inode.hpp"
@@ -212,8 +213,16 @@ size_t format_proc_file(uint64_t ino, char* buf, size_t cap) noexcept {
         break;
     }
     case ProcNodeKind::Cpuinfo: {
-        tb.append_sv("processor\t: 0\nBogoMIPS\t: 125.00\nFeatures\t: fp asimd\n"
-                     "CPU implementer\t: 0x41\nCPU architecture: 8\n");
+        const uint32_t online = Kernel::Core::PerCpu::online_count();
+        for (uint32_t cpu = 0U; cpu < online; ++cpu) {
+            tb.append_sv("processor\t: ");
+            tb.append_u64(cpu);
+            tb.append_sv("\nBogoMIPS\t: 125.00\nFeatures\t: fp asimd\n"
+                         "CPU implementer\t: 0x41\nCPU architecture: 8\n");
+            if (cpu + 1U < online) {
+                tb.append_char('\n');
+            }
+        }
         break;
     }
     case ProcNodeKind::Uptime: {
@@ -266,16 +275,50 @@ size_t format_proc_file(uint64_t ino, char* buf, size_t cap) noexcept {
     }
     case ProcNodeKind::Stat: {
         size_t proc_count = 0U;
+        size_t running_count = 0U;
+        size_t blocked_count = 0U;
         for (auto* p = Kernel::Process::Process::list_head(); p != nullptr; p = p->next_global()) {
-            if (p->state() != Kernel::Process::ProcessState::Unused && !p->is_thread()) {
+            const auto st = p->state();
+            if (st != Kernel::Process::ProcessState::Unused && !p->is_thread()) {
                 ++proc_count;
             }
+            if (st == Kernel::Process::ProcessState::Running ||
+                st == Kernel::Process::ProcessState::Ready) {
+                ++running_count;
+            } else if (st == Kernel::Process::ProcessState::Blocked) {
+                ++blocked_count;
+            }
         }
-        tb.append_sv("cpu  0 0 0 0 0 0 0 0 0 0\n"
-                     "cpu0 0 0 0 0 0 0 0 0 0 0\n"
-                     "intr 0\nctxt 0\nbtime 0\nprocesses ");
+        if (running_count == 0U) {
+            running_count = 1U;
+        }
+        const uint32_t online = Kernel::Core::PerCpu::online_count();
+        uint64_t total_ticks = 0ULL;
+        for (uint32_t cpu = 0U; cpu < online; ++cpu) {
+            const auto* const slot = Kernel::Core::PerCpu::by_id(cpu);
+            if (slot != nullptr) {
+                total_ticks += slot->timer_ticks();
+            }
+        }
+        tb.append_sv("cpu  ");
+        tb.append_u64(total_ticks);
+        tb.append_sv(" 0 0 0 0 0 0 0 0 0\n");
+        for (uint32_t cpu = 0U; cpu < online; ++cpu) {
+            const auto* const slot = Kernel::Core::PerCpu::by_id(cpu);
+            const uint64_t ticks = (slot != nullptr) ? slot->timer_ticks() : 0ULL;
+            tb.append_sv("cpu");
+            tb.append_u64(cpu);
+            tb.append_char(' ');
+            tb.append_u64(ticks);
+            tb.append_sv(" 0 0 0 0 0 0 0 0 0\n");
+        }
+        tb.append_sv("intr 0\nctxt 0\nbtime 0\nprocesses ");
         tb.append_u64(proc_count);
-        tb.append_sv("\nprocs_running 1\nprocs_blocked 0\n");
+        tb.append_sv("\nprocs_running ");
+        tb.append_u64(running_count);
+        tb.append_sv("\nprocs_blocked ");
+        tb.append_u64(blocked_count);
+        tb.append_char('\n');
         break;
     }
     case ProcNodeKind::PidCmdline: {

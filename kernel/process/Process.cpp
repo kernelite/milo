@@ -3,6 +3,7 @@
 
 #include "process/Process.hpp"
 
+#include "core/PerCpu.hpp"
 #include "core/log.hpp"
 #if defined(HOST_TEST) || MILO_ENABLE_VFS
 #include "fs/Dentry.hpp"
@@ -28,7 +29,6 @@ constinit Kernel::Sync::IrqSpinLock g_process_lock{};
 
 Kernel::Process::Process* g_process_list_head = nullptr;
 Kernel::Process::Process* g_process_list_tail = nullptr;
-Kernel::Process::Process* g_current_process = nullptr;
 uint32_t g_next_pid = 1U;
 uint32_t g_foreground_pgid = 1U;
 Kernel::Process::StdioInitFn g_default_stdio_initializer = nullptr;
@@ -67,6 +67,19 @@ void copy_bounded_str(char* dst, const char* src, size_t cap) noexcept {
         }
     }
     dst[idx] = '\0';
+}
+
+bool is_current_on_any_cpu(const Kernel::Process::Process* proc) noexcept {
+    if (proc == nullptr) {
+        return false;
+    }
+    for (uint32_t cpu = 0U; cpu < Kernel::Core::MAX_CPUS; ++cpu) {
+        const auto* const slot = Kernel::Core::PerCpu::by_id(cpu);
+        if (slot != nullptr && slot->current_process() == proc) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool has_any_non_zombie_process() noexcept {
@@ -204,7 +217,7 @@ int64_t Process::execute() noexcept {
     }
 
     const uintptr_t orig_root = MM::AddressSpace::current_root_paddr();
-    Process* const prev_proc = g_current_process;
+    Process* const prev_proc = Process::current();
 
     Kernel::Log::debug(kProcTag, "execute enqueue pid={} ppid={} entry={:x}", m_pid, m_ppid,
                        Kernel::Log::hex(m_entry_point));
@@ -217,7 +230,7 @@ int64_t Process::execute() noexcept {
     }
 
     MM::AddressSpace::activate_root(orig_root);
-    g_current_process = prev_proc;
+    Process::set_current(prev_proc);
 
     Kernel::Log::debug(kProcTag, "execute complete pid={} status={}", m_pid, m_exit_status);
     return m_exit_status;
@@ -378,7 +391,7 @@ void Process::reap_zombie_threads() noexcept {
         {
             const Sync::IrqSpinLockGuard irq_guard(g_process_lock);
             for (Process* proc = g_process_list_head; proc != nullptr; proc = proc->m_global_next) {
-                if (proc != g_current_process && proc->m_is_thread &&
+                if (!proc->is_on_cpu() && !is_current_on_any_cpu(proc) && proc->m_is_thread &&
                     proc->m_state == ProcessState::Zombie) {
                     victim = proc;
                     break;
@@ -393,6 +406,9 @@ void Process::reap_zombie_threads() noexcept {
 }
 
 void Process::destroy(Process& proc) noexcept {
+    while (proc.is_on_cpu()) {
+        HAL::get_cpu().cpu_relax();
+    }
     const bool is_root_session_leader =
         !proc.m_is_thread && proc.m_ppid == 0U && proc.m_sid != 0U && proc.m_sid == proc.m_pid;
     const uint32_t session_id = proc.m_sid;
@@ -436,8 +452,11 @@ void Process::destroy(Process& proc) noexcept {
         proc.m_global_next = nullptr;
         proc.m_global_prev = nullptr;
 
-        if (g_current_process == &proc) {
-            g_current_process = nullptr;
+        for (uint32_t cpu = 0U; cpu < Core::MAX_CPUS; ++cpu) {
+            auto* const slot = Core::PerCpu::by_id(cpu);
+            if (slot != nullptr && slot->current_process() == &proc) {
+                slot->set_current_process(nullptr);
+            }
         }
 
         record_reaped_ticks(proc.m_pid, proc.m_utime + proc.m_stime);
@@ -534,11 +553,11 @@ bool Process::has_runnable() noexcept {
 }
 
 Process* Process::current() noexcept {
-    return g_current_process;
+    return Core::PerCpu::current().current_process();
 }
 
 void Process::set_current(Process* proc) noexcept {
-    g_current_process = proc;
+    Core::PerCpu::current().set_current_process(proc);
 }
 
 void init_user_cpu_context(HAL::CpuContext& ctx, uintptr_t entry_point, uintptr_t sp_el0,

@@ -70,10 +70,17 @@ void WaitQueue::remove(Process* proc) noexcept {
 }
 
 void WaitQueue::sleep() noexcept {
+    sleep_if(nullptr, nullptr);
+}
+
+void WaitQueue::sleep_if(bool (*should_sleep)(void* ctx) noexcept, void* ctx) noexcept {
     const Sync::IrqGuard irq_guard;
     bool should_schedule = false;
     {
         const Sync::IrqSpinLockGuard guard(m_lock);
+        if (should_sleep != nullptr && !should_sleep(ctx)) {
+            return;
+        }
         auto* const current = Process::current();
         if (current != nullptr) {
             enqueue(current);

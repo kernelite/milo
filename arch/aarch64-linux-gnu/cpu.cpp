@@ -11,9 +11,11 @@
 #include "hal/platform.hpp"
 #include "memory_config.hpp"
 #include "process/Process.hpp"
+#include "process/scheduler.hpp"
 
 extern "C" {
 void cpu_switch_context(HAL::KernelContext* prev, const HAL::KernelContext* next) noexcept;
+void user_first_entry() noexcept;
 void user_trap_exit() noexcept;
 int64_t enter_user_mode(uintptr_t entry_point, uintptr_t user_sp);
 int64_t enter_user_context(const HAL::CpuContext* ctx);
@@ -102,7 +104,7 @@ class AArch64CpuControl : public HAL::CpuControl {
         arch_kctx->x27 = 0ULL;
         arch_kctx->x28 = 0ULL;
         arch_kctx->x29 = 0ULL;
-        arch_kctx->x30 = reinterpret_cast<uintptr_t>(&user_trap_exit);
+        arch_kctx->x30 = reinterpret_cast<uintptr_t>(&user_first_entry);
         arch_kctx->sp = frame_addr;
         arch_kctx->_pad = 0ULL;
     }
@@ -386,11 +388,7 @@ extern "C" [[noreturn]] void secondary_cpu_entry(uint32_t cpu_id) noexcept {
     Kernel::Drivers::IRQ::GicV2::init_secondary_cpu();
     HAL::Platform::init_periodic_timer(100U);
     HAL::Platform::enable_timer_irq();
-    HAL::get_cpu().enable_interrupts();
-
-    while (true) {
-        HAL::get_cpu().halt();
-    }
+    Kernel::Scheduler::secondary_idle_loop();
 }
 
 namespace HAL::Platform {
