@@ -781,4 +781,47 @@ TEST_CASE("FDT handles malformed properties, unterminated strings, and boundary 
     (void)Kernel::Boot::find_initrd(tp_paddr);
     (void)Kernel::Boot::find_virtio_mmio_devices(tp_paddr);
     (void)Kernel::Boot::find_fw_cfg_device(tp_paddr);
+    (void)Kernel::Boot::find_cpu_topology(tp_paddr);
+}
+
+TEST_CASE("FDT parses CPU topology MPIDRs and PSCI method", "[fdt][smp]") {
+    CHECK(Kernel::Boot::find_cpu_topology(0U).count == 0U);
+
+    SyntheticDtbBuilder builder{};
+    builder.begin_node("");
+    builder.prop_u32("#address-cells", 2U);
+    builder.prop_u32("#size-cells", 2U);
+
+    builder.begin_node("cpus");
+    builder.prop_u32("#address-cells", 1U);
+    builder.prop_u32("#size-cells", 0U);
+    for (uint32_t i = 0U; i < 4U; ++i) {
+        char name[8] = "cpu@0";
+        name[4] = static_cast<char>('0' + i);
+        builder.begin_node(name);
+        builder.prop_string("device_type", "cpu");
+        builder.prop_u32("reg", i);
+        builder.end_node();
+    }
+    builder.begin_node("cpu@4");
+    builder.prop_string("device_type", "cpu");
+    builder.prop_string("status", "disabled");
+    builder.prop_u32("reg", 4U);
+    builder.end_node();
+    builder.end_node();
+
+    builder.begin_node("psci");
+    builder.prop_string("compatible", "arm,psci-1.0");
+    builder.prop_string("method", "hvc");
+    builder.end_node();
+
+    builder.end_node();
+    const uintptr_t dtb_paddr = builder.finalize();
+
+    const Kernel::Boot::CpuTopology topo = Kernel::Boot::find_cpu_topology(dtb_paddr);
+    REQUIRE(topo.count == 4U);
+    for (uint32_t i = 0U; i < 4U; ++i) {
+        CHECK(topo.mpidrs[i] == static_cast<uint64_t>(i));
+    }
+    CHECK(topo.psci_method == Kernel::Boot::PsciMethod::Hvc);
 }

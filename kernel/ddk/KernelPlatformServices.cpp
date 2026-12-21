@@ -10,7 +10,7 @@
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "process/wait_queue.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +18,8 @@
 namespace Kernel::DDK {
 
 namespace {
+
+constinit Kernel::Sync::IrqSpinLock g_ddk_event_lock{};
 
 struct EventSlot {
     Kernel::Process::WaitQueue queue;
@@ -117,11 +119,11 @@ void KernelPlatformServices::release_irq_lock(uint64_t saved_state) noexcept {
 }
 
 Result<EventHandle> KernelPlatformServices::create_event() noexcept {
-    Kernel::Sync::IrqGuard guard;
+    const Kernel::Sync::IrqSpinLockGuard guard(g_ddk_event_lock);
     for (auto& slot : g_event_slots) {
         if (!slot.in_use) {
             slot.in_use = true;
-            slot.queue = Kernel::Process::WaitQueue{};
+            slot.queue.reset();
             return EventHandle(this, &slot);
         }
     }
@@ -132,7 +134,7 @@ void KernelPlatformServices::destroy_event(void* native_event) noexcept {
     if (native_event == nullptr) {
         return;
     }
-    Kernel::Sync::IrqGuard guard;
+    const Kernel::Sync::IrqSpinLockGuard guard(g_ddk_event_lock);
     auto* const slot = static_cast<EventSlot*>(native_event);
     slot->queue.wake_all();
     slot->in_use = false;

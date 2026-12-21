@@ -6,7 +6,7 @@
 #include "hal/cpu.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -33,6 +33,8 @@
 namespace Kernel::Drivers::Virtio {
 
 namespace {
+
+constinit Sync::IrqSpinLock g_virtio_net_lock{};
 
 inline size_t align_up_page(size_t bytes) noexcept {
     const size_t page = HAL::get_platform_info().page_size;
@@ -338,7 +340,7 @@ int VirtioNetDevice::send_frame(const void* frame, size_t len) noexcept {
         return -EMSGSIZE;
     }
 
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_virtio_net_lock);
     (void)drain_tx_queue_locked();
 
     const size_t page_size = HAL::get_platform_info().page_size;
@@ -492,7 +494,7 @@ int VirtioNetDevice::receive_frame(void* dst_buf, size_t max_len) noexcept {
         return -ENODEV;
     }
 
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_virtio_net_lock);
     (void)drain_rx_queue_locked();
 
     if (m_ready_count == 0U) {
@@ -515,7 +517,7 @@ size_t VirtioNetDevice::poll() noexcept {
     if (!m_initialized) {
         return 0U;
     }
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard irq_guard(g_virtio_net_lock);
     read_link_status();
     const size_t rx_events = drain_rx_queue_locked();
     const size_t tx_events = drain_tx_queue_locked();

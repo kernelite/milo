@@ -7,6 +7,7 @@
 #include "hal/mmu.hpp"
 #include "loader/elf64.hpp"
 #include "mm/MemoryObject.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -169,7 +170,9 @@ class AddressSpace {
   private:
     static void release_vma_backing(Vma& vma) noexcept;
     static void retain_vma_backing(const Vma& vma) noexcept;
+    void clear_vmas_locked() noexcept;
 
+    mutable Kernel::Sync::IrqSpinLock m_lock;
     uintptr_t m_root_paddr{0U};
     Vma* m_vmas{nullptr};
     size_t m_vma_count{0U};

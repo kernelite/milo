@@ -5,6 +5,7 @@
 
 #include "core/KernelHandle.hpp"
 #include "process/wait_queue.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -40,6 +41,7 @@ class Pipe final {
     [[nodiscard]] bool is_in_use() const noexcept { return m_in_use; }
 
   private:
+    mutable Sync::IrqSpinLock m_lock;
     bool m_in_use{false};
     uint32_t m_readers{0U};
     uint32_t m_writers{0U};

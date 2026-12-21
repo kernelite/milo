@@ -11,6 +11,7 @@
 #include "process/resource.hpp"
 #include "process/stack_builder.hpp"
 #include "process/wait_queue.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -37,7 +38,7 @@ struct PosixTimerSlot {
     int32_t overrun{0};
 };
 
-constexpr size_t KERNEL_STACK_PAGES = 8U; // 32 KiB per-process kernel stack
+constexpr size_t KERNEL_STACK_PAGES = 16U; // 64 KiB per-process kernel stack
 constexpr size_t MAX_PATH_LEN = 256U;
 
 enum class ProcessState : uint8_t { Unused = 0, Ready, Running, Blocked, Stopped, Zombie };
@@ -47,6 +48,7 @@ struct SharedProcessState {
     MM::AddressSpace address_space;
     FdTable fds;
     SignalTable signals;
+    Sync::IrqSpinLock vm_lock;
     uintptr_t brk_start{0U};
     uintptr_t brk_current{0U};
     uintptr_t mmap_next_vaddr{0U};
@@ -288,6 +290,7 @@ class Process {
     [[nodiscard]] const MM::AddressSpace& address_space() const noexcept {
         return m_shared->address_space;
     }
+    [[nodiscard]] Sync::IrqSpinLock& vm_lock() noexcept { return m_shared->vm_lock; }
 
     [[nodiscard]] uintptr_t brk_start() const noexcept { return m_shared->brk_start; }
     void set_brk_start(uintptr_t addr) noexcept { m_shared->brk_start = addr; }
@@ -377,6 +380,11 @@ class Process {
     int64_t execute() noexcept;
 
     [[nodiscard]] Process* next_global() const noexcept { return m_global_next; }
+
+    [[nodiscard]] bool is_on_cpu() const noexcept {
+        return __atomic_load_n(&m_on_cpu, __ATOMIC_ACQUIRE);
+    }
+    void set_on_cpu(bool on_cpu) noexcept { __atomic_store_n(&m_on_cpu, on_cpu, __ATOMIC_RELEASE); }
 
     [[nodiscard]] constexpr bool is_on_runqueue() const noexcept { return m_on_runqueue; }
     constexpr void set_on_runqueue(bool on_rq) noexcept { m_on_runqueue = on_rq; }
@@ -479,6 +487,7 @@ class Process {
     Process* m_rq_next{nullptr};
     Process* m_rq_prev{nullptr};
     bool m_on_runqueue{false};
+    bool m_on_cpu{false};
 
     // Intrusive waitqueue links
     Process* m_wq_next{nullptr};

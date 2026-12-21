@@ -218,3 +218,38 @@ TEST_CASE("GicV2 out-of-range IRQ lines and null MMIO base guards", "[irq][gicv2
                                         IrqTriggerMode::LevelHigh, 0x60U, 0x01U));
     CHECK(GicV2::unregister_spi_handler(49U));
 }
+
+TEST_CASE("GicV2 secondary CPU init, SGI IPI generation, and raw IAR EOI", "[irq][gicv2][smp]") {
+    using namespace Kernel::Drivers::IRQ;
+
+    HostTest::reset_host_hal();
+    SimulatedGicMmio mmio{};
+    GicV2::set_mmio_bases(mmio.gicd_addr(), mmio.gicc_addr());
+    GicV2::init(0U, 0U);
+
+    // Secondary CPU banked init enables SGIs, disables PPIs, and configures GICC
+    mmio.write_gicc(GICC_CTLR_OFF, 0U);
+    mmio.write_gicc(GICC_PMR_OFF, 0U);
+    GicV2::init_secondary_cpu();
+    CHECK(mmio.read_gicd(GICD_ISENABLER_OFF) == 0x0000FFFFU);
+    CHECK(mmio.read_gicc(GICC_PMR_OFF) == 0xF0U);
+    CHECK(mmio.read_gicc(GICC_CTLR_OFF) == 1U);
+
+    // SGI write to GICD_SGIR (0xF00)
+    constexpr uintptr_t GICD_SGIR_OFF = 0xF00U;
+    GicV2::send_sgi(2U, 0x0EU); // SGI #2 -> CPUs 1, 2, 3
+    CHECK(mmio.read_gicd(GICD_SGIR_OFF) == ((0x0EU << 16U) | 2U));
+
+    // Invalid SGI id or zero mask must not overwrite GICD_SGIR
+    GicV2::send_sgi(16U, 0x0EU);
+    GicV2::send_sgi(1U, 0x00U);
+    CHECK(mmio.read_gicd(GICD_SGIR_OFF) == ((0x0EU << 16U) | 2U));
+
+    // Raw IAR preserves CPUID bits [12:10] for SGI EOI
+    const uint32_t sgi_iar = (3U << 10U) | 2U; // SGI #2 from CPU 3
+    mmio.write_gicc(GICC_IAR_OFF, sgi_iar);
+    const uint32_t raw = GicV2::acknowledge_irq_raw();
+    CHECK(raw == sgi_iar);
+    GicV2::end_of_interrupt_raw(raw);
+    CHECK(mmio.read_gicc(GICC_EOIR_OFF) == sgi_iar);
+}

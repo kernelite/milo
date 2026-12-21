@@ -4,7 +4,7 @@
 #include "input/InputQueue.hpp"
 
 #include "process/Process.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 
 namespace Kernel::Input {
 
@@ -19,7 +19,7 @@ InputQueue& InputQueue::instance() noexcept {
 }
 
 void InputQueue::reset() noexcept {
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard guard(m_lock);
     m_head = 0U;
     m_tail = 0U;
     m_count = 0U;
@@ -28,24 +28,25 @@ void InputQueue::reset() noexcept {
 }
 
 void InputQueue::push(const InputEvent& event) noexcept {
-    const Sync::IrqGuard irq_guard{};
+    {
+        const Sync::IrqSpinLockGuard guard(m_lock);
 
-    if (m_count == INPUT_QUEUE_CAPACITY) {
-        m_head = (m_head + 1U) % INPUT_QUEUE_CAPACITY;
-        --m_count;
-        m_dropped_count.fetch_add(1ULL, std::memory_order_relaxed);
+        if (m_count == INPUT_QUEUE_CAPACITY) {
+            m_head = (m_head + 1U) % INPUT_QUEUE_CAPACITY;
+            --m_count;
+            m_dropped_count.fetch_add(1ULL, std::memory_order_relaxed);
+        }
+
+        m_ring[m_tail] = event;
+        m_tail = (m_tail + 1U) % INPUT_QUEUE_CAPACITY;
+        ++m_count;
+        m_total_pushed.fetch_add(1ULL, std::memory_order_relaxed);
     }
-
-    m_ring[m_tail] = event;
-    m_tail = (m_tail + 1U) % INPUT_QUEUE_CAPACITY;
-    ++m_count;
-    m_total_pushed.fetch_add(1ULL, std::memory_order_relaxed);
-
     m_waiters.wake_all();
 }
 
 bool InputQueue::pop(InputEvent& out_event) noexcept {
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard guard(m_lock);
     if (m_count == 0U) {
         return false;
     }
@@ -61,7 +62,7 @@ size_t InputQueue::drain(InputEvent* out_events, size_t max_events) noexcept {
         return 0U;
     }
 
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard guard(m_lock);
     size_t popped = 0U;
     while (popped < max_events && m_count > 0U) {
         out_events[popped++] = m_ring[m_head];
@@ -72,31 +73,34 @@ size_t InputQueue::drain(InputEvent* out_events, size_t max_events) noexcept {
 }
 
 bool InputQueue::pop_blocking(InputEvent& out_event, bool nonblock) noexcept {
-    const Sync::IrqGuard irq_guard{};
-    while (m_count == 0U) {
-        if (nonblock || Process::Process::current() == nullptr) {
-            return false;
-        }
-        const auto* const cur = Process::Process::current();
-        if (Process::has_unblocked_pending_signal(*cur)) {
-            return false;
+    while (true) {
+        {
+            const Sync::IrqSpinLockGuard guard(m_lock);
+            if (m_count > 0U) {
+                out_event = m_ring[m_head];
+                m_head = (m_head + 1U) % INPUT_QUEUE_CAPACITY;
+                --m_count;
+                return true;
+            }
+            if (nonblock || Process::Process::current() == nullptr) {
+                return false;
+            }
+            const auto* const cur = Process::Process::current();
+            if (Process::has_unblocked_pending_signal(*cur)) {
+                return false;
+            }
         }
         m_waiters.sleep();
     }
-
-    out_event = m_ring[m_head];
-    m_head = (m_head + 1U) % INPUT_QUEUE_CAPACITY;
-    --m_count;
-    return true;
 }
 
 bool InputQueue::empty() const noexcept {
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard guard(m_lock);
     return m_count == 0U;
 }
 
 size_t InputQueue::size() const noexcept {
-    const Sync::IrqGuard irq_guard{};
+    const Sync::IrqSpinLockGuard guard(m_lock);
     return m_count;
 }
 

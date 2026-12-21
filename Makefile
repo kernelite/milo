@@ -72,13 +72,13 @@ HOST_COMMON_CXXFLAGS := -std=c++20 -g -Wall -Wextra -Werror -Wpedantic \
                         -Wshadow -Wconversion -Wsign-conversion -Wnull-dereference \
                         -fno-exceptions -fno-rtti -DHOST_TEST -DSNITCH_WITH_EXCEPTIONS=0 \
                         -MMD -MP
-HOST_COMMON_LDFLAGS  := -L/usr/local/lib -lsnitch
+HOST_COMMON_LDFLAGS  := -L/usr/local/lib -lsnitch -pthread
 
 HOST_CXXFLAGS := $(HOST_COMMON_CXXFLAGS) -O1 -fsanitize=address,undefined -fno-omit-frame-pointer
 HOST_LDFLAGS  := -fsanitize=address,undefined $(HOST_COMMON_LDFLAGS)
 HOST_INCLUDES := -Iinclude -Ikernel -Iarch/$(ARCH) -Itests/host
 
-HOST_COV_CXXFLAGS := $(HOST_COMMON_CXXFLAGS) -O0 --coverage
+HOST_COV_CXXFLAGS := $(HOST_COMMON_CXXFLAGS) -O0 --coverage -fprofile-update=atomic
 HOST_COV_LDFLAGS  := --coverage $(HOST_COMMON_LDFLAGS)
 
 HOST_TEST_CASE_SRCS := $(sort $(wildcard tests/host/*.cpp) $(wildcard tests/host/mocks/*.cpp))
@@ -304,7 +304,7 @@ $(BUILD_DIR)/user/test_milo: user/test_milo.c
 
 $(BUILD_DIR)/user/stress_milo: user/stress_milo.c
 	@mkdir -p $(dir $@)
-	$(MUSL_CC) -static -O2 -Wall -Wextra -Werror $< -o $@
+	$(MUSL_CC) -static -O2 -Wall -Wextra -Werror -pthread $< -o $@
 
 $(BUILD_DIR)/user/wl_compositor: user/wl_compositor.c user/wl_proto.h
 	@mkdir -p $(dir $@)
@@ -448,10 +448,12 @@ distclean:
 QEMU             ?= qemu-system-aarch64
 QEMU_VNC_DISPLAY ?= 0.0.0.0:0
 QEMU_MEM         ?= 256M
+QEMU_SMP         ?= 1
 DISK_IMG         ?= disk.img
 DISK_SIZE_MB     ?= 4
 QEMU_COMMON_FLAGS := -M virt \
                      -cpu cortex-a57 \
+                     -smp $(QEMU_SMP) \
                      -m $(QEMU_MEM) \
                      -kernel $(BUILD_DIR)/$(TARGET) \
                      -initrd $(INITRD) \

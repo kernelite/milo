@@ -6,7 +6,7 @@
 #include "hal/platform.hpp"
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 #include "uapi/errno.hpp"
 
 #include <cstring>
@@ -15,6 +15,8 @@
 namespace Kernel::IPC {
 
 namespace {
+
+constinit Sync::IrqSpinLock g_shm_lock{};
 
 ShmRegion* g_shm_list_head = nullptr;
 ShmRegion* g_shm_list_tail = nullptr;
@@ -66,7 +68,7 @@ class ShmHandle final : public Kernel::Core::KernelHandle {
 };
 
 [[nodiscard]] uint64_t alloc_shm_id() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_shm_lock);
     uint64_t id = g_next_shm_id++;
     if (id == 0ULL) {
         id = g_next_shm_id++;
@@ -98,7 +100,7 @@ ShmRegion::~ShmRegion() noexcept {
 }
 
 void ShmRegion::register_active() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_shm_lock);
     if (m_registered) {
         return;
     }
@@ -115,7 +117,7 @@ void ShmRegion::register_active() noexcept {
 }
 
 void ShmRegion::unregister_active() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_shm_lock);
     if (!m_registered) {
         return;
     }
@@ -224,7 +226,7 @@ ShmRegion* ShmRegion::find_by_id(uint64_t shm_id) noexcept {
     if (shm_id == 0ULL) {
         return nullptr;
     }
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_shm_lock);
     for (ShmRegion* reg = g_shm_list_head; reg != nullptr; reg = reg->m_reg_next) {
         if (reg->m_id == shm_id && reg->m_refs.load(std::memory_order_acquire) > 0U) {
             reg->retain();
@@ -279,7 +281,7 @@ int64_t ShmRegion::grant(uint32_t peer_pid, bool read_only) noexcept {
     if (peer_pid == 0U) {
         return Kernel::UAPI::ERR_EINVAL;
     }
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_shm_lock);
     for (auto& entry : m_grants) {
         if (entry.active && entry.peer_pid == peer_pid) {
             entry.read_only = read_only;
@@ -299,7 +301,7 @@ int64_t ShmRegion::revoke(uint32_t peer_pid) noexcept {
     if (peer_pid == 0U) {
         return Kernel::UAPI::ERR_EINVAL;
     }
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_shm_lock);
     revoke_locked(peer_pid);
     return 0;
 }
@@ -320,7 +322,7 @@ bool ShmRegion::is_authorized(uint32_t caller_pid, bool& out_read_only) const no
     if (caller_pid == 0U) {
         return false;
     }
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_shm_lock);
     for (const auto& entry : m_grants) {
         if (entry.active && entry.peer_pid == caller_pid) {
             out_read_only = entry.read_only;
@@ -334,19 +336,19 @@ void ShmRegion::on_process_exit(uint32_t tgid) noexcept {
     if (tgid == 0U) {
         return;
     }
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_shm_lock);
     for (ShmRegion* reg = g_shm_list_head; reg != nullptr; reg = reg->m_reg_next) {
         reg->revoke_locked(tgid);
     }
 }
 
 size_t ShmRegion::active_region_count() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_shm_lock);
     return g_shm_count;
 }
 
 void ShmRegion::reset_registry() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(g_shm_lock);
     for (ShmRegion* reg = g_shm_list_head; reg != nullptr;) {
         ShmRegion* const next = reg->m_reg_next;
         reg->m_reg_prev = nullptr;

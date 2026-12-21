@@ -5,7 +5,7 @@
 
 #include "hal/console.hpp"
 #include "hal/platform.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -82,8 +82,10 @@ void copy_cstr(char* dst, size_t dst_cap, const char* src) noexcept {
     dst[i] = '\0';
 }
 
+constinit Kernel::Sync::IrqSpinLock g_log_lock{};
+
 void record_entry(Level level, const char* tag, const char* msg, size_t msg_len) noexcept {
-    Kernel::Sync::IrqGuard guard;
+    const Kernel::Sync::IrqSpinLockGuard guard(g_log_lock);
     LogRecord& slot = g_ring[g_ring_head];
     slot.seq = g_next_seq++;
     slot.ts_ns = monotonic_ns();
@@ -216,7 +218,7 @@ void format_record(const LogRecord& rec, bool jsonl, LineBuilder& out) noexcept 
 }
 
 bool copy_record_by_seq(uint64_t target_seq, LogRecord& out) noexcept {
-    Kernel::Sync::IrqGuard guard;
+    const Kernel::Sync::IrqSpinLockGuard guard(g_log_lock);
     if (g_ring_count == 0ULL) {
         return false;
     }
@@ -240,7 +242,7 @@ size_t dump_impl(DumpWriteFn write_fn, void* ctx, Level min_level, size_t tail_c
     uint64_t first_seq = 0ULL;
     uint64_t last_seq = 0ULL;
     {
-        Kernel::Sync::IrqGuard guard;
+        const Kernel::Sync::IrqSpinLockGuard guard(g_log_lock);
         if (g_ring_count == 0U) {
             return 0U;
         }
@@ -312,17 +314,17 @@ bool is_console_muted() noexcept {
 }
 
 size_t ring_count() noexcept {
-    Kernel::Sync::IrqGuard guard;
+    const Kernel::Sync::IrqSpinLockGuard guard(g_log_lock);
     return g_ring_count;
 }
 
 uint64_t ring_total_recorded() noexcept {
-    Kernel::Sync::IrqGuard guard;
+    const Kernel::Sync::IrqSpinLockGuard guard(g_log_lock);
     return g_next_seq - 1ULL;
 }
 
 void clear_ring() noexcept {
-    Kernel::Sync::IrqGuard guard;
+    const Kernel::Sync::IrqSpinLockGuard guard(g_log_lock);
     g_ring_count = 0U;
     g_ring_head = 0U;
 }

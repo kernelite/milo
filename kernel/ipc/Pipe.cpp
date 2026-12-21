@@ -7,7 +7,7 @@
 #include "process/Process.hpp"
 #include "process/Signal.hpp"
 #include "process/scheduler.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 #include "uapi/errno.hpp"
 
 #include <atomic>
@@ -116,14 +116,14 @@ class PipeEndHandle final : public Kernel::Core::KernelHandle {
 } // namespace
 
 void Pipe::retain_reader() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(m_lock);
     if (m_in_use) {
         ++m_readers;
     }
 }
 
 void Pipe::retain_writer() noexcept {
-    const Sync::IrqGuard irq_guard;
+    const Sync::IrqSpinLockGuard irq_guard(m_lock);
     if (m_in_use) {
         ++m_writers;
     }
@@ -136,7 +136,7 @@ void Pipe::release_end(bool release_reader, bool release_writer) noexcept {
 
     bool should_delete = false;
     {
-        const Sync::IrqGuard irq_guard;
+        const Sync::IrqSpinLockGuard irq_guard(m_lock);
         if (!m_in_use) {
             return;
         }
@@ -176,31 +176,33 @@ int64_t Pipe::read(void* dst, size_t count, bool nonblock) noexcept {
         return Kernel::UAPI::ERR_EINVAL;
     }
 
-    auto& cpu = HAL::get_cpu();
-    const Sync::IrqGuard irq_guard;
-
-    while (m_count == 0U) {
-        if (m_writers == 0U) {
-            return 0; // EOF
-        }
-        if (nonblock) {
-            return Kernel::UAPI::ERR_EAGAIN;
-        }
-        const auto* const cur = Kernel::Process::Process::current();
-        if (cur != nullptr && Kernel::Process::has_unblocked_pending_signal(*cur)) {
-            return Kernel::UAPI::ERR_EINTR;
+    size_t to_read = 0U;
+    while (true) {
+        {
+            const Sync::IrqSpinLockGuard irq_guard(m_lock);
+            if (m_count > 0U) {
+                to_read = (count < m_count) ? count : m_count;
+                auto* const out = static_cast<uint8_t*>(dst);
+                for (size_t idx = 0U; idx < to_read; ++idx) {
+                    out[idx] = m_buffer[m_read_pos];
+                    m_read_pos = (m_read_pos + 1U) % PIPE_BUF_SIZE;
+                }
+                m_count -= to_read;
+                break;
+            }
+            if (m_writers == 0U) {
+                return 0; // EOF
+            }
+            if (nonblock) {
+                return Kernel::UAPI::ERR_EAGAIN;
+            }
+            const auto* const cur = Kernel::Process::Process::current();
+            if (cur != nullptr && Kernel::Process::has_unblocked_pending_signal(*cur)) {
+                return Kernel::UAPI::ERR_EINTR;
+            }
         }
         m_read_wq.sleep();
-        cpu.disable_interrupts();
     }
-
-    const size_t to_read = (count < m_count) ? count : m_count;
-    auto* const out = static_cast<uint8_t*>(dst);
-    for (size_t idx = 0U; idx < to_read; ++idx) {
-        out[idx] = m_buffer[m_read_pos];
-        m_read_pos = (m_read_pos + 1U) % PIPE_BUF_SIZE;
-    }
-    m_count -= to_read;
 
     m_write_wq.wake_all();
     return static_cast<int64_t>(to_read);
@@ -217,57 +219,69 @@ int64_t Pipe::write(const void* src, size_t count, bool nonblock) noexcept {
         return Kernel::UAPI::ERR_EINVAL;
     }
 
-    auto& cpu = HAL::get_cpu();
-    const Sync::IrqGuard irq_guard;
-
     const auto* const in_bytes = static_cast<const uint8_t*>(src);
     size_t total_written = 0U;
 
     while (total_written < count) {
-        if (m_readers == 0U) {
+        bool need_sleep = false;
+        bool send_sigpipe = false;
+        int64_t early_ret = 0;
+        bool has_early_ret = false;
+        {
+            const Sync::IrqSpinLockGuard irq_guard(m_lock);
+            if (m_readers == 0U) {
+                send_sigpipe = true;
+                early_ret = (total_written > 0U) ? static_cast<int64_t>(total_written)
+                                                 : Kernel::UAPI::ERR_EPIPE;
+                has_early_ret = true;
+            } else if (m_count == PIPE_BUF_SIZE) {
+                if (nonblock) {
+                    early_ret = (total_written > 0U) ? static_cast<int64_t>(total_written)
+                                                     : Kernel::UAPI::ERR_EAGAIN;
+                    has_early_ret = true;
+                } else {
+                    const auto* const cur = Kernel::Process::Process::current();
+                    if (cur != nullptr && Kernel::Process::has_unblocked_pending_signal(*cur)) {
+                        early_ret = (total_written > 0U) ? static_cast<int64_t>(total_written)
+                                                         : Kernel::UAPI::ERR_EINTR;
+                        has_early_ret = true;
+                    } else {
+                        need_sleep = true;
+                    }
+                }
+            } else {
+                const size_t space = PIPE_BUF_SIZE - m_count;
+                const size_t rem = count - total_written;
+                const size_t batch = (rem < space) ? rem : space;
+
+                for (size_t idx = 0U; idx < batch; ++idx) {
+                    m_buffer[m_write_pos] = in_bytes[total_written + idx];
+                    m_write_pos = (m_write_pos + 1U) % PIPE_BUF_SIZE;
+                }
+                m_count += batch;
+                ++m_event_epoch;
+                total_written += batch;
+            }
+        }
+        if (send_sigpipe) {
             m_read_wq.wake_all();
             if (auto* const cur = Kernel::Process::Process::current(); cur != nullptr) {
                 Kernel::Process::send_signal(*cur, Kernel::Process::SIG_PIPE);
             }
-            return (total_written > 0U) ? static_cast<int64_t>(total_written)
-                                        : Kernel::UAPI::ERR_EPIPE;
+            return early_ret;
         }
-
-        while (m_count == PIPE_BUF_SIZE) {
-            if (m_readers == 0U) {
-                if (auto* const cur = Kernel::Process::Process::current(); cur != nullptr) {
-                    Kernel::Process::send_signal(*cur, Kernel::Process::SIG_PIPE);
-                }
-                return (total_written > 0U) ? static_cast<int64_t>(total_written)
-                                            : Kernel::UAPI::ERR_EPIPE;
-            }
+        if (has_early_ret) {
             if (nonblock) {
                 m_read_wq.wake_all();
-                return (total_written > 0U) ? static_cast<int64_t>(total_written)
-                                            : Kernel::UAPI::ERR_EAGAIN;
             }
-            const auto* const cur = Kernel::Process::Process::current();
-            if (cur != nullptr && Kernel::Process::has_unblocked_pending_signal(*cur)) {
-                return (total_written > 0U) ? static_cast<int64_t>(total_written)
-                                            : Kernel::UAPI::ERR_EINTR;
-            }
+            return early_ret;
+        }
+        if (need_sleep) {
             m_write_wq.sleep();
-            cpu.disable_interrupts();
+        } else {
+            m_read_wq.wake_all();
+            Kernel::Scheduler::wake_poll_waiters_for(this);
         }
-
-        const size_t space = PIPE_BUF_SIZE - m_count;
-        const size_t rem = count - total_written;
-        const size_t batch = (rem < space) ? rem : space;
-
-        for (size_t idx = 0U; idx < batch; ++idx) {
-            m_buffer[m_write_pos] = in_bytes[total_written + idx];
-            m_write_pos = (m_write_pos + 1U) % PIPE_BUF_SIZE;
-        }
-        m_count += batch;
-        ++m_event_epoch;
-        total_written += batch;
-        m_read_wq.wake_all();
-        Kernel::Scheduler::wake_poll_waiters_for(this);
     }
 
     return static_cast<int64_t>(total_written);

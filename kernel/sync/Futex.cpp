@@ -9,7 +9,7 @@
 #include "process/Signal.hpp"
 #include "process/scheduler.hpp"
 #include "process/wait_queue.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 #include "uapi/errno.hpp"
 #include "uapi/sys.hpp"
 
@@ -69,10 +69,14 @@ Kernel::Process::WaitQueue g_futex_buckets[kFutexBuckets]{};
 
 } // namespace
 
+constinit IrqSpinLock g_futex_lock{};
+
 void futex_reset() noexcept {
-    const IrqGuard irq_guard;
-    for (auto& slot : g_futex_waiters) {
-        slot = FutexWaiter{};
+    {
+        const IrqSpinLockGuard irq_guard(g_futex_lock);
+        for (auto& slot : g_futex_waiters) {
+            slot = FutexWaiter{};
+        }
     }
     for (auto& bucket : g_futex_buckets) {
         bucket.wake_all();
@@ -97,8 +101,9 @@ int64_t futex_wake_bitset_in_as(Kernel::MM::AddressSpace& as, uintptr_t uaddr, u
     }
 
     uint32_t woken_count = 0U;
+    Kernel::Process::Process* woken_procs[kMaxFutexWaiters]{};
     {
-        const IrqGuard irq_guard;
+        const IrqSpinLockGuard irq_guard(g_futex_lock);
         for (auto& waiter : g_futex_waiters) {
             if (woken_count >= max_wake) {
                 break;
@@ -106,15 +111,19 @@ int64_t futex_wake_bitset_in_as(Kernel::MM::AddressSpace& as, uintptr_t uaddr, u
             if (waiter.active && !waiter.woken && waiter.key_paddr == key_paddr &&
                 (waiter.bitset & bitset) != 0U) {
                 waiter.woken = true;
-                if (waiter.proc != nullptr) {
-                    Kernel::Scheduler::enqueue(waiter.proc);
-                }
+                woken_procs[woken_count] = waiter.proc;
                 ++woken_count;
             }
         }
-        if (woken_count > 0U) {
-            g_futex_buckets[futex_bucket_index(key_paddr)].wake_all();
+    }
+
+    if (woken_count > 0U) {
+        for (uint32_t idx = 0U; idx < woken_count; ++idx) {
+            if (woken_procs[idx] != nullptr) {
+                Kernel::Scheduler::enqueue(woken_procs[idx]);
+            }
         }
+        g_futex_buckets[futex_bucket_index(key_paddr)].wake_all();
     }
 
     return static_cast<int64_t>(woken_count);
@@ -168,7 +177,7 @@ int64_t futex_wait_bitset(uintptr_t uaddr, uint32_t expected_val, uint32_t bitse
 
     size_t waiter_idx = kMaxFutexWaiters;
     {
-        const IrqGuard irq_guard;
+        const IrqSpinLockGuard irq_guard(g_futex_lock);
         // Re-check atomically under IrqGuard before enqueuing
         const auto* const word_kva =
             reinterpret_cast<const volatile uint32_t*>(Kernel::MM::phys_to_virt(key_paddr));
@@ -197,26 +206,29 @@ int64_t futex_wait_bitset(uintptr_t uaddr, uint32_t expected_val, uint32_t bitse
     int64_t result = 0;
 
     while (true) {
-        const IrqGuard irq_guard;
-        if (g_futex_waiters[waiter_idx].woken) {
-            g_futex_waiters[waiter_idx] = FutexWaiter{};
-            result = 0;
-            break;
-        }
-        if (has_timeout && monotonic_now_ns() >= deadline_ns) {
-            g_futex_waiters[waiter_idx] = FutexWaiter{};
-            result = Kernel::UAPI::ERR_ETIMEDOUT;
-            break;
-        }
-        if (Kernel::Process::has_unblocked_pending_signal(*proc)) {
-            g_futex_waiters[waiter_idx] = FutexWaiter{};
-            result = Kernel::UAPI::ERR_EINTR;
-            break;
+        uintptr_t current_key_paddr = 0U;
+        {
+            const IrqSpinLockGuard irq_guard(g_futex_lock);
+            if (g_futex_waiters[waiter_idx].woken) {
+                g_futex_waiters[waiter_idx] = FutexWaiter{};
+                result = 0;
+                break;
+            }
+            if (has_timeout && monotonic_now_ns() >= deadline_ns) {
+                g_futex_waiters[waiter_idx] = FutexWaiter{};
+                result = Kernel::UAPI::ERR_ETIMEDOUT;
+                break;
+            }
+            if (Kernel::Process::has_unblocked_pending_signal(*proc)) {
+                g_futex_waiters[waiter_idx] = FutexWaiter{};
+                result = Kernel::UAPI::ERR_EINTR;
+                break;
+            }
+            current_key_paddr = g_futex_waiters[waiter_idx].key_paddr;
         }
         if (has_timeout) {
             Kernel::Scheduler::sleep_until_ns(deadline_ns);
         } else {
-            const uintptr_t current_key_paddr = g_futex_waiters[waiter_idx].key_paddr;
             g_futex_buckets[futex_bucket_index(current_key_paddr)].sleep();
         }
     }
@@ -253,8 +265,9 @@ int64_t futex_requeue(uintptr_t uaddr1, uintptr_t uaddr2, uint32_t max_wake, uin
 
     uint32_t woken_count = 0U;
     uint32_t requeued_count = 0U;
+    Kernel::Process::Process* woken_procs[kMaxFutexWaiters]{};
     {
-        const IrqGuard irq_guard;
+        const IrqSpinLockGuard irq_guard(g_futex_lock);
         if (has_cmp_val) {
             const auto* const word_kva =
                 reinterpret_cast<const volatile uint32_t*>(Kernel::MM::phys_to_virt(key1_paddr));
@@ -269,9 +282,7 @@ int64_t futex_requeue(uintptr_t uaddr1, uintptr_t uaddr2, uint32_t max_wake, uin
             }
             if (woken_count < max_wake) {
                 waiter.woken = true;
-                if (waiter.proc != nullptr) {
-                    Kernel::Scheduler::enqueue(waiter.proc);
-                }
+                woken_procs[woken_count] = waiter.proc;
                 ++woken_count;
             } else if (requeued_count < max_requeue) {
                 waiter.key_paddr = key2_paddr;
@@ -280,10 +291,15 @@ int64_t futex_requeue(uintptr_t uaddr1, uintptr_t uaddr2, uint32_t max_wake, uin
                 break;
             }
         }
+    }
 
-        if (woken_count > 0U || requeued_count > 0U) {
-            g_futex_buckets[futex_bucket_index(key1_paddr)].wake_all();
+    if (woken_count > 0U || requeued_count > 0U) {
+        for (uint32_t idx = 0U; idx < woken_count; ++idx) {
+            if (woken_procs[idx] != nullptr) {
+                Kernel::Scheduler::enqueue(woken_procs[idx]);
+            }
         }
+        g_futex_buckets[futex_bucket_index(key1_paddr)].wake_all();
     }
 
     return static_cast<int64_t>(woken_count) + static_cast<int64_t>(requeued_count);

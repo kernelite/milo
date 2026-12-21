@@ -41,6 +41,7 @@ PageCache& PageCache::instance() noexcept {
 
 void PageCache::reset() noexcept {
     Inode::set_default_page_resolver(page_cache_resolve_file_page);
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     for (size_t idx = 0U; idx < kMaxPageCacheEntries; ++idx) {
         release_slot(idx);
     }
@@ -94,6 +95,7 @@ int32_t PageCache::find_free_or_evict_slot() noexcept {
 bool PageCache::lookup_and_retain(const Inode* inode, uint64_t page_offset,
                                   uintptr_t& out_paddr) noexcept {
     out_paddr = 0U;
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     const int32_t slot = find_slot(inode, page_offset);
     if (slot < 0) {
         return false;
@@ -157,29 +159,46 @@ int32_t PageCache::get_or_load_page(Inode* inode, uint64_t page_offset, size_t p
         }
     }
 
-    const int32_t slot = find_free_or_evict_slot();
-    if (slot < 0) {
-        Kernel::MM::free_frame(frame_paddr);
-        return kEnomem;
+    uintptr_t redundant_frame = 0U;
+    {
+        const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
+        const int32_t existing = find_slot(inode, aligned_offset);
+        if (existing >= 0) {
+            const PageCacheEntry& entry = m_entries[static_cast<size_t>(existing)];
+            if (entry.valid && entry.paddr != 0U) {
+                Kernel::MM::page_get(entry.paddr);
+                out_paddr = entry.paddr;
+                redundant_frame = frame_paddr;
+            }
+        }
+        if (out_paddr == 0U) {
+            const int32_t slot = find_free_or_evict_slot();
+            if (slot < 0) {
+                redundant_frame = frame_paddr;
+            } else {
+                // Cache holds 1 PFA ref; caller receives 1 retained PFA ref (total 2).
+                Kernel::MM::page_get(frame_paddr);
+                PageCacheEntry& cache_entry = m_entries[static_cast<size_t>(slot)];
+                cache_entry.inode = inode;
+                cache_entry.page_offset = aligned_offset;
+                cache_entry.paddr = frame_paddr;
+                cache_entry.valid = true;
+                out_paddr = frame_paddr;
+            }
+        }
     }
 
-    // Cache holds 1 PFA ref; caller receives 1 retained PFA ref (total 2).
-    Kernel::MM::page_get(frame_paddr);
-
-    PageCacheEntry& cache_entry = m_entries[static_cast<size_t>(slot)];
-    cache_entry.inode = inode;
-    cache_entry.page_offset = aligned_offset;
-    cache_entry.paddr = frame_paddr;
-    cache_entry.valid = true;
-
-    out_paddr = frame_paddr;
-    return kOk;
+    if (redundant_frame != 0U) {
+        Kernel::MM::free_frame(redundant_frame);
+    }
+    return (out_paddr != 0U) ? kOk : kEnomem;
 }
 
 void PageCache::invalidate_inode(const Inode* inode) noexcept {
     if (inode == nullptr) {
         return;
     }
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     for (size_t idx = 0U; idx < kMaxPageCacheEntries; ++idx) {
         if (m_entries[idx].valid && m_entries[idx].inode == inode) {
             release_slot(idx);
@@ -194,6 +213,7 @@ void PageCache::truncate_inode(const Inode* inode, uint64_t new_size, size_t pag
     const uint64_t page_sz_u64 = static_cast<uint64_t>(page_size);
     const uint64_t keep_page_offset = ((new_size + page_sz_u64 - 1ULL) / page_sz_u64) * page_sz_u64;
 
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     for (size_t idx = 0U; idx < kMaxPageCacheEntries; ++idx) {
         const PageCacheEntry& entry = m_entries[idx];
         if (entry.valid && entry.inode == inode && entry.page_offset >= keep_page_offset) {
@@ -206,6 +226,7 @@ size_t PageCache::entry_count_for_inode(const Inode* inode) const noexcept {
     if (inode == nullptr) {
         return 0U;
     }
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     size_t count = 0U;
     for (size_t idx = 0U; idx < kMaxPageCacheEntries; ++idx) {
         if (m_entries[idx].valid && m_entries[idx].inode == inode) {
@@ -216,6 +237,7 @@ size_t PageCache::entry_count_for_inode(const Inode* inode) const noexcept {
 }
 
 size_t PageCache::total_cached_entries() const noexcept {
+    const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
     size_t count = 0U;
     for (size_t idx = 0U; idx < kMaxPageCacheEntries; ++idx) {
         if (m_entries[idx].valid) {

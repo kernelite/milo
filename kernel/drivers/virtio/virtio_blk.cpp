@@ -7,7 +7,7 @@
 #include "mm/AddressSpace.hpp"
 #include "mm/pfa.hpp"
 #include "process/Process.hpp"
-#include "sync/IrqGuard.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -26,6 +26,10 @@
 #endif
 
 namespace Kernel::Drivers::Virtio {
+
+namespace {
+constinit Sync::IrqSpinLock g_virtio_blk_lock{};
+} // namespace
 
 VirtioBlkDevice::~VirtioBlkDevice() noexcept {
     shutdown();
@@ -214,12 +218,16 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
         req.waiter_pid = proc->pid();
     }
 
-    const Sync::IrqGuard irq_guard{};
-
-    while (m_dma_busy) {
+    while (true) {
+        {
+            const Sync::IrqSpinLockGuard guard(g_virtio_blk_lock);
+            if (!m_dma_busy) {
+                m_dma_busy = true;
+                break;
+            }
+        }
         m_dma_waiters.sleep();
     }
-    m_dma_busy = true;
 
     const uintptr_t dma_kva = Kernel::MM::phys_to_virt(m_dma_paddr);
     auto* const hdr = reinterpret_cast<VirtioBlkReqHdr*>(dma_kva + DMA_HDR_OFFSET);
@@ -277,16 +285,22 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
     }
 
     uint16_t head_idx = VRING_INVALID_DESC;
-    if (!m_queue.submit_chain(buffers, desc_count, &head_idx) || head_idx >= VIRTQ_MAX_SIZE) {
-        m_dma_busy = false;
+    bool submitted = false;
+    {
+        const Sync::IrqSpinLockGuard guard(g_virtio_blk_lock);
+        if (m_queue.submit_chain(buffers, desc_count, &head_idx) && head_idx < VIRTQ_MAX_SIZE) {
+            m_in_flight[head_idx] = &req;
+            virtio_wmb();
+            m_slot->transport().notify_queue(0U);
+            submitted = true;
+        } else {
+            m_dma_busy = false;
+        }
+    }
+    if (!submitted) {
         m_dma_waiters.wake_one();
         return -EBUSY;
     }
-
-    m_in_flight[head_idx] = &req;
-
-    virtio_wmb();
-    m_slot->transport().notify_queue(0U);
 
 #if defined(HOST_TEST)
     if (m_host_notify_cb != nullptr) {
@@ -297,7 +311,12 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
     while (!req.completed.load(std::memory_order_acquire)) {
         m_sleep_count.fetch_add(1ULL, std::memory_order_relaxed);
         if (Process::Process::current() != nullptr) {
-            req.wait_queue.sleep();
+            req.wait_queue.sleep_if(
+                [](void* ctx) noexcept -> bool {
+                    return !static_cast<const VirtioBlkRequest*>(ctx)->completed.load(
+                        std::memory_order_acquire);
+                },
+                &req);
         } else {
             // Early boot / shell context without a scheduled process: briefly unmask IRQs
             // so GICv2 delivers the VirtIO SPI through the exception vector without hanging
@@ -317,7 +336,10 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
         std::memcpy(buf, data_kva, byte_len);
     }
 
-    m_dma_busy = false;
+    {
+        const Sync::IrqSpinLockGuard guard(g_virtio_blk_lock);
+        m_dma_busy = false;
+    }
     m_dma_waiters.wake_one();
 
     return translate_status(final_status);
@@ -327,32 +349,44 @@ void VirtioBlkDevice::handle_irq() noexcept {
     if (m_slot == nullptr) {
         return;
     }
-    const uint32_t isr = m_slot->transport().read_interrupt_status();
-    if (isr == 0U) {
-        return;
-    }
-
-    m_slot->transport().ack_interrupt(isr);
-
-    if ((isr & VIRTIO_MMIO_INT_VRING) == 0U) {
-        return;
-    }
-
-    virtio_rmb();
-
-    uint16_t head_idx = VRING_INVALID_DESC;
-    uint32_t written_len = 0U;
-    while (m_queue.pop_used(head_idx, written_len, /*auto_free=*/true)) {
-        if (head_idx < VIRTQ_MAX_SIZE && m_in_flight[head_idx] != nullptr) {
-            VirtioBlkRequest* const req = m_in_flight[head_idx];
-            m_in_flight[head_idx] = nullptr;
-
-            m_irq_completions.fetch_add(1ULL, std::memory_order_relaxed);
-            m_last_woken_pid.store(req->waiter_pid, std::memory_order_relaxed);
-
-            req->completed.store(true, std::memory_order_release);
-            req->wait_queue.wake_one();
+    VirtioBlkRequest* completed_reqs[16]{};
+    size_t completed_count = 0U;
+    {
+        const Sync::IrqSpinLockGuard guard(g_virtio_blk_lock);
+        const uint32_t isr = m_slot->transport().read_interrupt_status();
+        if (isr == 0U) {
+            return;
         }
+
+        m_slot->transport().ack_interrupt(isr);
+
+        if ((isr & VIRTIO_MMIO_INT_VRING) == 0U) {
+            return;
+        }
+
+        virtio_rmb();
+
+        uint16_t head_idx = VRING_INVALID_DESC;
+        uint32_t written_len = 0U;
+        while (m_queue.pop_used(head_idx, written_len, /*auto_free=*/true)) {
+            if (head_idx < VIRTQ_MAX_SIZE && m_in_flight[head_idx] != nullptr) {
+                VirtioBlkRequest* const req = m_in_flight[head_idx];
+                m_in_flight[head_idx] = nullptr;
+
+                m_irq_completions.fetch_add(1ULL, std::memory_order_relaxed);
+                m_last_woken_pid.store(req->waiter_pid, std::memory_order_relaxed);
+
+                req->completed.store(true, std::memory_order_release);
+                if (completed_count < 16U) {
+                    completed_reqs[completed_count++] = req;
+                } else {
+                    req->wait_queue.wake_one();
+                }
+            }
+        }
+    }
+    for (size_t i = 0U; i < completed_count; ++i) {
+        completed_reqs[i]->wait_queue.wake_one();
     }
 }
 

@@ -27,6 +27,7 @@ using IrqHandler = void (*)(uint32_t irq, void* context) noexcept;
 class GicV2 {
   public:
     static void init(uintptr_t gicd_phys_base, uintptr_t gicc_phys_base) noexcept;
+    static void init_secondary_cpu() noexcept;
     static void set_mmio_bases(uintptr_t gicd_virt_base, uintptr_t gicc_virt_base) noexcept;
     static void on_mmu_enabled() noexcept;
     static void reset_handlers() noexcept;
@@ -58,7 +59,10 @@ class GicV2 {
     static bool dispatch_irq(uint32_t irq) noexcept;
 
     [[nodiscard]] static uint32_t acknowledge_irq() noexcept;
+    [[nodiscard]] static uint32_t acknowledge_irq_raw() noexcept;
     static void end_of_interrupt(uint32_t irq) noexcept;
+    static void end_of_interrupt_raw(uint32_t raw_iar) noexcept;
+    static void send_sgi(uint8_t sgi_id, uint8_t target_cpu_mask) noexcept;
 };
 
 } // namespace Kernel::Drivers::IRQ

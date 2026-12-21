@@ -20,6 +20,9 @@ struct MockStats {
     size_t icache_invalidations{0U};
     size_t active_address_spaces{0U};
     size_t mapped_page_count{0U};
+    size_t ipis_sent{0U};
+    uint32_t last_ipi_mask{0U};
+    uint8_t last_ipi_vector{0U};
 };
 
 // Resets all simulated RAM, page tables, console buffers, and failure injection flags.
@@ -33,6 +36,7 @@ using SwitchCallbackFn = void (*)() noexcept;
 void advance_timer_ticks(uint64_t ticks) noexcept;
 void enable_mock_irq_controller(bool enabled) noexcept;
 void set_switch_callback(SwitchCallbackFn cb) noexcept;
+void set_mock_cpu_id(uint32_t cpu_id) noexcept;
 
 // Queries mock telemetry and simulated physical memory.
 MockStats get_mock_stats() noexcept;

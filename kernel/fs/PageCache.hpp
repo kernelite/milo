@@ -4,6 +4,7 @@
 #pragma once
 
 #include "fs/VfsTypes.hpp"
+#include "sync/SpinLock.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -59,6 +60,7 @@ class PageCache final {
     [[nodiscard]] int32_t find_free_or_evict_slot() noexcept;
     void release_slot(size_t slot_idx) noexcept;
 
+    mutable Kernel::Sync::IrqSpinLock m_lock;
     PageCacheEntry m_entries[kMaxPageCacheEntries]{};
     size_t m_evict_cursor{0U};
 };
