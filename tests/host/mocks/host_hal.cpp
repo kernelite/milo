@@ -296,7 +296,7 @@ class HostCpuControl final : public HAL::CpuControl {
 
     static void set_thread_cpu_id(uint32_t cpu_id) noexcept { tls_cpu_id = cpu_id; }
 
-    void reset() noexcept {
+    static void reset() noexcept {
         tls_irq_enabled = false;
         tls_cpu_id = 0U;
         tls_per_cpu_ptr = 0U;
@@ -883,7 +883,7 @@ void reset_host_hal() noexcept {
     g_map_calls_remaining = static_cast<size_t>(-1);
     g_stats = MockStats{};
     g_console.reset();
-    g_cpu.reset();
+    HostCpuControl::reset();
 }
 
 void set_fail_create_root(bool should_fail) noexcept {
