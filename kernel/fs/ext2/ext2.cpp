@@ -3,6 +3,9 @@
 
 #include "fs/ext2/ext2.hpp"
 
+#include "hal/platform.hpp"
+#include "sync/Mutex.hpp"
+#include "time/Duration.hpp"
 #include "uapi/fs.hpp"
 
 #include <cstring>
@@ -86,6 +89,7 @@ class Ext2Filesystem final {
     Ext2Filesystem& operator=(Ext2Filesystem&&) = delete;
 
     [[nodiscard]] bool is_active() const noexcept { return m_active; }
+    [[nodiscard]] Kernel::Sync::Mutex& lock() noexcept { return m_fs_lock; }
     [[nodiscard]] bool is_ext4() const noexcept { return m_is_ext4; }
     [[nodiscard]] bool has_extents() const noexcept { return m_has_extents; }
     [[nodiscard]] bool is_64bit() const noexcept { return m_is_64bit; }
@@ -1927,6 +1931,7 @@ class Ext2Filesystem final {
     bool m_sb_dirty{false};
     bool m_bgdt_dirty{false};
     bool m_active{false};
+    Kernel::Sync::Mutex m_fs_lock;
 };
 
 Ext2Filesystem g_ext2_fs[kMaxExt2Mounts]{};
@@ -2009,6 +2014,13 @@ const FileOperations kExt2FileOps{
     .poll = nullptr,
 };
 
+[[nodiscard]] uint32_t ext2_now_secs() noexcept {
+    const uint64_t freq = HAL::Platform::timer_frequency_hz();
+    const uint64_t ticks = HAL::Platform::timer_counter_ticks();
+    const uint64_t mono_ns = (freq > 0ULL) ? ((ticks / freq) * 1000000000ULL) : 0ULL;
+    return Kernel::Time::wall_time_secs(mono_ns);
+}
+
 [[nodiscard]] RefPtr<Inode> load_vfs_inode(Superblock* sb, uint32_t ino) noexcept {
     auto* const fs = get_ext2_fs(sb);
     if (fs == nullptr) {
@@ -2029,6 +2041,9 @@ const FileOperations kExt2FileOps{
     inode->set_gid(disk.i_gid);
     inode->set_size(Ext2Filesystem::inode_get_size(disk));
     inode->set_nlink(disk.i_links_count);
+    inode->set_atime_ns(static_cast<uint64_t>(disk.i_atime) * 1000000000ULL);
+    inode->set_mtime_ns(static_cast<uint64_t>(disk.i_mtime) * 1000000000ULL);
+    inode->set_ctime_ns(static_cast<uint64_t>(disk.i_ctime) * 1000000000ULL);
     inode->set_i_ops(&kExt2InodeOps);
     inode->set_f_ops(&kExt2FileOps);
     return inode;
@@ -2039,6 +2054,7 @@ int32_t ext2_sync_fs(Superblock* sb) noexcept {
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     return fs->sync_metadata();
 }
 
@@ -2047,6 +2063,7 @@ int32_t ext2_statfs(Superblock* sb, VfsStatfs* out) noexcept {
     if (fs == nullptr || out == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     const Ext2Superblock& esb = fs->superblock();
     const uint64_t bfree = fs->total_free_blocks();
     const uint64_t rblocks = fs->total_r_blocks();
@@ -2093,6 +2110,7 @@ int32_t ext2_lookup(Inode* dir, Dentry* target) noexcept {
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
 
     const auto dir_ino = static_cast<uint32_t>(dir->get_ino());
     Ext2DiskInode dir_disk{};
@@ -2123,6 +2141,7 @@ int32_t ext2_create(Inode* dir, Dentry* target, uint32_t mode) noexcept {
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     const auto dir_ino = static_cast<uint32_t>(dir->get_ino());
     const uint32_t pref_grp = fs->preferred_group_for_ino(dir_ino);
 
@@ -2133,8 +2152,12 @@ int32_t ext2_create(Inode* dir, Dentry* target, uint32_t mode) noexcept {
     }
 
     Ext2DiskInode new_disk{};
+    const uint32_t now = ext2_now_secs();
     new_disk.i_mode = static_cast<uint16_t>(kModeReg | (mode & 07777U));
     new_disk.i_links_count = 1U;
+    new_disk.i_atime = now;
+    new_disk.i_ctime = now;
+    new_disk.i_mtime = now;
     fs->init_inode_extents(new_disk);
     rc = fs->write_disk_inode(new_ino, new_disk, true);
     if (rc != kOk) {
@@ -2172,6 +2195,7 @@ int32_t ext2_mknod(Inode* dir, Dentry* target, uint32_t mode, uint64_t /*rdev*/)
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     const auto dir_ino = static_cast<uint32_t>(dir->get_ino());
     const uint32_t pref_grp = fs->preferred_group_for_ino(dir_ino);
 
@@ -2185,8 +2209,12 @@ int32_t ext2_mknod(Inode* dir, Dentry* target, uint32_t mode, uint64_t /*rdev*/)
     const uint32_t full_mode = node_type | (mode & 07777U);
 
     Ext2DiskInode new_disk{};
+    const uint32_t now = ext2_now_secs();
     new_disk.i_mode = static_cast<uint16_t>(full_mode);
     new_disk.i_links_count = 1U;
+    new_disk.i_atime = now;
+    new_disk.i_ctime = now;
+    new_disk.i_mtime = now;
     rc = fs->write_disk_inode(new_ino, new_disk);
     if (rc != kOk) {
         (void)fs->free_inode(new_ino, false);
@@ -2224,6 +2252,7 @@ int32_t ext2_symlink(Inode* dir, Dentry* target, StringView symname) noexcept {
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     if (symname.size() > fs->block_size()) {
         return kEnametoolong;
     }
@@ -2237,9 +2266,13 @@ int32_t ext2_symlink(Inode* dir, Dentry* target, StringView symname) noexcept {
     }
 
     Ext2DiskInode new_disk{};
+    const uint32_t now = ext2_now_secs();
     new_disk.i_mode = static_cast<uint16_t>(kModeLnk | 0777U);
     new_disk.i_links_count = 1U;
     new_disk.i_size = static_cast<uint32_t>(symname.size());
+    new_disk.i_atime = now;
+    new_disk.i_ctime = now;
+    new_disk.i_mtime = now;
 
     if (symname.size() <= sizeof(new_disk.i_block)) {
         std::memcpy(new_disk.i_block, symname.data(), symname.size());
@@ -2301,6 +2334,7 @@ int32_t ext2_readlink(Inode* inode, char* buf, size_t buf_size, size_t* out_len)
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     Ext2DiskInode disk{};
     const int32_t rc = fs->read_disk_inode(static_cast<uint32_t>(inode->get_ino()), disk);
     if (rc != kOk) {
@@ -2345,6 +2379,7 @@ int32_t ext2_link(Dentry* old_dentry, Inode* dir, Dentry* new_dentry) noexcept {
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
 
     const auto old_ino = static_cast<uint32_t>(old_inode->get_ino());
     Ext2DiskInode old_disk{};
@@ -2390,6 +2425,7 @@ int32_t ext2_mkdir(Inode* dir, Dentry* target, uint32_t mode) noexcept {
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     const auto parent_ino = static_cast<uint32_t>(dir->get_ino());
     const uint32_t pref_grp = fs->preferred_group_for_ino(parent_ino);
 
@@ -2401,9 +2437,13 @@ int32_t ext2_mkdir(Inode* dir, Dentry* target, uint32_t mode) noexcept {
 
     const uint32_t blk_sz = fs->block_size();
     Ext2DiskInode new_disk{};
+    const uint32_t now = ext2_now_secs();
     new_disk.i_mode = static_cast<uint16_t>(kModeDir | (mode & 07777U));
     new_disk.i_size = blk_sz;
     new_disk.i_links_count = 2U;
+    new_disk.i_atime = now;
+    new_disk.i_ctime = now;
+    new_disk.i_mtime = now;
     fs->init_inode_extents(new_disk);
 
     uint64_t dir_blk = 0U;
@@ -2489,6 +2529,7 @@ int32_t ext2_unlink(Inode* dir, Dentry* target) noexcept {
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     const auto dir_ino = static_cast<uint32_t>(dir->get_ino());
 
     Ext2DiskInode dir_disk{};
@@ -2525,6 +2566,7 @@ int32_t ext2_rmdir(Inode* dir, Dentry* target) noexcept {
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     const auto parent_ino = static_cast<uint32_t>(dir->get_ino());
     Inode* const child_vfs = target->get_inode();
     const auto child_ino = static_cast<uint32_t>(child_vfs->get_ino());
@@ -2579,6 +2621,7 @@ int32_t ext2_rename(Inode* old_dir, Dentry* old_dentry, Inode* new_dir,
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     const auto old_dir_ino = static_cast<uint32_t>(old_dir->get_ino());
     const auto new_dir_ino = static_cast<uint32_t>(new_dir->get_ino());
     Inode* const src_vfs = old_dentry->get_inode();
@@ -2680,6 +2723,7 @@ int32_t ext2_truncate(Inode* inode, uint64_t new_size) noexcept {
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     if (inode->is_dir()) {
         return kEisdir;
     }
@@ -2741,6 +2785,7 @@ int32_t ext2_fallocate(Inode* inode, uint32_t mode, uint64_t offset, uint64_t le
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     if (len == 0U || offset > UINT32_MAX || len > (UINT32_MAX - offset)) {
         return kEnospc;
     }
@@ -2798,6 +2843,7 @@ int64_t ext2_read(File* file, void* buf, size_t count, uint64_t* offset) noexcep
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     if (inode->is_dir()) {
         return kEisdir;
     }
@@ -2892,6 +2938,7 @@ int64_t ext2_write(File* file, const void* buf, size_t count, uint64_t* offset) 
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     if (inode->is_dir()) {
         return kEisdir;
     }
@@ -2978,6 +3025,7 @@ int32_t ext2_fsync(File* file, int32_t /*datasync*/) noexcept {
     if (fs == nullptr) {
         return kEbadf;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
     return fs->sync_metadata();
 }
 
@@ -2989,6 +3037,7 @@ int32_t ext2_readdir(File* file, DirEntryInfo* out_entry) noexcept {
     if (fs == nullptr) {
         return kEinval;
     }
+    const Kernel::Sync::MutexGuard fs_guard(fs->lock());
 
     const auto dir_ino = static_cast<uint32_t>(file->get_inode()->get_ino());
     Ext2DiskInode dir_disk{};

@@ -226,7 +226,12 @@ int VirtioBlkDevice::submit_chunk(uint32_t type, uint64_t lba, void* buf,
                 break;
             }
         }
-        m_dma_waiters.sleep();
+        m_dma_waiters.sleep_if(
+            [](void* ctx) noexcept -> bool {
+                const Sync::IrqSpinLockGuard guard(g_virtio_blk_lock);
+                return static_cast<VirtioBlkDevice*>(ctx)->m_dma_busy;
+            },
+            this);
     }
 
     const uintptr_t dma_kva = Kernel::MM::phys_to_virt(m_dma_paddr);

@@ -153,7 +153,7 @@ Result<uintptr_t, StackBuilderError> UserStackBuilder::build_abi_layout(
         return StackBuilderError::NullArgument;
     }
 
-    constexpr size_t MAX_ABI_ENTRIES = 64U;
+    constexpr size_t MAX_ABI_ENTRIES = 512U;
 
     size_t envc = 0U;
     if (envp != nullptr) {

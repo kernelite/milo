@@ -220,4 +220,15 @@ TEST_CASE("Duration conversions, ticks, timespec, and overflow guards", "[time][
     CHECK(out.nanoseconds() == 3000000250ULL);
 }
 
+TEST_CASE("Wall-clock epoch and wall_time_ns helpers", "[time][duration]") {
+    CHECK(Kernel::Time::DEFAULT_WALL_EPOCH_SECS == 1767225600ULL);
+    volatile uint64_t mono0 = 0ULL;
+    volatile uint64_t mono1 = 2500000000ULL;
+    const uint64_t ns0 = Kernel::Time::wall_time_ns(mono0);
+    const uint64_t ns1 = Kernel::Time::wall_time_ns(mono1);
+    CHECK(ns0 == Kernel::Time::DEFAULT_WALL_EPOCH_SECS * Duration::NS_PER_SEC);
+    CHECK(ns1 == ns0 + 2500000000ULL);
+    CHECK(Kernel::Time::wall_time_secs(mono1) == Kernel::Time::DEFAULT_WALL_EPOCH_SECS + 2U);
+}
+
 } // namespace

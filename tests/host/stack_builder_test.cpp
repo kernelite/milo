@@ -55,16 +55,16 @@ TEST_CASE("UserStackBuilder allocates, zeroes, and maps RW+NX user pages", "[sta
     REQUIRE(as_res.is_ok());
     auto address_space = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
 
-    SECTION("Default 64 KiB stack maps 16 RW non-executable pages") {
+    SECTION("Default 256 KiB stack maps 64 RW non-executable pages") {
         auto stack_res = Kernel::Process::UserStackBuilder::create_and_map(address_space);
         REQUIRE(stack_res.is_ok());
 
         const Kernel::Process::UserStack stack = stack_res.value();
         CHECK(stack.virt_top == Kernel::Process::DEFAULT_USER_STACK_TOP);
         CHECK(stack.size == Kernel::Process::DEFAULT_USER_STACK_SIZE);
-        CHECK(stack.num_pages == 16U);
+        CHECK(stack.num_pages == 64U);
         CHECK(stack.virt_base == stack.virt_top - stack.size);
-        CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free - 16U);
+        CHECK(Kernel::MM::pfa_free_pages_count() == baseline_free - 64U);
 
         for (size_t page_idx = 0U; page_idx < stack.num_pages; ++page_idx) {
             const uintptr_t vaddr = stack.virt_base + (page_idx * HostTest::SIM_PAGE_SIZE);

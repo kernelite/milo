@@ -8,6 +8,7 @@
 #include "mm/AddressSpace.hpp"
 #include "mm/heap.hpp"
 #include "mm/pfa.hpp"
+#include "time/Duration.hpp"
 #include "uapi/fs.hpp"
 
 #include <cstring>
@@ -156,11 +157,12 @@ uint64_t g_next_tmpfs_ino = 2ULL;
     const uint64_t freq = HAL::Platform::timer_frequency_hz();
     const uint64_t ticks = HAL::Platform::timer_counter_ticks();
     if (freq == 0ULL) {
-        return 0ULL;
+        return Kernel::Time::wall_time_ns(0ULL);
     }
     const uint64_t secs = ticks / freq;
     const uint64_t rem = ticks % freq;
-    return (secs * 1000000000ULL) + ((rem * 1000000000ULL) / freq);
+    const uint64_t mono_ns = (secs * 1000000000ULL) + ((rem * 1000000000ULL) / freq);
+    return Kernel::Time::wall_time_ns(mono_ns);
 }
 
 [[nodiscard]] TmpfsNode* alloc_tmpfs_node() noexcept {

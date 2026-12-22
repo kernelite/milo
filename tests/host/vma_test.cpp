@@ -182,7 +182,7 @@ TEST_CASE("sys_mmap, sys_munmap, and sys_mprotect support file-backed and anonym
     auto as_res = Kernel::MM::AddressSpace::create();
     REQUIRE(as_res.is_ok());
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
-    proc->set_mmap_next_vaddr(0x3FFE0000ULL);
+    proc->set_mmap_next_vaddr(0x3F000000ULL);
 
     Kernel::Process::Process* const prev_proc = Kernel::Process::Process::current();
     Kernel::Process::Process::set_current(proc);
@@ -254,7 +254,7 @@ TEST_CASE("sys_mmap edge cases: closing fd, MAP_FIXED overwrite, overflow, and l
     auto as_res = Kernel::MM::AddressSpace::create();
     REQUIRE(as_res.is_ok());
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
-    proc->set_mmap_next_vaddr(0x3FFE0000ULL);
+    proc->set_mmap_next_vaddr(0x3F000000ULL);
 
     Kernel::Process::Process* const prev_proc = Kernel::Process::Process::current();
     Kernel::Process::Process::set_current(proc);
@@ -352,7 +352,7 @@ TEST_CASE("sys_mmap all three edge cases: close after mmap, MAP_FIXED overwrite,
     auto as_res = Kernel::MM::AddressSpace::create();
     REQUIRE(as_res.is_ok());
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
-    proc->set_mmap_next_vaddr(0x3FFE0000ULL);
+    proc->set_mmap_next_vaddr(0x3F000000ULL);
 
     Kernel::Process::Process* const prev_proc = Kernel::Process::Process::current();
     Kernel::Process::Process::set_current(proc);
@@ -430,7 +430,7 @@ TEST_CASE("sys_mmap, sys_munmap, and sys_mprotect lifecycle, permissions, and fi
     auto as_res = Kernel::MM::AddressSpace::create();
     REQUIRE(as_res.is_ok());
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
-    proc->set_mmap_next_vaddr(0x3FFE0000ULL);
+    proc->set_mmap_next_vaddr(0x3F000000ULL);
 
     Kernel::Process::Process* const prev_proc = Kernel::Process::Process::current();
     Kernel::Process::Process::set_current(proc);
@@ -587,7 +587,7 @@ TEST_CASE("sys_mmap/mprotect/munmap multi-VMA spans, open vs alloc file refs, an
     auto as_res = Kernel::MM::AddressSpace::create();
     REQUIRE(as_res.is_ok());
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
-    proc->set_mmap_next_vaddr(0x3FFDC000ULL);
+    proc->set_mmap_next_vaddr(0x3F000000ULL);
 
     Kernel::Process::Process* const prev_proc = Kernel::Process::Process::current();
     Kernel::Process::Process::set_current(proc);
