@@ -30,7 +30,7 @@ constexpr uint16_t ELF_MACHINE_AARCH64 = 183U;
 constexpr uintptr_t AARCH64_USER_VA_LIMIT = 0x0000008000000000ULL;
 constexpr uintptr_t AARCH64_USER_STACK_TOP = 0x000000003FFF0000ULL;
 constexpr uintptr_t AARCH64_USER_BRK_BASE = 0x0000000010000000ULL;
-constexpr uintptr_t AARCH64_USER_MMAP_BASE = 0x000000003FFE0000ULL;
+constexpr uintptr_t AARCH64_USER_MMAP_BASE = 0x000000003F000000ULL;
 constexpr uint64_t MOCK_COW_BIT = 1ULL << 63U;
 
 alignas(Arch::AArch64::PAGE_SIZE) uint8_t g_sim_ram[HostTest::SIM_RAM_SIZE]{};

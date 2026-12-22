@@ -30,8 +30,9 @@ using namespace Kernel::UAPI;
 
 // Internal syscall buffer & arena limits
 constexpr size_t EXEC_MAX_PATH_LEN = 256U;
-constexpr size_t EXEC_MAX_ARGS = 64U;
-constexpr size_t EXEC_MAX_ENVS = 64U;
+constexpr size_t EXEC_MAX_ARGS = 512U;
+constexpr size_t EXEC_MAX_ENVS = 512U;
+constexpr size_t EXEC_SCRATCH_PAGES = 32U;
 
 constexpr uintptr_t MMAP_ARENA_FLOOR = 0x0000000020000000ULL;
 
