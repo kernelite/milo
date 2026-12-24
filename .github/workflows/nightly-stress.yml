@@ -37,6 +37,9 @@ jobs:
       - name: Build AArch64 kernel and initrd
         run: make -j"$(nproc)" all setup-busybox disk.img
 
+      - name: Run 15-minute full-subsystem stress suite
+        run: bash scripts/stress-milo-15m.sh
+
       - name: Run QEMU EL0 soak stress loop
         run: |
           bash scripts/stress_harness.sh \

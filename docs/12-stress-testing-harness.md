@@ -15,6 +15,7 @@ Milo's staged stress-testing workflow combines an in-repo static `aarch64-linux-
 | **Stage 1b — Debian `stress-ng` (Optional)** | Stage unmodified Debian `arm64` `stress-ng` and `make` into a rootfs when testing external glibc binaries. | `bash scripts/setup_debian_stress.sh build/debian-stress-debs build/debian-stress-rootfs` |
 | **Stage 2 — Parallel Build Workload** | Stress parallel `make -j` compilation alongside multi-worker `fork`/`mmap`/`_exit` EL0 lifecycle waves. | `make stress-build` or `bash scripts/stress_harness.sh --stage build --jobs "$(nproc)"` |
 | **Stage 3 — Soak Loop & Log Capture** | Loop full EL0 stress suites with per-run timeouts, panic detection, and structured triage logs. | `make stress-soak` or `bash scripts/stress_harness.sh --stage soak --iterations 5 --timeout 90` |
+| **Stage 4 — 15-Minute Full-Subsystem Suite (#534)** | Time-bounded (`timeout -k 15s <budget>`) suite replacing all native GCC build runs: `boot lazy_mm` gate, VM, process/sched/IPC/SMP, VFS/block/clock, out-of-tree mini C compiler proxy (`-j1`/`-j4`), Wayland/net/device liveness, and pre/post leak gate. | `make stress-15m` or `bash scripts/stress-milo-15m.sh` (`--quick` for fast smoke) |
 
 ## 2. Structured Log Output
 
