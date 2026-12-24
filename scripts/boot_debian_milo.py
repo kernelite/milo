@@ -106,14 +106,25 @@ def main() -> int:
             return 124
 
         if args.smoke:
+            wayland_check = "" if args.no_compositor else "test -S /run/user/0/wayland-0 && echo MILO_WL_OK && "
             os.write(
                 master,
-                b"echo DEBIAN_MILO_WRITE_TEST > /root/.milo_smoke_test && "
-                b"cat /root/.milo_smoke_test && rm -f /root/.milo_smoke_test && "
-                b"echo DEBIAN_MILO_BOOT_OK; exit\n",
+                (
+                    f"{wayland_check}"
+                    "echo DEBIAN_MILO_WRITE_TEST > /root/.milo_smoke_test && "
+                    "cp /root/.milo_smoke_test /root/.milo_smoke_copy && "
+                    "cat /root/.milo_smoke_copy && "
+                    "rm -f /root/.milo_smoke_test /root/.milo_smoke_copy && "
+                    "echo MILO_COREUTILS_OK && "
+                    "dpkg --force-depends -i /var/cache/apt/archives/hello_arm64.deb && "
+                    "hello && "
+                    "dpkg --force-depends -r hello && "
+                    "echo MILO_DPKG_OK && "
+                    "echo DEBIAN_MILO_BOOT_OK; exit\n"
+                ).encode("utf-8"),
             )
             smoke_buf = bytearray()
-            smoke_deadline = time.time() + 15.0
+            smoke_deadline = time.time() + 90.0
             while time.time() < smoke_deadline:
                 r, _, _ = select.select([master], [], [], 0.25)
                 if not r:
@@ -129,7 +140,10 @@ def main() -> int:
                     break
             full = (buf + smoke_buf).decode("utf-8", errors="replace")
             sys.stdout.write(full)
-            if "DEBIAN_MILO_BOOT_OK" not in full or "PANIC" in full:
+            required = ["DEBIAN_MILO_BOOT_OK", "MILO_COREUTILS_OK", "MILO_DPKG_OK", "Hello, world!"]
+            if not args.no_compositor:
+                required.append("MILO_WL_OK")
+            if "PANIC" in full or any(tok not in full for tok in required):
                 return 1
             return 0
 
