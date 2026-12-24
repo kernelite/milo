@@ -18,6 +18,7 @@ This document summarizes Milo's verified Debian `arm64` (`glibc`) userland compa
 | **Coreutils** | `ls`, `cp`, `mv`, `mkdir`, `stat`, `cat`, `rm`, `mount`, `umount` across `tmpfs`, `ext4`, `vfat` | `make verify-qemu` (`debian-bash`, `ext4`, `vfat`) |
 | **Wayland & Graphics** | `wayland-info`, `weston-simple-shm`, `weston-simple-damage` against `/bin/wl_compositor` | `make verify-wayland-abi` |
 | **Linker Diagnostics** | `LD_TRACE_LOADED_OBJECTS=1 /bin/bash`, `/lib/ld-linux-aarch64.so.1 --list` | `make verify-qemu` (`debian-bash`) |
+| **Package Management (`dpkg` / `apt`)** | Unmodified Debian Bookworm `arm64` `dpkg -i/-l/-r` (`hello`, `zlib1g`, `libgcc-s1`) and `apt-get update` HTTP/DNS over VirtIO-Net | `make setup-debian-milo-disk && make run-debian-milo` |
 
 ### `glibc` Runtime Coverage (`/bin/glibc_abi_test`)
 
@@ -46,3 +47,31 @@ This document summarizes Milo's verified Debian `arm64` (`glibc`) userland compa
 - **Read-only `rootfs`**: `mkdir` on `/` (`rootfs`) returns `-ENOSYS` (`Function not implemented`). Create directories inside mounted `tmpfs`, `ext2`/`ext4`, or `vfat` filesystems directly (avoid `mkdir -p` walking `/` parent entries).
 - **`/usr/bin/ldd` wrapper**: Not staged in `debian-bash.cpio`; use `LD_TRACE_LOADED_OBJECTS=1 <bin>` or `/lib/ld-linux-aarch64.so.1 --list <bin>`.
 - **Specialized hardware drivers**: Only QEMU `virt` devices (`PL011`, `GICv2`, `fw_cfg`/`ramfb`, `VirtIO-MMIO` blk/net/gpu/input) are supported.
+
+---
+
+## Package Management (`apt-get` Online & Offline Fallback)
+
+### Online (`apt-get update` over VirtIO-Net)
+Tested inside Debian/Milo (`build/debian-milo.img`) with QEMU user-mode networking (`-netdev user,id=net0`, `nameserver 10.0.2.3`, `deb [trusted=yes] http://deb.debian.org/debian bookworm main`):
+
+- **Working:** DNS resolution (`deb.debian.org`), TCP connection, and HTTP/1.1 downloads (`HTTP/1.1 200 OK`) work end-to-end:
+  - `Get:1 http://deb.debian.org/debian bookworm InRelease [151 kB]` (completed at ~`22.8 kB/s`).
+  - `Get:2 http://deb.debian.org/debian bookworm/main arm64 Packages [8689 kB]` (streamed at ~`28.1 kB/s`).
+- **Known limitations:**
+  - `InRelease` reports `Ign:1` when `gpgv` is not installed (`[trusted=yes]` is configured in `/etc/apt/sources.list`).
+  - Downloading the full `8.7 MiB` `Packages` index at ~`28 kB/s` under QEMU TCG takes ~5 minutes (timed out in the 120s automated probe at 2% of `Packages`).
+
+### Offline Local `.deb` Fallback (Deterministic)
+For fast, reproducible package installs without waiting on `Packages` index downloads, stage unmodified Debian Bookworm `arm64` `.deb` archives under `/var/cache/apt/archives/` (done automatically by `make setup-debian-milo-disk` for `hello`, `libgcc-s1`, and `zlib1g`):
+
+```bash
+dpkg --force-depends -i /var/cache/apt/archives/hello_arm64.deb
+dpkg --force-depends -i /var/cache/apt/archives/zlib1g_arm64.deb
+dpkg --force-depends -i /var/cache/apt/archives/libgcc-s1_arm64.deb
+dpkg -l hello zlib1g libgcc-s1
+hello
+dpkg --force-depends -r hello
+```
+
+`enter-debian` exports `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` (so `dpkg` finds `ldconfig` and `start-stop-daemon`), `PAGER=cat`, and flushes dirty buffers with `sync` on exit (`e2fsck -fn build/debian-milo.img` reports zero errors).

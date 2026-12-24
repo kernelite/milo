@@ -184,6 +184,8 @@ fi
 
 ENV_ARGS=(
     HOME=/root
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PAGER=cat
     LC_ALL=C.UTF-8
     LANG=C.UTF-8
     LANGUAGE=en_US:en

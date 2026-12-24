@@ -78,6 +78,16 @@ for pkg in "${MILO_BASE_PKGS[@]}"; do
     debian_fetch_deb "${DEBS_DIR}" "${pkg}" "DEBIAN-MILO"
 done
 
+# Stage unmodified .deb archives for offline dpkg -i/-l/-r verification (#547).
+OFFLINE_DEBS=(
+    "hello"
+    "libgcc-s1"
+    "zlib1g"
+)
+for pkg in "${OFFLINE_DEBS[@]}"; do
+    debian_fetch_deb "${DEBS_DIR}" "${pkg}" "DEBIAN-MILO"
+done
+
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "${STAGE_DIR}"' EXIT
 
@@ -124,6 +134,11 @@ printf "root:x:0:0:root:/root:/bin/bash\n_apt:x:100:65534::/nonexistent:/usr/sbi
 printf "root:x:0:\nnogroup:x:65534:\n" > "${STAGE_DIR}/etc/group"
 : > "${STAGE_DIR}/var/lib/dpkg/status"
 : > "${STAGE_DIR}/var/lib/dpkg/available"
+
+for pkg in "${OFFLINE_DEBS[@]}"; do
+    cp "${DEBS_DIR}/${pkg}_${DEBIAN_ARCH}.deb" \
+       "${STAGE_DIR}/var/cache/apt/archives/${pkg}_${DEBIAN_ARCH}.deb"
+done
 
 if [ ! -e "${STAGE_DIR}/bin/sh" ] && [ -e "${STAGE_DIR}/bin/dash" ]; then
     ln -sf dash "${STAGE_DIR}/bin/sh"
