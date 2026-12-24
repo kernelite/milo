@@ -54,6 +54,19 @@ mkdir /sys/fs/cgroup/system.slice
 
 ---
 
-## 3. Keeping Existing Boot Paths Working
+## 3. Live `systemd` Runtime Probe Results (#570)
+
+Probed unmodified Debian Bookworm `arm64` `systemd` (`252.39-1~deb12u2`, staged with its runtime shared libraries) inside Debian/Milo QEMU (`enter-debian --no-compositor`):
+
+- **`/lib/systemd/systemd --version`** → **`RC_VER=0`**:
+  - Output: `systemd 252 (252.39-1~deb12u2) ... +PAM +AUDIT +SELINUX +APPARMOR +IMA +SMACK +SECCOMP +GCRYPT -GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 -IDN +IPTC +KMOD +LIBCRYPTSETUP +LIBFDISK +PCRE2 -PWQUALITY +P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD -BPF_FRAMEWORK -XKBCOMMON +UTMP +SYSVINIT default-hierarchy=unified`
+  - All shared libraries loaded and executed with zero crashes or missing symbols.
+- **`/lib/systemd/systemd --test --system --log-level=info`** → **`RC_TEST=1`**: `Don't run test mode as root.` (expected upstream `systemd` guard).
+- **`/lib/systemd/systemd --system --log-level=info --log-target=console`** → **`RC_SYS=1`**: `Can't run system mode unless PID 1.` (expected upstream guard — confirms the next milestone is true PID 1 `execve` handoff rather than running under `milo-bash` / `enter-debian`).
+- **`/lib/systemd/systemd-udevd`** is packaged in the separate `udev` `.deb` (not `systemd`).
+
+---
+
+## 4. Keeping Existing Boot Paths Working
 
 The existing `make run`, `milo>` kernel shell, and `make run-debian-milo` (`enter-debian` → `/bin/bash`) boot paths remain unchanged and continue to pass all smoke and regression gates throughout the transition toward a full desktop PID 1.
