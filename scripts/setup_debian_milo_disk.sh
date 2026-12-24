@@ -83,13 +83,47 @@ trap 'rm -rf "${STAGE_DIR}"' EXIT
 
 debian_extract_debs "${DEBS_DIR}" "${STAGE_DIR}" "${MILO_BASE_PKGS[@]}"
 
-# Ensure core mountpoints and /bin/sh exist.
+# Ensure core mountpoints, runtime directories, dpkg/apt state, and /bin/sh exist.
 mkdir -p "${STAGE_DIR}/dev" \
          "${STAGE_DIR}/dev/shm" \
          "${STAGE_DIR}/proc" \
          "${STAGE_DIR}/sys" \
          "${STAGE_DIR}/tmp" \
-         "${STAGE_DIR}/run"
+         "${STAGE_DIR}/run/user/0" \
+         "${STAGE_DIR}/root" \
+         "${STAGE_DIR}/etc/apt/apt.conf.d" \
+         "${STAGE_DIR}/etc/apt/sources.list.d" \
+         "${STAGE_DIR}/var/lib/dpkg/updates" \
+         "${STAGE_DIR}/var/lib/dpkg/info" \
+         "${STAGE_DIR}/var/lib/dpkg/triggers" \
+         "${STAGE_DIR}/var/lib/apt/lists/partial" \
+         "${STAGE_DIR}/var/cache/apt/archives/partial"
+
+chmod 1777 "${STAGE_DIR}/tmp" "${STAGE_DIR}/dev/shm"
+
+cat > "${STAGE_DIR}/etc/apt/sources.list" <<EOF
+deb [trusted=yes] http://deb.debian.org/debian ${DEBIAN_SUITE} main
+EOF
+
+cat > "${STAGE_DIR}/etc/apt/apt.conf.d/99milo" <<EOF
+APT::Architecture "${DEBIAN_ARCH}";
+APT::Architectures { "${DEBIAN_ARCH}"; };
+APT::Sandbox::User "root";
+Acquire::AllowInsecureRepositories "true";
+Acquire::AllowDowngradeToInsecureRepositories "true";
+Acquire::Check-Valid-Until "false";
+Acquire::Check-Date "false";
+Acquire::Languages "none";
+Acquire::GzipIndexes "true";
+EOF
+
+printf "milo\n" > "${STAGE_DIR}/etc/hostname"
+printf "127.0.0.1 localhost milo\n::1 localhost\n" > "${STAGE_DIR}/etc/hosts"
+printf "nameserver 10.0.2.3\n" > "${STAGE_DIR}/etc/resolv.conf"
+printf "root:x:0:0:root:/root:/bin/bash\n_apt:x:100:65534::/nonexistent:/usr/sbin/nologin\n" > "${STAGE_DIR}/etc/passwd"
+printf "root:x:0:\nnogroup:x:65534:\n" > "${STAGE_DIR}/etc/group"
+: > "${STAGE_DIR}/var/lib/dpkg/status"
+: > "${STAGE_DIR}/var/lib/dpkg/available"
 
 if [ ! -e "${STAGE_DIR}/bin/sh" ] && [ -e "${STAGE_DIR}/bin/dash" ]; then
     ln -sf dash "${STAGE_DIR}/bin/sh"
@@ -100,4 +134,5 @@ mkdir -p "$(dirname "${OUT_IMG}")"
 # Disable metadata_csum until ext4 CRC32C support (#551) lands in kernel/fs/ext2.
 mkfs.ext4 -F -q -O ^metadata_csum -d "${STAGE_DIR}" "${OUT_IMG}.tmp" "${SIZE_MB}M"
 mv -f "${OUT_IMG}.tmp" "${OUT_IMG}"
+e2fsck -fn "${OUT_IMG}"
 echo "[DEBIAN-MILO] Built ${OUT_IMG} (${SIZE_MB} MiB ext4 from unmodified Debian ${DEBIAN_SUITE}/${DEBIAN_ARCH} .debs)"
