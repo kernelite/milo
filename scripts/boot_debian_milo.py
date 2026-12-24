@@ -106,7 +106,12 @@ def main() -> int:
             return 124
 
         if args.smoke:
-            os.write(master, b"echo DEBIAN_MILO_BOOT_OK; sync; exit\n")
+            os.write(
+                master,
+                b"echo DEBIAN_MILO_WRITE_TEST > /root/.milo_smoke_test && "
+                b"cat /root/.milo_smoke_test && rm -f /root/.milo_smoke_test && "
+                b"echo DEBIAN_MILO_BOOT_OK; exit\n",
+            )
             smoke_buf = bytearray()
             smoke_deadline = time.time() + 15.0
             while time.time() < smoke_deadline:
