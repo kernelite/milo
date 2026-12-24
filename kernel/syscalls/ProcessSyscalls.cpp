@@ -656,7 +656,14 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
     auto loaded = static_cast<Kernel::Loader::LoadedElf&&>(load_res.value());
     const auto platform = HAL::get_platform_info();
     const uintptr_t main_entry_point = loaded.entry_point;
-    const uintptr_t new_brk = (loaded.max_vaddr != 0U) ? loaded.max_vaddr : platform.user_brk_base;
+    // Place dynamic-ELF brk at 0x100000000 (4 GiB contiguous arena up to 0x200000000),
+    // avoiding the 0x09000000 UART0 guard, 0x20000000 lower mmap arena, and 0x80000000 high mmap
+    // arena.
+    constexpr uintptr_t kDynamicBrkBase = 0x0000000100000000ULL;
+    uintptr_t new_brk = (loaded.max_vaddr != 0U) ? loaded.max_vaddr : platform.user_brk_base;
+    if (has_pt_interp && loaded.max_vaddr < kDynamicBrkBase) {
+        new_brk = kDynamicBrkBase;
+    }
 
     uintptr_t at_base = 0U;
     uintptr_t initial_pc = main_entry_point;
@@ -682,8 +689,8 @@ int64_t sys_execve(HAL::CpuContext& ctx, uintptr_t user_pathname, uintptr_t user
 
         const auto* interp_bytes =
             reinterpret_cast<const uint8_t*>(Kernel::MM::phys_to_virt(interp_buf_paddr));
-        auto interp_load_res = Kernel::Loader::load_elf_interpreter(interp_bytes, interp_file_size,
-                                                                    loaded.address_space, new_brk);
+        auto interp_load_res = Kernel::Loader::load_elf_interpreter(
+            interp_bytes, interp_file_size, loaded.address_space, loaded.max_vaddr);
         Kernel::MM::free_frames(interp_buf_paddr, interp_buf_pages);
 
         if (!interp_load_res.is_ok()) {

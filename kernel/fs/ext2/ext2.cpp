@@ -181,6 +181,19 @@ class Ext2Filesystem final {
         }
     }
 
+    [[nodiscard]] uint32_t bg_itable_unused(uint32_t grp) const noexcept {
+        const uint32_t hi =
+            m_is_64bit ? (static_cast<uint32_t>(m_bgdt[grp].bg_itable_unused_hi) << 16U) : 0U;
+        return hi | m_bgdt[grp].bg_itable_unused_lo;
+    }
+
+    void bg_set_itable_unused(uint32_t grp, uint32_t unused) noexcept {
+        m_bgdt[grp].bg_itable_unused_lo = static_cast<uint16_t>(unused);
+        if (m_is_64bit) {
+            m_bgdt[grp].bg_itable_unused_hi = static_cast<uint16_t>(unused >> 16U);
+        }
+    }
+
     [[nodiscard]] static uint64_t inode_get_size(const Ext2DiskInode& disk) noexcept {
         if ((disk.i_mode & kModeTypeMask) == kModeReg) {
             return (static_cast<uint64_t>(disk.i_dir_acl) << 32U) | disk.i_size;
@@ -472,6 +485,15 @@ class Ext2Filesystem final {
                     bg_add_free_inodes(grp, -1);
                     if (is_dir) {
                         bg_add_used_dirs(grp, 1);
+                    }
+                    if (m_is_ext4) {
+                        constexpr uint32_t kExt4BgInodeUninit = 0x0001U;
+                        m_bgdt[grp].bg_flags = static_cast<uint16_t>(
+                            static_cast<uint32_t>(m_bgdt[grp].bg_flags) & ~kExt4BgInodeUninit);
+                        const uint32_t remaining_after = m_sb.s_inodes_per_group - (bit + 1U);
+                        if (bg_itable_unused(grp) > remaining_after) {
+                            bg_set_itable_unused(grp, remaining_after);
+                        }
                     }
                     --m_sb.s_free_inodes_count;
                     m_bgdt_dirty = true;
@@ -1802,8 +1824,47 @@ class Ext2Filesystem final {
             const uint32_t first_grp = blk_idx * descs_per_block;
             for (uint32_t slot = 0U; slot < descs_per_block && (first_grp + slot) < m_group_count;
                  ++slot) {
-                std::memcpy(block_buf + (static_cast<size_t>(slot) * m_desc_size),
-                            &m_bgdt[first_grp + slot], copy_sz);
+                const uint32_t grp = first_grp + slot;
+                // Recompute CRC-16 GDT checksum for ext4 uninit_bg (GDT_CSUM without
+                // METADATA_CSUM).
+                constexpr uint32_t kGdtCsumFlag = 0x0010U;
+                constexpr uint32_t kMetadataCsumFlag = 0x0400U;
+                if (m_is_ext4 && (m_sb.s_feature_ro_compat & kGdtCsumFlag) != 0U &&
+                    (m_sb.s_feature_ro_compat & kMetadataCsumFlag) == 0U) {
+                    auto crc16_update = [](uint16_t crc, const uint8_t* data,
+                                           size_t len) noexcept -> uint16_t {
+                        for (size_t i = 0U; i < len; ++i) {
+                            crc = static_cast<uint16_t>(crc ^ data[i]);
+                            for (uint32_t b = 0U; b < 8U; ++b) {
+                                if ((crc & 1U) != 0U) {
+                                    crc = static_cast<uint16_t>((static_cast<uint32_t>(crc) >> 1U) ^
+                                                                0xA001U);
+                                } else {
+                                    crc = static_cast<uint16_t>(static_cast<uint32_t>(crc) >> 1U);
+                                }
+                            }
+                        }
+                        return crc;
+                    };
+                    uint16_t crc = crc16_update(0xFFFFU, m_sb.s_uuid, sizeof(m_sb.s_uuid));
+                    const uint8_t grp_le[4] = {
+                        static_cast<uint8_t>(grp & 0xFFU),
+                        static_cast<uint8_t>((grp >> 8U) & 0xFFU),
+                        static_cast<uint8_t>((grp >> 16U) & 0xFFU),
+                        static_cast<uint8_t>((grp >> 24U) & 0xFFU),
+                    };
+                    crc = crc16_update(crc, grp_le, sizeof(grp_le));
+                    const auto* const desc_bytes = reinterpret_cast<const uint8_t*>(&m_bgdt[grp]);
+                    constexpr size_t kCsumOff = offsetof(Ext4BlockGroupDesc, bg_checksum);
+                    crc = crc16_update(crc, desc_bytes, kCsumOff);
+                    if (m_is_64bit && copy_sz > kCsumOff + sizeof(uint16_t)) {
+                        crc = crc16_update(crc, desc_bytes + kCsumOff + sizeof(uint16_t),
+                                           copy_sz - (kCsumOff + sizeof(uint16_t)));
+                    }
+                    m_bgdt[grp].bg_checksum = crc;
+                }
+                std::memcpy(block_buf + (static_cast<size_t>(slot) * m_desc_size), &m_bgdt[grp],
+                            copy_sz);
             }
             const int32_t wrc = write_block(m_bgdt_start_block + blk_idx, block_buf);
             if (wrc != kOk) {
@@ -1855,6 +1916,11 @@ class Ext2Filesystem final {
                         return wrc;
                     }
 
+                    if (m_is_ext4) {
+                        constexpr uint32_t kExt4BgBlockUninit = 0x0002U;
+                        m_bgdt[grp].bg_flags = static_cast<uint16_t>(
+                            static_cast<uint32_t>(m_bgdt[grp].bg_flags) & ~kExt4BgBlockUninit);
+                    }
                     bg_add_free_blocks(grp, -1);
                     add_free_blocks(-1);
                     m_bgdt_dirty = true;

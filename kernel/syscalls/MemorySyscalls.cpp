@@ -47,7 +47,9 @@ int64_t sys_brk(uintptr_t addr) noexcept {
     const uintptr_t stack_floor =
         platform.user_stack_top - Kernel::Process::DEFAULT_USER_STACK_SIZE;
     uintptr_t brk_ceiling = (MMAP_ARENA_FLOOR < stack_floor) ? MMAP_ARENA_FLOOR : stack_floor;
-    if (proc->brk_start() >= 0x80000000ULL) {
+    if (proc->brk_start() >= 0x0000000100000000ULL) {
+        brk_ceiling = 0x0000000200000000ULL;
+    } else if (proc->brk_start() >= 0x80000000ULL) {
         brk_ceiling = 0xF0000000ULL;
     } else if (proc->mmap_next_vaddr() != 0U && proc->mmap_next_vaddr() < brk_ceiling) {
         brk_ceiling = proc->mmap_next_vaddr();
@@ -233,6 +235,14 @@ int64_t sys_mmap(uintptr_t addr, uint64_t length, uint64_t prot, uint64_t flags,
                     if (vma->end_vaddr > skip_to) {
                         skip_to = vma->end_vaddr;
                     }
+                }
+            }
+            if (proc->brk_start() >= HIGH_MMAP_ARENA_FLOOR) {
+                const uintptr_t brk_end = (proc->brk_start() >= 0x0000000100000000ULL)
+                                              ? 0x0000000200000000ULL
+                                              : 0x00000000F0000000ULL;
+                if (cand_end > proc->brk_start() && cand < brk_end && brk_end > skip_to) {
+                    skip_to = brk_end;
                 }
             }
             if (skip_to == 0U) {
@@ -428,8 +438,19 @@ namespace {
         const uintptr_t max_start = va_limit - static_cast<uintptr_t>(aligned_len);
         for (uintptr_t cand = max_start & ~(HIGH_MMAP_SEARCH_STEP - 1U);
              cand >= HIGH_MMAP_ARENA_FLOOR; cand -= HIGH_MMAP_SEARCH_STEP) {
-            if (proc.address_space().is_range_free(cand, cand + static_cast<uintptr_t>(aligned_len),
-                                                   page_size)) {
+            const uintptr_t cand_end = cand + static_cast<uintptr_t>(aligned_len);
+            if (proc.brk_start() >= HIGH_MMAP_ARENA_FLOOR) {
+                const uintptr_t brk_end = (proc.brk_start() >= 0x0000000100000000ULL)
+                                              ? 0x0000000200000000ULL
+                                              : 0x00000000F0000000ULL;
+                if (cand_end > proc.brk_start() && cand < brk_end) {
+                    if (cand < HIGH_MMAP_SEARCH_STEP) {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if (proc.address_space().is_range_free(cand, cand_end, page_size)) {
                 return cand;
             }
             if (cand < HIGH_MMAP_SEARCH_STEP) {
