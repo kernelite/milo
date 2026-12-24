@@ -4,6 +4,7 @@
 #include "core/PerCpu.hpp"
 #include "hal/cpu.hpp"
 #include "mocks/host_hal.hpp"
+#include "sync/Mutex.hpp"
 #include "sync/SpinLock.hpp"
 
 #include <cstdint>
@@ -245,4 +246,24 @@ TEST_CASE("PerCpu manages BSP, secondary cores, thread-local isolation, and IPIs
     CHECK(stats.last_ipi_vector == static_cast<uint8_t>(HAL::IpiVector::Reschedule));
 
     Kernel::Core::PerCpu::reset_for_test();
+}
+
+TEST_CASE("Sleeping Mutex basic lock, try_lock, and MutexGuard semantics", "[smp][sync][mutex]") {
+    Kernel::Sync::Mutex mutex;
+    CHECK_FALSE(mutex.is_locked());
+    CHECK(mutex.try_lock());
+    CHECK(mutex.is_locked());
+    CHECK_FALSE(mutex.try_lock());
+    mutex.unlock();
+    CHECK_FALSE(mutex.is_locked());
+
+    {
+        const Kernel::Sync::MutexGuard guard(mutex);
+        CHECK(mutex.is_locked());
+        CHECK_FALSE(mutex.try_lock());
+    }
+    CHECK_FALSE(mutex.is_locked());
+    CHECK(mutex.try_lock());
+    mutex.unlock();
+    CHECK_FALSE(mutex.is_locked());
 }

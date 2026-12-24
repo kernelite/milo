@@ -186,13 +186,18 @@ int64_t sys_uname(uintptr_t user_buf) noexcept {
 }
 
 int64_t sys_clock_gettime(uint64_t clk_id, uintptr_t user_tp) noexcept {
-    (void)clk_id;
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return ERR_EINVAL;
     }
 
-    const linux_timespec time_spec = monotonic_now().to_linux_timespec();
+    const Kernel::Time::Duration mono = monotonic_now();
+    // CLOCK_REALTIME (0) and CLOCK_REALTIME_COARSE (5) use wall-clock epoch + monotonic uptime.
+    const Kernel::Time::Duration now = (clk_id == 0ULL || clk_id == 5ULL)
+                                           ? Kernel::Time::Duration::from_nanoseconds(
+                                                 Kernel::Time::wall_time_ns(mono.nanoseconds()))
+                                           : mono;
+    const linux_timespec time_spec = now.to_linux_timespec();
     return Kernel::MM::copy_to_user(proc->address_space(), user_tp, &time_spec, sizeof(time_spec));
 }
 
@@ -203,7 +208,9 @@ int64_t sys_gettimeofday(uintptr_t user_tv, uintptr_t user_tz) noexcept {
     }
 
     if (user_tv != 0U) {
-        const linux_timeval tv = monotonic_now().to_linux_timeval();
+        const linux_timeval tv = Kernel::Time::Duration::from_nanoseconds(
+                                     Kernel::Time::wall_time_ns(monotonic_now().nanoseconds()))
+                                     .to_linux_timeval();
         const int64_t rc =
             Kernel::MM::copy_to_user(proc->address_space(), user_tv, &tv, sizeof(tv));
         if (rc < 0) {

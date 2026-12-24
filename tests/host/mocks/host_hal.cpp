@@ -30,7 +30,7 @@ constexpr uint16_t ELF_MACHINE_AARCH64 = 183U;
 constexpr uintptr_t AARCH64_USER_VA_LIMIT = 0x0000008000000000ULL;
 constexpr uintptr_t AARCH64_USER_STACK_TOP = 0x000000003FFF0000ULL;
 constexpr uintptr_t AARCH64_USER_BRK_BASE = 0x0000000010000000ULL;
-constexpr uintptr_t AARCH64_USER_MMAP_BASE = 0x000000003FFE0000ULL;
+constexpr uintptr_t AARCH64_USER_MMAP_BASE = 0x000000003F000000ULL;
 constexpr uint64_t MOCK_COW_BIT = 1ULL << 63U;
 
 alignas(Arch::AArch64::PAGE_SIZE) uint8_t g_sim_ram[HostTest::SIM_RAM_SIZE]{};
@@ -296,7 +296,7 @@ class HostCpuControl final : public HAL::CpuControl {
 
     static void set_thread_cpu_id(uint32_t cpu_id) noexcept { tls_cpu_id = cpu_id; }
 
-    void reset() noexcept {
+    static void reset() noexcept {
         tls_irq_enabled = false;
         tls_cpu_id = 0U;
         tls_per_cpu_ptr = 0U;
@@ -883,7 +883,7 @@ void reset_host_hal() noexcept {
     g_map_calls_remaining = static_cast<size_t>(-1);
     g_stats = MockStats{};
     g_console.reset();
-    g_cpu.reset();
+    HostCpuControl::reset();
 }
 
 void set_fail_create_root(bool should_fail) noexcept {

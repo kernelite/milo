@@ -10,6 +10,7 @@
 #include "process/scheduler.hpp"
 #include "process/wait_queue.hpp"
 #include "sync/SpinLock.hpp"
+#include "time/Duration.hpp"
 #include "uapi/errno.hpp"
 #include "uapi/sys.hpp"
 
@@ -148,7 +149,6 @@ int64_t futex_wake(uintptr_t uaddr, uint32_t max_wake) noexcept {
 
 int64_t futex_wait_bitset(uintptr_t uaddr, uint32_t expected_val, uint32_t bitset, bool has_timeout,
                           uint64_t timeout_ns, bool abs_timeout, bool clock_realtime) noexcept {
-    (void)clock_realtime;
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return Kernel::UAPI::ERR_EINVAL;
@@ -172,7 +172,17 @@ int64_t futex_wait_bitset(uintptr_t uaddr, uint32_t expected_val, uint32_t bitse
 
     uint64_t deadline_ns = 0ULL;
     if (has_timeout) {
-        deadline_ns = abs_timeout ? timeout_ns : (monotonic_now_ns() + timeout_ns);
+        if (abs_timeout) {
+            if (clock_realtime) {
+                constexpr uint64_t wall_offset_ns =
+                    Kernel::Time::DEFAULT_WALL_EPOCH_SECS * Kernel::Time::Duration::NS_PER_SEC;
+                deadline_ns = (timeout_ns > wall_offset_ns) ? (timeout_ns - wall_offset_ns) : 0ULL;
+            } else {
+                deadline_ns = timeout_ns;
+            }
+        } else {
+            deadline_ns = monotonic_now_ns() + timeout_ns;
+        }
     }
 
     size_t waiter_idx = kMaxFutexWaiters;

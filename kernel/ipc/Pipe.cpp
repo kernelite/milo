@@ -135,6 +135,8 @@ void Pipe::release_end(bool release_reader, bool release_writer) noexcept {
     }
 
     bool should_delete = false;
+    bool wake_writers = false;
+    bool wake_readers = false;
     {
         const Sync::IrqSpinLockGuard irq_guard(m_lock);
         if (!m_in_use) {
@@ -145,19 +147,26 @@ void Pipe::release_end(bool release_reader, bool release_writer) noexcept {
             if (m_readers > 0U) {
                 --m_readers;
             }
-            m_write_wq.wake_all();
+            wake_writers = true;
         }
         if (release_writer) {
             if (m_writers > 0U) {
                 --m_writers;
             }
-            m_read_wq.wake_all();
+            wake_readers = true;
         }
 
         should_delete = (m_readers == 0U && m_writers == 0U);
         if (should_delete) {
             m_in_use = false;
         }
+    }
+
+    if (wake_writers) {
+        m_write_wq.wake_all();
+    }
+    if (wake_readers) {
+        m_read_wq.wake_all();
     }
 
     if (should_delete) {
@@ -201,7 +210,16 @@ int64_t Pipe::read(void* dst, size_t count, bool nonblock) noexcept {
                 return Kernel::UAPI::ERR_EINTR;
             }
         }
-        m_read_wq.sleep();
+        m_read_wq.sleep_if(
+            [](void* ctx) noexcept -> bool {
+                auto* const pipe = static_cast<Pipe*>(ctx);
+                const Sync::IrqSpinLockGuard guard(pipe->m_lock);
+                const auto* const cur = Kernel::Process::Process::current();
+                const bool has_sig =
+                    (cur != nullptr) && Kernel::Process::has_unblocked_pending_signal(*cur);
+                return pipe->m_in_use && pipe->m_count == 0U && pipe->m_writers > 0U && !has_sig;
+            },
+            this);
     }
 
     m_write_wq.wake_all();
@@ -277,7 +295,17 @@ int64_t Pipe::write(const void* src, size_t count, bool nonblock) noexcept {
             return early_ret;
         }
         if (need_sleep) {
-            m_write_wq.sleep();
+            m_write_wq.sleep_if(
+                [](void* ctx) noexcept -> bool {
+                    auto* const pipe = static_cast<Pipe*>(ctx);
+                    const Sync::IrqSpinLockGuard guard(pipe->m_lock);
+                    const auto* const cur = Kernel::Process::Process::current();
+                    const bool has_sig =
+                        (cur != nullptr) && Kernel::Process::has_unblocked_pending_signal(*cur);
+                    return pipe->m_in_use && pipe->m_count == PIPE_BUF_SIZE &&
+                           pipe->m_readers > 0U && !has_sig;
+                },
+                this);
         } else {
             m_read_wq.wake_all();
             Kernel::Scheduler::wake_poll_waiters_for(this);

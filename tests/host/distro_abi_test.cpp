@@ -215,17 +215,17 @@ TEST_CASE("Distro ABI: sign-extended ioctl, mmap/mprotect, signals, and devfs/VF
     CHECK_FALSE(HAL::has_flag(dz_flags, HAL::PageFlags::Write));
 
     const int64_t hint_map = Kernel::Syscalls::sys_mmap(
-        0x3FFDC000ULL, 4096ULL, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
+        0x3FFAC000ULL, 4096ULL, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
         Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS, static_cast<uint64_t>(-1), 0ULL);
-    REQUIRE(hint_map == 0x3FFDC000);
+    REQUIRE(hint_map == 0x3FFAC000);
     const int64_t bump_map = Kernel::Syscalls::sys_mmap(
         0U, 16384ULL, Kernel::UAPI::PROT_READ | Kernel::UAPI::PROT_WRITE,
         Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS, static_cast<uint64_t>(-1), 0ULL);
     REQUIRE(bump_map > 0);
     CHECK((static_cast<uintptr_t>(bump_map) >= 0x80000000ULL ||
-           static_cast<uintptr_t>(bump_map) + 16384U <= 0x3FFDC000ULL));
+           static_cast<uintptr_t>(bump_map) + 16384U <= 0x3FFAC000ULL));
     CHECK(Kernel::Syscalls::sys_munmap(static_cast<uintptr_t>(bump_map), 16384ULL) == 0);
-    CHECK(Kernel::Syscalls::sys_munmap(0x3FFDC000ULL, 4096ULL) == 0);
+    CHECK(Kernel::Syscalls::sys_munmap(0x3FFAC000ULL, 4096ULL) == 0);
 
     // Non-page-aligned mmap/munmap lengths round up to page_size (required by glibc ld.so)
     constexpr uint64_t kUnalignedLen = 0x508C0ULL;
@@ -244,7 +244,7 @@ TEST_CASE("Distro ABI: sign-extended ioctl, mmap/mprotect, signals, and devfs/VF
     CHECK(Kernel::Syscalls::sys_mmap(0U, UINT64_MAX, Kernel::UAPI::PROT_READ,
                                      Kernel::UAPI::MAP_PRIVATE | Kernel::UAPI::MAP_ANONYMOUS,
                                      static_cast<uint64_t>(-1), 0ULL) == Kernel::UAPI::ERR_EINVAL);
-    CHECK(Kernel::Syscalls::sys_munmap(0x3FFDC000ULL, UINT64_MAX) == Kernel::UAPI::ERR_EINVAL);
+    CHECK(Kernel::Syscalls::sys_munmap(0x3FFAC000ULL, UINT64_MAX) == Kernel::UAPI::ERR_EINVAL);
 
     // 3. SignalTable unmaskability & SA_NODEFER / SA_RESETHAND
     CHECK_FALSE(
