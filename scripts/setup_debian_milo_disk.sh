@@ -72,6 +72,13 @@ MILO_BASE_PKGS=(
     "debian-archive-keyring"
     "ca-certificates"
     "iproute2"
+    "dbus-daemon"
+    "dbus-system-bus-common"
+    "libdbus-1-3"
+    "libexpat1"
+    "libapparmor1"
+    "libaudit1"
+    "libcap-ng0"
 )
 
 for pkg in "${MILO_BASE_PKGS[@]}"; do
@@ -130,8 +137,8 @@ EOF
 printf "milo\n" > "${STAGE_DIR}/etc/hostname"
 printf "127.0.0.1 localhost milo\n::1 localhost\n" > "${STAGE_DIR}/etc/hosts"
 printf "nameserver 10.0.2.3\n" > "${STAGE_DIR}/etc/resolv.conf"
-printf "root:x:0:0:root:/root:/bin/bash\n_apt:x:100:65534::/nonexistent:/usr/sbin/nologin\n" > "${STAGE_DIR}/etc/passwd"
-printf "root:x:0:\nnogroup:x:65534:\n" > "${STAGE_DIR}/etc/group"
+printf "root:x:0:0:root:/root:/bin/bash\n_apt:x:100:65534::/nonexistent:/usr/sbin/nologin\nmessagebus:x:101:101::/nonexistent:/usr/sbin/nologin\n" > "${STAGE_DIR}/etc/passwd"
+printf "root:x:0:\nnogroup:x:65534:\nmessagebus:x:101:\n" > "${STAGE_DIR}/etc/group"
 : > "${STAGE_DIR}/var/lib/dpkg/status"
 : > "${STAGE_DIR}/var/lib/dpkg/available"
 
