@@ -945,6 +945,42 @@ TEST_CASE("MemorySyscalls brk, mmap, munmap, mprotect edge cases and null-curren
                                              Kernel::Syscalls::PROT_EXEC) == 0);
     CHECK(Kernel::Syscalls::sys_munmap(static_cast<uintptr_t>(high_map), 8192U) == 0);
 
+    // High-arena dynamic-ELF brk (0xA0000000..0xF0000000) must not overlap high-arena mmap
+    const uintptr_t saved_brk_start = proc->brk_start();
+    const uintptr_t saved_brk_cur = proc->brk_current();
+    proc->set_brk_start(0xA0000000ULL);
+    proc->set_brk_current(0xA0000000ULL);
+    CHECK(Kernel::Syscalls::sys_brk(0xA0004000ULL) == 0xA0004000LL);
+    const int64_t high_no_overlap = Kernel::Syscalls::sys_mmap(
+        0U, 0x30000000ULL, Kernel::Syscalls::PROT_READ | Kernel::Syscalls::PROT_WRITE,
+        Kernel::Syscalls::MAP_PRIVATE | Kernel::Syscalls::MAP_ANONYMOUS, static_cast<uint64_t>(-1),
+        0U);
+    REQUIRE(high_no_overlap > 0);
+    const auto h_start = static_cast<uintptr_t>(high_no_overlap);
+    const uintptr_t h_end = h_start + 0x30000000ULL;
+    CHECK((h_end <= 0xA0000000ULL || h_start >= 0xF0000000ULL));
+    CHECK(Kernel::Syscalls::sys_munmap(h_start, 0x30000000ULL) == 0);
+    CHECK(Kernel::Syscalls::sys_brk(0xA0000000ULL) == 0xA0000000LL);
+    proc->set_brk_start(saved_brk_start);
+    proc->set_brk_current(saved_brk_cur);
+
+    // Adjacent anonymous VMAs with identical flags/prot coalesce into one entry
+    const size_t vma_before_merge = proc->address_space().vma_count();
+    const uintptr_t merge_base = 0x200000000ULL;
+    REQUIRE(proc->address_space().add_vma(
+        merge_base, merge_base + 0x200000ULL,
+        HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write,
+        Kernel::Syscalls::PROT_READ | Kernel::Syscalls::PROT_WRITE,
+        Kernel::Syscalls::MAP_PRIVATE | Kernel::Syscalls::MAP_ANONYMOUS, nullptr, 0ULL));
+    REQUIRE(proc->address_space().add_vma(
+        merge_base + 0x200000ULL, merge_base + 0x400000ULL,
+        HAL::PageFlags::User | HAL::PageFlags::Read | HAL::PageFlags::Write,
+        Kernel::Syscalls::PROT_READ | Kernel::Syscalls::PROT_WRITE,
+        Kernel::Syscalls::MAP_PRIVATE | Kernel::Syscalls::MAP_ANONYMOUS, nullptr, 0ULL));
+    CHECK(proc->address_space().vma_count() == vma_before_merge + 1U);
+    CHECK(proc->address_space().unmap_vma_range(merge_base, merge_base + 0x400000ULL));
+    CHECK(proc->address_space().vma_count() == vma_before_merge);
+
     // sys_munmap & sys_mprotect error branches
     CHECK(Kernel::Syscalls::sys_munmap(0x1000U, 4096U) == Kernel::Syscalls::ERR_EINVAL);
     CHECK(Kernel::Syscalls::sys_munmap(0x40000001U, 4096U) == Kernel::Syscalls::ERR_EINVAL);
