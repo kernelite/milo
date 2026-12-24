@@ -5,7 +5,7 @@
 
 # 19 — PID 1 / `systemd` Desktop Prerequisites Audit
 
-This document audits the syscall and virtual-filesystem surface probed by unmodified Debian Bookworm `arm64` `systemd`, `dbus-daemon`, and `udevd`, tracks what is already implemented in Milo, what was added for **#550**, and what remains intentionally deferred.
+This document audits the syscall and virtual-filesystem surface probed by unmodified Debian Bookworm `arm64` `systemd`, `dbus-daemon`, and `udevd`, tracks what is already implemented in Milo, what was added in **#550** and **#564** (**#567**–**#570**), and what remains intentionally deferred.
 
 ---
 
@@ -19,12 +19,13 @@ This document audits the syscall and virtual-filesystem surface probed by unmodi
 | `inotify_init1`/`add_watch`/`rm_watch` (`26`–`28`) | `systemd`, `udevd`, desktop apps | **Supported** | Dispatched via `sys_inotify_*`. |
 | `mount` (`40`), `umount2` (`39`), `pivot_root` (`41`) | `systemd`, `enter-debian` | **Supported** | Includes GPT `/dev/vdaN` resolution (#549). |
 | `capget` (`90`), `capset` (`91`) | `systemd`, `dbus-daemon` | **Supported** | Dispatched via `sys_capget` / `sys_capset`. |
+| `prctl` (`167`) | `dbus-daemon`, `systemd` | **Supported (partial, #568)** | Handles `PR_GET_KEEPCAPS` (`7`), `PR_SET_KEEPCAPS` (`8`), `PR_CAPBSET_READ` (`23`), `PR_CAPBSET_DROP` (`24`), and `PR_CAP_AMBIENT` (`47`, `PR_CAP_AMBIENT_CLEAR_ALL`). |
 | `clone3` (`435`) | `systemd`, `glibc` | **Supported** | Dispatched via `sys_clone3`. |
 | `cgroup2` mount (`/sys/fs/cgroup`) | `systemd` (unified hierarchy) | **Supported (#550, #567)** | `sysfs` exposes `/sys/fs/cgroup`; `enter-debian` mounts `cgroup2` automatically (`cgroup.controllers`, `cgroup.subtree_control`, `cgroup.procs`, `cgroup.threads`). |
-| `/run/dbus`, `/run/udev` runtime dirs | `dbus-daemon`, `udevd`, Wayland | **Verified (#550, #568)** | Created automatically by `enter-debian`. Unmodified Debian `dbus-daemon --system --nofork` starts and creates `/run/dbus/system_bus_socket` (after `prctl` `PR_*_KEEPCAPS`/`PR_CAPBSET_*`/`PR_CAP_AMBIENT_CLEAR_ALL` in #568). |
+| `/run/dbus`, `/run/udev` runtime dirs | `dbus-daemon`, `udevd`, Wayland | **Verified (#550, #568)** | Created automatically by `enter-debian`. Unmodified Debian `dbus-daemon --system --nofork` starts and creates `/run/dbus/system_bus_socket`. |
 | `unshare` / `setns` / PID & mount namespaces | `systemd` service sandboxing | **Deferred (`-ENOSYS`)** | Container/sandboxing isolation deferred for microkernel TCB simplicity. |
 | `bpf` (`280`), `seccomp` (`277`) | `systemd` unit filtering | **Deferred (`-ENOSYS`)** | Optional hardening; desktop sessions do not require eBPF/seccomp. |
-| Full `cgroup2` resource controllers (`cpu`, `memory`, `io`) | `systemd` slices | **Deferred** | Unified directory tree and control files are writable; kernel enforcement is out of scope for #550. |
+| Full `cgroup2` resource controllers (`cpu`, `memory`, `io`) | `systemd` slices | **Deferred** | Unified directory tree and control files are writable; kernel resource enforcement is deferred. |
 | `netlink` `NETLINK_KOBJECT_UEVENT` hotplug broadcast | `udevd` | **Supported (minimal, #569)** | `AF_NETLINK` + `NETLINK_KOBJECT_UEVENT` bind/poll/multicast + `broadcast_device_uevent()` helper formatting standard null-delimited `add@` uevents. |
 
 ---
@@ -33,11 +34,9 @@ This document audits the syscall and virtual-filesystem surface probed by unmodi
 
 ### `cgroup2` Unified Hierarchy
 
-Inside Milo (or Debian/Milo via `enter-debian`):
+`/sys/fs/cgroup` is exposed directly by `sysfs` (**#567**), and `enter-debian` mounts `cgroup2` there automatically:
 
 ```bash
-mkdir -p /sys/fs/cgroup
-mount -t cgroup2 cgroup2 /sys/fs/cgroup
 ls /sys/fs/cgroup
 # cgroup.controllers  cgroup.procs  cgroup.subtree_control  cgroup.threads
 mkdir /sys/fs/cgroup/system.slice
