@@ -12,6 +12,10 @@ namespace {
 
 using namespace Kernel::FS::Ext4Csum;
 
+[[nodiscard]] uint16_t read_le16_test(const uint8_t* p) noexcept {
+    return static_cast<uint16_t>(static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8U));
+}
+
 } // namespace
 
 TEST_CASE("ext4_csum: CRC32C Castagnoli matches standard RFC 3720 check value", "[fs][ext4]") {
@@ -55,19 +59,14 @@ TEST_CASE("ext4_csum: superblock, group descriptor, bitmap, inode, extent, and d
     std::array<uint8_t, 256> ino{};
     write_le32(ino.data() + kExt4InodeGenOff, 7U);
     apply_inode_csum(seed, 12U, ino.data(), ino.size());
-    const uint16_t lo1 =
-        static_cast<uint16_t>(ino[kExt4InodeCsumLoOff] | (ino[kExt4InodeCsumLoOff + 1U] << 8U));
-    const uint16_t hi1 =
-        static_cast<uint16_t>(ino[kExt4InodeCsumHiOff] | (ino[kExt4InodeCsumHiOff + 1U] << 8U));
+    const uint16_t lo1 = read_le16_test(ino.data() + kExt4InodeCsumLoOff);
+    const uint16_t hi1 = read_le16_test(ino.data() + kExt4InodeCsumHiOff);
     apply_inode_csum(seed, 12U, ino.data(), ino.size());
-    CHECK(static_cast<uint16_t>(ino[kExt4InodeCsumLoOff] | (ino[kExt4InodeCsumLoOff + 1U] << 8U)) ==
-          lo1);
-    CHECK(static_cast<uint16_t>(ino[kExt4InodeCsumHiOff] | (ino[kExt4InodeCsumHiOff + 1U] << 8U)) ==
-          hi1);
+    CHECK(read_le16_test(ino.data() + kExt4InodeCsumLoOff) == lo1);
+    CHECK(read_le16_test(ino.data() + kExt4InodeCsumHiOff) == hi1);
     write_le32(ino.data() + kExt4InodeGenOff, 8U);
     apply_inode_csum(seed, 12U, ino.data(), ino.size());
-    CHECK(static_cast<uint16_t>(ino[kExt4InodeCsumLoOff] | (ino[kExt4InodeCsumLoOff + 1U] << 8U)) !=
-          lo1);
+    CHECK(read_le16_test(ino.data() + kExt4InodeCsumLoOff) != lo1);
 
     // Extent block checksum sensitivity.
     std::array<uint8_t, 4096> ext_blk{};
