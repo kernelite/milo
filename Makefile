@@ -605,3 +605,6 @@ stress-build: all
 
 stress-soak: all
 	@bash scripts/stress_harness.sh --stage soak --iterations 3
+
+stress-15m: all
+	@bash scripts/stress-milo-15m.sh
