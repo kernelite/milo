@@ -3,6 +3,7 @@
 
 #include "fs/ext2/ext2.hpp"
 
+#include "fs/ext2/ext4_csum.hpp"
 #include "hal/platform.hpp"
 #include "sync/Mutex.hpp"
 #include "time/Duration.hpp"
@@ -494,6 +495,9 @@ class Ext2Filesystem final {
                         if (bg_itable_unused(grp) > remaining_after) {
                             bg_set_itable_unused(grp, remaining_after);
                         }
+                        if (has_metadata_csum()) {
+                            update_inode_bitmap_csum(grp, bitmap);
+                        }
                     }
                     --m_sb.s_free_inodes_count;
                     m_bgdt_dirty = true;
@@ -539,6 +543,9 @@ class Ext2Filesystem final {
             return wrc;
         }
 
+        if (has_metadata_csum()) {
+            update_inode_bitmap_csum(grp, bitmap);
+        }
         bg_add_free_inodes(grp, 1);
         if (is_dir) {
             bg_add_used_dirs(grp, -1);
@@ -607,6 +614,9 @@ class Ext2Filesystem final {
             }
         }
         std::memcpy(block_buf + offset_in_block, &disk_inode, sizeof(Ext2DiskInode));
+        if (has_metadata_csum()) {
+            Ext4Csum::apply_inode_csum(csum_seed(), ino, block_buf + offset_in_block, m_inode_size);
+        }
         return write_block(block_no, block_buf);
     }
 
@@ -1621,10 +1631,14 @@ class Ext2Filesystem final {
             }
 
             size_t off = 0U;
-            while (off + sizeof(Ext2DirEntry2) <= m_block_size) {
+            const bool has_tail =
+                has_metadata_csum() && Ext4Csum::is_dir_tail(block_buf, m_block_size);
+            const size_t usable_len =
+                has_tail ? (m_block_size - Ext4Csum::kExt4DirTailSize) : m_block_size;
+            while (off + sizeof(Ext2DirEntry2) <= usable_len) {
                 Ext2DirEntry2 ent{};
                 std::memcpy(&ent, block_buf + off, sizeof(ent));
-                if (ent.rec_len < sizeof(Ext2DirEntry2) || off + ent.rec_len > m_block_size) {
+                if (ent.rec_len < sizeof(Ext2DirEntry2) || off + ent.rec_len > usable_len) {
                     break;
                 }
 
@@ -1634,6 +1648,10 @@ class Ext2Filesystem final {
                     ent.file_type = file_type;
                     std::memcpy(block_buf + off, &ent, sizeof(ent));
                     std::memcpy(block_buf + off + sizeof(ent), name.data(), name.size());
+                    if (has_tail) {
+                        Ext4Csum::write_dir_tail_csum(csum_seed(), dir_ino, dir_disk.i_generation,
+                                                      block_buf, m_block_size);
+                    }
                     const int32_t wrc = write_block(pblk, block_buf);
                     if (wrc != kOk) {
                         return wrc;
@@ -1656,6 +1674,10 @@ class Ext2Filesystem final {
                     };
                     std::memcpy(block_buf + new_off, &new_ent, sizeof(new_ent));
                     std::memcpy(block_buf + new_off + sizeof(new_ent), name.data(), name.size());
+                    if (has_tail) {
+                        Ext4Csum::write_dir_tail_csum(csum_seed(), dir_ino, dir_disk.i_generation,
+                                                      block_buf, m_block_size);
+                    }
                     const int32_t wrc = write_block(pblk, block_buf);
                     if (wrc != kOk) {
                         return wrc;
@@ -1675,14 +1697,20 @@ class Ext2Filesystem final {
         }
 
         std::memset(block_buf, 0, m_block_size);
+        const size_t new_usable =
+            has_metadata_csum() ? (m_block_size - Ext4Csum::kExt4DirTailSize) : m_block_size;
         Ext2DirEntry2 new_ent{
             .inode = child_ino,
-            .rec_len = static_cast<uint16_t>(m_block_size),
+            .rec_len = static_cast<uint16_t>(new_usable),
             .name_len = static_cast<uint8_t>(name.size()),
             .file_type = file_type,
         };
         std::memcpy(block_buf, &new_ent, sizeof(new_ent));
         std::memcpy(block_buf + sizeof(new_ent), name.data(), name.size());
+        if (has_metadata_csum()) {
+            Ext4Csum::write_dir_tail_csum(csum_seed(), dir_ino, dir_disk.i_generation, block_buf,
+                                          m_block_size);
+        }
 
         const int32_t wrc = write_block(new_pblk, block_buf);
         if (wrc != kOk) {
@@ -1719,14 +1747,18 @@ class Ext2Filesystem final {
 
             size_t off = 0U;
             size_t prev_off = kExt2MaxBlockSize;
-            while (off + sizeof(Ext2DirEntry2) <= m_block_size) {
+            const bool has_tail =
+                has_metadata_csum() && Ext4Csum::is_dir_tail(block_buf, m_block_size);
+            const size_t usable_len =
+                has_tail ? (m_block_size - Ext4Csum::kExt4DirTailSize) : m_block_size;
+            while (off + sizeof(Ext2DirEntry2) <= usable_len) {
                 Ext2DirEntry2 ent{};
                 std::memcpy(&ent, block_buf + off, sizeof(ent));
-                if (ent.rec_len < sizeof(Ext2DirEntry2) || off + ent.rec_len > m_block_size) {
+                if (ent.rec_len < sizeof(Ext2DirEntry2) || off + ent.rec_len > usable_len) {
                     break;
                 }
                 if (ent.inode != 0U && ent.name_len == name.size() &&
-                    off + sizeof(Ext2DirEntry2) + ent.name_len <= m_block_size) {
+                    off + sizeof(Ext2DirEntry2) + ent.name_len <= usable_len) {
                     const auto* const ename =
                         reinterpret_cast<const char*>(block_buf + off + sizeof(ent));
                     if (StringView(ename, ent.name_len) == name) {
@@ -1740,6 +1772,11 @@ class Ext2Filesystem final {
                             ent.inode = 0U;
                             std::memcpy(block_buf + off, &ent, sizeof(ent));
                         }
+                        if (has_tail) {
+                            Ext4Csum::write_dir_tail_csum(csum_seed(), dir_ino,
+                                                          dir_disk.i_generation, block_buf,
+                                                          m_block_size);
+                        }
                         return write_block(pblk, block_buf);
                     }
                 }
@@ -1751,8 +1788,8 @@ class Ext2Filesystem final {
         return kEnoent;
     }
 
-    [[nodiscard]] int32_t dir_update_dotdot(const Ext2DiskInode& dir_disk,
-                                            uint32_t new_parent_ino) const noexcept {
+    [[nodiscard]] int32_t dir_update_dotdot(const Ext2DiskInode& dir_disk, uint32_t new_parent_ino,
+                                            uint32_t owner_ino) const noexcept {
         if (dir_disk.i_block[0] == 0U) {
             return kEio;
         }
@@ -1762,20 +1799,27 @@ class Ext2Filesystem final {
             return rrc;
         }
 
+        const bool has_tail = has_metadata_csum() && Ext4Csum::is_dir_tail(block_buf, m_block_size);
+        const size_t usable_len =
+            has_tail ? (m_block_size - Ext4Csum::kExt4DirTailSize) : m_block_size;
         size_t off = 0U;
-        while (off + sizeof(Ext2DirEntry2) <= m_block_size) {
+        while (off + sizeof(Ext2DirEntry2) <= usable_len) {
             Ext2DirEntry2 ent{};
             std::memcpy(&ent, block_buf + off, sizeof(ent));
-            if (ent.rec_len < sizeof(Ext2DirEntry2) || off + ent.rec_len > m_block_size) {
+            if (ent.rec_len < sizeof(Ext2DirEntry2) || off + ent.rec_len > usable_len) {
                 break;
             }
             if (ent.inode != 0U && ent.name_len == 2U &&
-                off + sizeof(Ext2DirEntry2) + 2U <= m_block_size) {
+                off + sizeof(Ext2DirEntry2) + 2U <= usable_len) {
                 const auto* const ename =
                     reinterpret_cast<const char*>(block_buf + off + sizeof(ent));
                 if (ename[0] == '.' && ename[1] == '.') {
                     ent.inode = new_parent_ino;
                     std::memcpy(block_buf + off, &ent, sizeof(ent));
+                    if (has_tail) {
+                        Ext4Csum::write_dir_tail_csum(csum_seed(), owner_ino, dir_disk.i_generation,
+                                                      block_buf, m_block_size);
+                    }
                     return write_block(dir_disk.i_block[0], block_buf);
                 }
             }
@@ -1784,7 +1828,32 @@ class Ext2Filesystem final {
         return kEnoent;
     }
 
+    [[nodiscard]] bool has_metadata_csum() const noexcept {
+        return m_is_ext4 &&
+               (m_sb.s_feature_ro_compat & Ext4Csum::kExt4FeatRoCompatMetadataCsum) != 0U;
+    }
+
+    [[nodiscard]] uint32_t csum_seed() const noexcept { return Ext4Csum::csum_seed(m_sb.s_uuid); }
+
   private:
+    void update_block_bitmap_csum(uint32_t grp, const uint8_t* bitmap) noexcept {
+        const size_t bm_bytes = static_cast<size_t>(m_sb.s_blocks_per_group / 8U);
+        const uint32_t crc = Ext4Csum::bitmap_csum(csum_seed(), bitmap, bm_bytes);
+        m_bgdt[grp].bg_block_bitmap_csum_lo = static_cast<uint16_t>(crc & 0xFFFFU);
+        if (m_desc_size >= 64U) {
+            m_bgdt[grp].bg_block_bitmap_csum_hi = static_cast<uint16_t>((crc >> 16U) & 0xFFFFU);
+        }
+    }
+
+    void update_inode_bitmap_csum(uint32_t grp, const uint8_t* bitmap) noexcept {
+        const size_t bm_bytes = static_cast<size_t>(m_sb.s_inodes_per_group / 8U);
+        const uint32_t crc = Ext4Csum::bitmap_csum(csum_seed(), bitmap, bm_bytes);
+        m_bgdt[grp].bg_inode_bitmap_csum_lo = static_cast<uint16_t>(crc & 0xFFFFU);
+        if (m_desc_size >= 64U) {
+            m_bgdt[grp].bg_inode_bitmap_csum_hi = static_cast<uint16_t>((crc >> 16U) & 0xFFFFU);
+        }
+    }
+
     [[nodiscard]] uint32_t sectors_per_block() const noexcept { return m_block_size / 512U; }
 
     [[nodiscard]] int32_t write_superblock() noexcept {
@@ -1795,6 +1864,9 @@ class Ext2Filesystem final {
         if (sec_size == 0U || (sizeof(Ext2Superblock) % sec_size) != 0U ||
             (kExt2SuperblockOffset % sec_size) != 0U) {
             return kEio;
+        }
+        if (has_metadata_csum()) {
+            m_sb.s_checksum = Ext4Csum::superblock_csum(reinterpret_cast<const uint8_t*>(&m_sb));
         }
         const uint64_t lba = kExt2SuperblockOffset / sec_size;
         const size_t count = sizeof(Ext2Superblock) / sec_size;
@@ -1828,9 +1900,12 @@ class Ext2Filesystem final {
                 // Recompute CRC-16 GDT checksum for ext4 uninit_bg (GDT_CSUM without
                 // METADATA_CSUM).
                 constexpr uint32_t kGdtCsumFlag = 0x0010U;
-                constexpr uint32_t kMetadataCsumFlag = 0x0400U;
-                if (m_is_ext4 && (m_sb.s_feature_ro_compat & kGdtCsumFlag) != 0U &&
-                    (m_sb.s_feature_ro_compat & kMetadataCsumFlag) == 0U) {
+                constexpr uint32_t kMetadataCsumFlag = Ext4Csum::kExt4FeatRoCompatMetadataCsum;
+                if (m_is_ext4 && (m_sb.s_feature_ro_compat & kMetadataCsumFlag) != 0U) {
+                    const auto* const desc_bytes = reinterpret_cast<const uint8_t*>(&m_bgdt[grp]);
+                    m_bgdt[grp].bg_checksum =
+                        Ext4Csum::group_desc_csum(csum_seed(), grp, desc_bytes, copy_sz);
+                } else if (m_is_ext4 && (m_sb.s_feature_ro_compat & kGdtCsumFlag) != 0U) {
                     auto crc16_update = [](uint16_t crc, const uint8_t* data,
                                            size_t len) noexcept -> uint16_t {
                         for (size_t i = 0U; i < len; ++i) {
@@ -1920,6 +1995,9 @@ class Ext2Filesystem final {
                         constexpr uint32_t kExt4BgBlockUninit = 0x0002U;
                         m_bgdt[grp].bg_flags = static_cast<uint16_t>(
                             static_cast<uint32_t>(m_bgdt[grp].bg_flags) & ~kExt4BgBlockUninit);
+                        if (has_metadata_csum()) {
+                            update_block_bitmap_csum(grp, bitmap);
+                        }
                     }
                     bg_add_free_blocks(grp, -1);
                     add_free_blocks(-1);
@@ -1975,6 +2053,9 @@ class Ext2Filesystem final {
             return wrc;
         }
 
+        if (has_metadata_csum()) {
+            update_block_bitmap_csum(grp, bitmap);
+        }
         bg_add_free_blocks(grp, 1);
         add_free_blocks(1);
         m_bgdt_dirty = true;
@@ -2533,15 +2614,21 @@ int32_t ext2_mkdir(Inode* dir, Dentry* target, uint32_t mode) noexcept {
     std::memcpy(block_buf, &dot_ent, sizeof(dot_ent));
     block_buf[sizeof(dot_ent)] = '.';
 
+    const size_t dotdot_usable =
+        fs->has_metadata_csum() ? (blk_sz - Ext4Csum::kExt4DirTailSize) : blk_sz;
     Ext2DirEntry2 dotdot_ent{
         .inode = parent_ino,
-        .rec_len = static_cast<uint16_t>(blk_sz - dot_len),
+        .rec_len = static_cast<uint16_t>(dotdot_usable - dot_len),
         .name_len = 2U,
         .file_type = kExt2FtDir,
     };
     std::memcpy(block_buf + dot_len, &dotdot_ent, sizeof(dotdot_ent));
     block_buf[dot_len + sizeof(dotdot_ent)] = '.';
     block_buf[dot_len + sizeof(dotdot_ent) + 1U] = '.';
+    if (fs->has_metadata_csum()) {
+        Ext4Csum::write_dir_tail_csum(fs->csum_seed(), new_ino, new_disk.i_generation, block_buf,
+                                      blk_sz);
+    }
 
     rc = fs->write_block(dir_blk, block_buf);
     if (rc != kOk) {
@@ -2759,7 +2846,7 @@ int32_t ext2_rename(Inode* old_dir, Dentry* old_dentry, Inode* new_dir,
         if (rc != kOk) {
             return rc;
         }
-        rc = fs->dir_update_dotdot(src_disk, new_dir_ino);
+        rc = fs->dir_update_dotdot(src_disk, new_dir_ino, src_ino);
         if (rc != kOk) {
             return rc;
         }
