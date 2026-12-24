@@ -229,7 +229,7 @@ TEST_CASE("sysfs and procfs readdir, fd links, and read-only mutating ops", "[fs
 
     // sysfs lookup of remaining subdirs and read-only ops
     for (const char* p : {"/sys/class/input", "/sys/class/net", "/sys/class/graphics",
-                          "/sys/devices/virtual", "/sys/block"}) {
+                          "/sys/devices/virtual", "/sys/block", "/sys/fs", "/sys/fs/cgroup"}) {
         Kernel::FS::Dentry* d = nullptr;
         CHECK(Kernel::FS::vfs_namei(p, nullptr, &d) == Kernel::FS::kOk);
         if (d != nullptr) {
