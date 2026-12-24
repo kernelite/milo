@@ -27,6 +27,7 @@ DEBIAN_BASH_CPIO          := $(INITRDS_DIR)/debian-bash.cpio
 DEBIAN_WAYLAND_CPIO       := $(INITRDS_DIR)/debian-wayland.cpio
 DEBIAN_APT_IMG            := $(BUILD_DIR)/debian-apt.img
 DEBIAN_CHROMIUM_IMG       := $(BUILD_DIR)/debian-chromium.img
+DEBIAN_MILO_IMG           := $(BUILD_DIR)/debian-milo.img
 INITRD                 ?= $(BUSYBOX_CPIO)
 
 # Freestanding C++ flags
@@ -469,13 +470,13 @@ QEMUFLAGS      := $(QEMU_COMMON_FLAGS) -nographic
 QEMU_VNC_FLAGS := $(QEMU_COMMON_FLAGS) -vnc $(QEMU_VNC_DISPLAY) -serial mon:stdio
 GDB       ?= gdb-multiarch
 
-ifeq ($(filter $(DISK_IMG),$(DEBIAN_APT_IMG) $(DEBIAN_CHROMIUM_IMG)),)
+ifeq ($(filter $(DISK_IMG),$(DEBIAN_APT_IMG) $(DEBIAN_CHROMIUM_IMG) $(DEBIAN_MILO_IMG)),)
 $(DISK_IMG):
 	dd if=/dev/zero of=$@ bs=1M count=$(DISK_SIZE_MB)
 	mkfs.ext2 -F -q -b 1024 $@
 endif
 
-.PHONY: disk setup-debian-apt-disk setup-debian-chromium-disk
+.PHONY: disk setup-debian-apt-disk setup-debian-chromium-disk setup-debian-milo-disk
 disk: $(DISK_IMG)
 
 $(DEBIAN_APT_IMG): scripts/lib/debian_stage.sh scripts/setup_debian_apt_disk.sh
@@ -488,11 +489,19 @@ $(DEBIAN_CHROMIUM_IMG): scripts/lib/debian_stage.sh scripts/setup_debian_chromiu
 
 setup-debian-chromium-disk: $(DEBIAN_CHROMIUM_IMG)
 
+$(DEBIAN_MILO_IMG): scripts/lib/debian_stage.sh scripts/setup_debian_milo_disk.sh
+	@bash scripts/setup_debian_milo_disk.sh $(DEBIAN_BASH_DEBS_DIR) $(DEBIAN_MILO_IMG)
+
+setup-debian-milo-disk: $(DEBIAN_MILO_IMG)
+
 run-debian-apt: $(BUILD_DIR)/$(TARGET) $(DEBIAN_BASH_CPIO) $(DEBIAN_APT_IMG)
 	@$(MAKE) run INITRD=$(DEBIAN_BASH_CPIO) DISK_IMG=$(DEBIAN_APT_IMG)
 
 run-debian-chromium: $(BUILD_DIR)/$(TARGET) $(DEBIAN_BASH_CPIO) $(DEBIAN_CHROMIUM_IMG)
 	@$(MAKE) run INITRD=$(DEBIAN_BASH_CPIO) DISK_IMG=$(DEBIAN_CHROMIUM_IMG) QEMU_MEM=4096M
+
+run-debian-milo: $(BUILD_DIR)/$(TARGET) $(DEBIAN_BASH_CPIO) $(DEBIAN_MILO_IMG)
+	@$(MAKE) run INITRD=$(DEBIAN_BASH_CPIO) DISK_IMG=$(DEBIAN_MILO_IMG) QEMU_MEM=2048M
 
 run: $(BUILD_DIR)/$(TARGET) $(INITRD) $(DISK_IMG)
 	$(QEMU) $(QEMUFLAGS)
