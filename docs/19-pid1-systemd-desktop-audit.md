@@ -1,0 +1,59 @@
+<!--
+  SPDX-License-Identifier: GPL-3.0-only
+  Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
+-->
+
+# 19 — PID 1 / `systemd` Desktop Prerequisites Audit
+
+This document audits the syscall and virtual-filesystem surface probed by unmodified Debian Bookworm `arm64` `systemd`, `dbus-daemon`, and `udevd`, tracks what is already implemented in Milo, what was added for **#550**, and what remains intentionally deferred.
+
+---
+
+## 1. Syscall & Filesystem Compatibility Matrix
+
+| Feature / Syscall | Consumer | Status in Milo | Notes |
+| :--- | :--- | :--- | :--- |
+| `eventfd2` (`19`), `epoll_create1`/`ctl`/`pwait` (`20`–`22`) | `systemd`, `dbus-daemon`, `udevd` | **Supported** | Used by event loops and `wl_compositor`. |
+| `timerfd_create`/`settime`/`gettime` (`85`–`87`) | `systemd`, `dbus-daemon` | **Supported** | Used for timers and watchdogs. |
+| `signalfd4` (`74`) | `systemd`, `udevd` | **Supported** | Dispatched via `sys_signalfd4`. |
+| `inotify_init1`/`add_watch`/`rm_watch` (`26`–`28`) | `systemd`, `udevd`, desktop apps | **Supported** | Dispatched via `sys_inotify_*`. |
+| `mount` (`40`), `umount2` (`39`), `pivot_root` (`41`) | `systemd`, `enter-debian` | **Supported** | Includes GPT `/dev/vdaN` resolution (#549). |
+| `capget` (`90`), `capset` (`91`) | `systemd`, `dbus-daemon` | **Supported** | Dispatched via `sys_capget` / `sys_capset`. |
+| `clone3` (`435`) | `systemd`, `glibc` | **Supported** | Dispatched via `sys_clone3`. |
+| `cgroup2` mount (`/sys/fs/cgroup`) | `systemd` (unified hierarchy) | **Supported (minimal, #550)** | `mount -t cgroup2` creates a writable `tmpfs`-backed unified hierarchy seeded with `cgroup.controllers`, `cgroup.subtree_control`, `cgroup.procs`, and `cgroup.threads`. |
+| `/run/dbus`, `/run/udev` runtime dirs | `dbus-daemon`, `udevd`, Wayland | **Staged (#550)** | Created automatically by `enter-debian`. |
+| `unshare` / `setns` / PID & mount namespaces | `systemd` service sandboxing | **Deferred (`-ENOSYS`)** | Container/sandboxing isolation deferred for microkernel TCB simplicity. |
+| `bpf` (`280`), `seccomp` (`277`) | `systemd` unit filtering | **Deferred (`-ENOSYS`)** | Optional hardening; desktop sessions do not require eBPF/seccomp. |
+| Full `cgroup2` resource controllers (`cpu`, `memory`, `io`) | `systemd` slices | **Deferred** | Unified directory tree and control files are writable; kernel enforcement is out of scope for #550. |
+| `netlink` `NETLINK_KOBJECT_UEVENT` hotplug broadcast | `udevd` | **Partial / Follow-up** | Basic `AF_NETLINK` socket support exists; dynamic hotplug uevent emission is follow-up work. |
+
+---
+
+## 2. Verification of Staged Prerequisites
+
+### `cgroup2` Unified Hierarchy
+
+Inside Milo (or Debian/Milo via `enter-debian`):
+
+```bash
+mkdir -p /sys/fs/cgroup
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+ls /sys/fs/cgroup
+# cgroup.controllers  cgroup.procs  cgroup.subtree_control  cgroup.threads
+mkdir /sys/fs/cgroup/system.slice
+```
+
+### Runtime Directories
+
+`enter-debian` prepares:
+
+- `/run/user/0` (Wayland socket `wayland-0`)
+- `/run/dbus` (D-Bus system bus socket directory)
+- `/run/udev` (`udevd` runtime state directory)
+- `/sys/fs/cgroup` (mounted `cgroup2` unified hierarchy)
+
+---
+
+## 3. Keeping Existing Boot Paths Working
+
+The existing `make run`, `milo>` kernel shell, and `make run-debian-milo` (`enter-debian` → `/bin/bash`) boot paths remain unchanged and continue to pass all smoke and regression gates throughout the transition toward a full desktop PID 1.
