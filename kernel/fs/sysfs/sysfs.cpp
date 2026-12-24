@@ -31,6 +31,8 @@ enum class SysNodeKind : uint8_t {
     DevicesDir = 10U,
     DevicesPlatformDir = 11U,
     DevicesVirtualDir = 12U,
+    FsDir = 13U,
+    FsCgroupDir = 14U,
 };
 
 [[nodiscard]] Kernel::Drivers::Block::BlockDevice* sysfs_primary_blk() noexcept {
@@ -115,6 +117,9 @@ int32_t sysfs_lookup(Inode* dir, Dentry* target) noexcept {
         } else if (name == "devices") {
             child = SysNodeKind::DevicesDir;
             found = true;
+        } else if (name == "fs") {
+            child = SysNodeKind::FsDir;
+            found = true;
         }
     } else if (kind == SysNodeKind::ClassDir) {
         if (name == "drm") {
@@ -147,6 +152,11 @@ int32_t sysfs_lookup(Inode* dir, Dentry* target) noexcept {
             found = true;
         } else if (name == "virtual") {
             child = SysNodeKind::DevicesVirtualDir;
+            found = true;
+        }
+    } else if (kind == SysNodeKind::FsDir) {
+        if (name == "cgroup") {
+            child = SysNodeKind::FsCgroupDir;
             found = true;
         }
     }
@@ -253,8 +263,9 @@ int32_t sysfs_readdir(File* file, DirEntryInfo* out_entry) noexcept {
             {"class", SysNodeKind::ClassDir, kModeDir},
             {"block", SysNodeKind::BlockDir, kModeDir},
             {"devices", SysNodeKind::DevicesDir, kModeDir},
+            {"fs", SysNodeKind::FsDir, kModeDir},
         };
-        if (idx >= 3U) {
+        if (idx >= 4U) {
             return 0;
         }
         out_entry->ino = static_cast<uint64_t>(kRoot[idx].kind);
@@ -316,6 +327,17 @@ int32_t sysfs_readdir(File* file, DirEntryInfo* out_entry) noexcept {
         copy_sys_name(*out_entry, StringView(kDev[idx].name));
         file->set_offset(idx + 1U);
         return 1;
+    }
+
+    if (kind == SysNodeKind::FsDir) {
+        if (idx == 0U) {
+            out_entry->ino = static_cast<uint64_t>(SysNodeKind::FsCgroupDir);
+            out_entry->type = kModeDir;
+            copy_sys_name(*out_entry, StringView("cgroup"));
+            file->set_offset(1U);
+            return 1;
+        }
+        return 0;
     }
 
     return 0;
