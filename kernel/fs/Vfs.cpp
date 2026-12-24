@@ -32,6 +32,7 @@ struct VfsState {
 
 VfsState g_vfs{};
 constinit Sync::IrqSpinLock g_vfs_pool_lock{};
+constinit Sync::IrqSpinLock g_dentry_tree_lock{};
 
 void notify_inotify(const Dentry* dentry, const Inode* target_inode, uint32_t event_mask,
                     uint32_t cookie = 0U) noexcept {
@@ -510,17 +511,21 @@ int32_t Inode::resolve_page(uint64_t page_offset, size_t page_size, uintptr_t& o
 }
 
 void Inode::retain() noexcept {
-    if (m_active) {
-        ++m_refcount;
+    if (__atomic_load_n(&m_active, __ATOMIC_ACQUIRE)) {
+        __atomic_fetch_add(&m_refcount, 1U, __ATOMIC_RELAXED);
     }
 }
 
 void Inode::release() noexcept {
-    if (!m_active || m_refcount == 0U) {
+    if (!__atomic_load_n(&m_active, __ATOMIC_ACQUIRE)) {
         return;
     }
-    --m_refcount;
-    if (m_refcount == 0U) {
+    uint32_t expected = __atomic_load_n(&m_refcount, __ATOMIC_RELAXED);
+    while (expected > 0U &&
+           !__atomic_compare_exchange_n(&m_refcount, &expected, expected - 1U, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+    }
+    if (expected == 1U) {
         if (m_sb != nullptr && m_sb->destroy_inode(this)) {
             return;
         }
@@ -531,17 +536,21 @@ void Inode::release() noexcept {
 // --- Dentry lifecycle & hierarchy methods ---
 
 void Dentry::retain() noexcept {
-    if (m_active) {
-        ++m_refcount;
+    if (__atomic_load_n(&m_active, __ATOMIC_ACQUIRE)) {
+        __atomic_fetch_add(&m_refcount, 1U, __ATOMIC_RELAXED);
     }
 }
 
 void Dentry::release() noexcept {
-    if (!m_active || m_refcount == 0U) {
+    if (!__atomic_load_n(&m_active, __ATOMIC_ACQUIRE)) {
         return;
     }
-    --m_refcount;
-    if (m_refcount == 0U) {
+    uint32_t expected = __atomic_load_n(&m_refcount, __ATOMIC_RELAXED);
+    while (expected > 0U &&
+           !__atomic_compare_exchange_n(&m_refcount, &expected, expected - 1U, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+    }
+    if (expected == 1U) {
         if (m_inode != nullptr) {
             m_inode->release();
             m_inode = nullptr;
@@ -554,12 +563,14 @@ void Dentry::attach_child(Dentry* child) noexcept {
     if (child == nullptr || child == this) {
         return;
     }
+    const Sync::IrqSpinLockGuard guard(g_dentry_tree_lock);
     child->m_parent = this;
     child->m_next_sibling = m_first_child;
     m_first_child = child;
 }
 
 void Dentry::detach() noexcept {
+    const Sync::IrqSpinLockGuard guard(g_dentry_tree_lock);
     if (m_parent == nullptr) {
         return;
     }
@@ -582,6 +593,7 @@ void Dentry::detach() noexcept {
 }
 
 Dentry* Dentry::find_child(StringView child_name) const noexcept {
+    const Sync::IrqSpinLockGuard guard(g_dentry_tree_lock);
     for (Dentry* cur = m_first_child; cur != nullptr; cur = cur->m_next_sibling) {
         if (cur->is_active() && cur->name_view() == child_name) {
             return cur;
@@ -593,17 +605,21 @@ Dentry* Dentry::find_child(StringView child_name) const noexcept {
 // --- File lifecycle & I/O operation methods ---
 
 void File::retain() noexcept {
-    if (m_active) {
-        ++m_refcount;
+    if (__atomic_load_n(&m_active, __ATOMIC_ACQUIRE)) {
+        __atomic_fetch_add(&m_refcount, 1U, __ATOMIC_RELAXED);
     }
 }
 
 void File::release() noexcept {
-    if (!m_active || m_refcount == 0U) {
+    if (!__atomic_load_n(&m_active, __ATOMIC_ACQUIRE)) {
         return;
     }
-    --m_refcount;
-    if (m_refcount == 0U) {
+    uint32_t expected = __atomic_load_n(&m_refcount, __ATOMIC_RELAXED);
+    while (expected > 0U &&
+           !__atomic_compare_exchange_n(&m_refcount, &expected, expected - 1U, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+    }
+    if (expected == 1U) {
         if (m_f_ops != nullptr && m_f_ops->release != nullptr) {
             (void)m_f_ops->release(m_inode, this);
         }

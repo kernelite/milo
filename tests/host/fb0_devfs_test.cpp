@@ -83,7 +83,7 @@ TEST_CASE("/dev/fb0 ioctl, read/write/lseek, MAP_SHARED mmap, fork sharing, and 
     auto as_res = Kernel::MM::AddressSpace::create();
     REQUIRE(as_res.is_ok());
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
-    proc->set_mmap_next_vaddr(0x3FFE0000ULL);
+    proc->set_mmap_next_vaddr(0x3F000000ULL);
 
     auto* const prev_proc = Kernel::Process::Process::current();
     Kernel::Process::Process::set_current(proc);

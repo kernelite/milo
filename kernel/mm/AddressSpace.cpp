@@ -112,7 +112,7 @@ bool AddressSpace::add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::Page
                            uint64_t prot, uint64_t map_flags, MemoryObject* backing_obj,
                            uint64_t file_offset) noexcept {
     const Kernel::Sync::IrqSpinLockGuard guard(m_lock);
-    if (start_vaddr >= end_vaddr || m_vma_count >= MAX_VMAS) {
+    if (start_vaddr >= end_vaddr) {
         return false;
     }
 
@@ -144,10 +144,6 @@ bool AddressSpace::add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::Page
         }
     }
 
-    for (size_t idx = m_vma_count; idx > insert_idx; --idx) {
-        m_vmas[idx] = m_vmas[idx - 1U];
-    }
-
     Vma entry{
         .start_vaddr = start_vaddr,
         .end_vaddr = end_vaddr,
@@ -157,6 +153,41 @@ bool AddressSpace::add_vma(uintptr_t start_vaddr, uintptr_t end_vaddr, HAL::Page
         .backing_obj = backing_obj,
         .file_offset = file_offset,
     };
+
+    // Coalesce adjacent anonymous VMAs with identical flags/prot to avoid exhausting MAX_VMAS
+    // under large allocators (e.g., GCC's ggc-page.cc issuing thousands of 2 MiB anonymous mmaps).
+    auto can_merge = [](const Vma& left, const Vma& right) noexcept -> bool {
+        return left.backing_obj == nullptr && right.backing_obj == nullptr &&
+               left.end_vaddr == right.start_vaddr && left.page_flags == right.page_flags &&
+               left.prot == right.prot && left.map_flags == right.map_flags;
+    };
+
+    if (insert_idx > 0U && can_merge(m_vmas[insert_idx - 1U], entry)) {
+        m_vmas[insert_idx - 1U].end_vaddr = end_vaddr;
+        if (insert_idx < m_vma_count && can_merge(m_vmas[insert_idx - 1U], m_vmas[insert_idx])) {
+            m_vmas[insert_idx - 1U].end_vaddr = m_vmas[insert_idx].end_vaddr;
+            for (size_t idx = insert_idx; idx + 1U < m_vma_count; ++idx) {
+                m_vmas[idx] = m_vmas[idx + 1U];
+            }
+            --m_vma_count;
+            m_vmas[m_vma_count] = Vma{};
+        }
+        return true;
+    }
+
+    if (insert_idx < m_vma_count && can_merge(entry, m_vmas[insert_idx])) {
+        m_vmas[insert_idx].start_vaddr = start_vaddr;
+        return true;
+    }
+
+    if (m_vma_count >= MAX_VMAS) {
+        return false;
+    }
+
+    for (size_t idx = m_vma_count; idx > insert_idx; --idx) {
+        m_vmas[idx] = m_vmas[idx - 1U];
+    }
+
     retain_vma_backing(entry);
     m_vmas[insert_idx] = entry;
     ++m_vma_count;

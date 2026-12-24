@@ -84,4 +84,15 @@ class Duration {
     uint64_t m_ns{0ULL};
 };
 
+// Default wall-clock epoch (2026-01-01T00:00:00Z) used when no hardware RTC is configured.
+inline constexpr uint64_t DEFAULT_WALL_EPOCH_SECS = 1767225600ULL;
+
+[[nodiscard]] constexpr uint64_t wall_time_ns(uint64_t monotonic_ns) noexcept {
+    return (DEFAULT_WALL_EPOCH_SECS * Duration::NS_PER_SEC) + monotonic_ns;
+}
+
+[[nodiscard]] constexpr uint32_t wall_time_secs(uint64_t monotonic_ns) noexcept {
+    return static_cast<uint32_t>(DEFAULT_WALL_EPOCH_SECS + (monotonic_ns / Duration::NS_PER_SEC));
+}
+
 } // namespace Kernel::Time

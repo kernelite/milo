@@ -41,7 +41,7 @@ void cmd_test_vma_mmap() noexcept {
         return;
     }
     proc->address_space() = static_cast<Kernel::MM::AddressSpace&&>(as_res.value());
-    proc->set_mmap_next_vaddr(0x3FFDC000ULL);
+    proc->set_mmap_next_vaddr(0x3F000000ULL);
 
     auto* const prev_proc = Kernel::Process::Process::current();
     Kernel::Process::Process::set_current(proc);
