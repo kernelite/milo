@@ -124,6 +124,21 @@ fi
 
 WL_SOCK="${MNT}/run/user/0/wayland-0"
 WL_PID_FILE="${MNT}/run/user/0/wl_compositor.pid"
+STARTED_WL_PID=""
+
+cleanup_on_exit() {
+    if [ -n "${STARTED_WL_PID}" ]; then
+        kill "${STARTED_WL_PID}" 2>/dev/null || true
+        wait "${STARTED_WL_PID}" 2>/dev/null || true
+        rm -f "${WL_SOCK}" "${WL_PID_FILE}"
+    fi
+    if command -v sync >/dev/null 2>&1; then
+        sync || true
+    elif [ -x "${MNT}/bin/sync" ]; then
+        "${MNT}/bin/sync" || true
+    fi
+}
+trap cleanup_on_exit EXIT INT TERM
 
 is_compositor_running() {
     local pid line is_wl is_alive
@@ -153,7 +168,8 @@ if [ "${START_COMPOSITOR}" -eq 1 ] && [ -x /bin/wl_compositor ]; then
     if ! is_compositor_running || [ ! -S "${WL_SOCK}" ]; then
         rm -f "${WL_SOCK}" "${WL_PID_FILE}"
         XDG_RUNTIME_DIR="${MNT}/run/user/0" /bin/wl_compositor --timeout-ms 0 &
-        printf '%s\n' "$!" > "${WL_PID_FILE}"
+        STARTED_WL_PID="$!"
+        printf '%s\n' "${STARTED_WL_PID}" > "${WL_PID_FILE}"
         tries=0
         while [ ! -S "${WL_SOCK}" ] && [ "${tries}" -lt 50 ]; do
             tries=$((tries + 1))
@@ -187,7 +203,7 @@ if [ "${LAUNCH_CHROMIUM}" -eq 1 ]; then
     rm -f "${MNT}/tmp/chrome-prof/SingletonLock" \
           "${MNT}/tmp/chrome-prof/SingletonSocket" \
           "${MNT}/tmp/chrome-prof/SingletonCookie"
-    exec "${CHROOT}" "${MNT}" /usr/bin/env "${ENV_ARGS[@]}" \
+    "${CHROOT}" "${MNT}" /usr/bin/env "${ENV_ARGS[@]}" \
         /usr/lib/chromium/chromium \
         --no-sandbox \
         --single-process \
@@ -208,10 +224,13 @@ if [ "${LAUNCH_CHROMIUM}" -eq 1 ]; then
         --user-data-dir=/tmp/chrome-prof \
         --lang=en-US \
         "${CHROMIUM_URL}"
+    exit $?
 fi
 
 if [ "$#" -gt 0 ]; then
-    exec "${CHROOT}" "${MNT}" /usr/bin/env "${ENV_ARGS[@]}" "$@"
+    "${CHROOT}" "${MNT}" /usr/bin/env "${ENV_ARGS[@]}" "$@"
+    exit $?
 fi
 
-exec "${CHROOT}" "${MNT}" /usr/bin/env "${ENV_ARGS[@]}" /bin/bash -i
+"${CHROOT}" "${MNT}" /usr/bin/env "${ENV_ARGS[@]}" /bin/bash -i
+exit $?

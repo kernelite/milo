@@ -2161,6 +2161,8 @@ void ext2_destroy_inode(Inode* inode) noexcept {
             fs->free_all_inode_blocks(disk);
             disk.i_size = 0U;
             disk.i_links_count = 0U;
+            const uint32_t dtime = ext2_now_secs();
+            disk.i_dtime = (dtime != 0U) ? dtime : 1U;
             (void)fs->write_disk_inode(ino, disk);
         }
         (void)fs->free_inode(ino, inode->is_dir());
