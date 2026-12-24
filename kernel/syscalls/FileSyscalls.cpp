@@ -29,6 +29,39 @@ Kernel::Drivers::Block::PartitionBlockDevice
 Kernel::Drivers::Block::PartitionBlockDevice
     g_ext_part_slices[Kernel::Drivers::Block::kMaxGptPartitions]{};
 #endif
+
+void seed_cgroup2_root(Kernel::FS::Superblock* sb) noexcept {
+    if (sb == nullptr) {
+        return;
+    }
+    auto* const root = sb->get_root();
+    if (root == nullptr) {
+        return;
+    }
+    auto* const root_inode = root->get_inode();
+    if (root_inode == nullptr) {
+        return;
+    }
+    static constexpr const char* kControlFiles[] = {
+        "cgroup.controllers",
+        "cgroup.subtree_control",
+        "cgroup.procs",
+        "cgroup.threads",
+    };
+    for (const char* name : kControlFiles) {
+        auto* const dentry =
+            Kernel::FS::vfs_alloc_dentry(sb, root, Kernel::FS::StringView(name, cstr_len(name)));
+        if (dentry == nullptr) {
+            continue;
+        }
+        if (root_inode->create(dentry, Kernel::FS::kModeReg | 0644U) == Kernel::FS::kOk) {
+            root->attach_child(dentry);
+        } else {
+            dentry->release();
+        }
+    }
+}
+
 } // namespace
 
 // ==========================================================================
@@ -1899,6 +1932,11 @@ int64_t sys_mount(uintptr_t user_source, uintptr_t user_target, uintptr_t user_f
     int32_t create_rc = ERR_ENODEV;
     if (fs_sv == "tmpfs") {
         create_rc = Kernel::FS::tmpfs_create_sb(&sb);
+    } else if (fs_sv == "cgroup2") {
+        create_rc = Kernel::FS::tmpfs_create_sb(&sb);
+        if (create_rc == Kernel::FS::kOk && sb != nullptr) {
+            seed_cgroup2_root(sb);
+        }
     } else if (fs_sv == "proc" || fs_sv == "procfs") {
         create_rc = Kernel::FS::procfs_create_sb(&sb);
     } else if (fs_sv == "sysfs") {

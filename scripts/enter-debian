@@ -110,7 +110,10 @@ mount_if_needed sysfs sysfs "${MNT}/sys"
 mount_if_needed tmpfs tmpfs "${MNT}/tmp"
 mount_if_needed tmpfs tmpfs "${MNT}/run"
 
-mkdir -p "${MNT}/run/user/0" "${MNT}/tmp/shm"
+mkdir -p "${MNT}/run/user/0" "${MNT}/run/dbus" "${MNT}/run/udev" "${MNT}/tmp/shm"
+if [ -d "${MNT}/sys/fs/cgroup" ]; then
+    mount_if_needed cgroup2 cgroup2 "${MNT}/sys/fs/cgroup" || true
+fi
 
 CHROOT=""
 if [ -x "${MNT}/usr/sbin/chroot" ]; then

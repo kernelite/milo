@@ -32,6 +32,7 @@
 | [16 — Browser Compatibility Notes & Launch Flags](16-browser-compatibility-notes.md) | Reproducible QEMU Chromium setup, staged launch flags, verified capabilities, and deferred follow-up items (Issue #484). |
 | [17 — SMP Architecture & Lock-Ordering Rules](17-smp-architecture-and-locking.md) | SMP boot flow (FDT/PSCI), `PerCpu` state, `IrqSpinLock` hierarchy, `IpiVector` SGIs, `QEMU_SMP=4`, and SMP stress verification. |
 | [18 — Debian/Milo Preview Guide](18-debian-milo-preview.md) | Staging `build/debian-milo.img` from unmodified Debian Bookworm `arm64` `.deb`s, booting with `wl_compositor`, smoke gate, `dpkg`/`apt`, and clean shutdown (Epic #488). |
+| [19 — PID 1 / `systemd` Desktop Prerequisites Audit](19-pid1-systemd-desktop-audit.md) | Syscall/fs audit for Debian `systemd`, `dbus-daemon`, and `udevd`; minimal `cgroup2` mount and `/run/dbus`/`/run/udev` readiness (#550). |
 | [Subsystem Ownership & Interface Map](SUBSYSTEMS.md) | Subsystem boundaries, public headers, compile-time feature toggles, dependencies, and scoped `ai-dump` / `test-host-slice` workflows. |
 
 ## Reference & Architecture Decision Records
