@@ -359,6 +359,24 @@ TEST_CASE("ProcessControlSyscalls capset, waitid, sched, priority, prctl, and pt
     CHECK(sys_prctl(PR_GET_DUMPABLE, 0U, 0U, 0U, 0U) == 1);
     CHECK(sys_prctl(PR_SET_NO_NEW_PRIVS, 1U, 0U, 0U, 0U) == 0);
     CHECK(sys_prctl(PR_GET_NO_NEW_PRIVS, 0U, 0U, 0U, 0U) == 1);
+    CHECK(sys_prctl(7U, 0U, 0U, 0U, 0U) == 0); // PR_GET_KEEPCAPS
+    CHECK(sys_prctl(8U, 1U, 0U, 0U, 0U) == 0); // PR_SET_KEEPCAPS
+    CHECK(sys_prctl(8U, 2U, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_prctl(23U, 0U, 0U, 0U, 0U) == 1); // PR_CAPBSET_READ
+    CHECK(sys_prctl(23U, 64U, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_prctl(24U, 0U, 0U, 0U, 0U) == 0); // PR_CAPBSET_DROP
+    CHECK(sys_prctl(24U, 64U, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_prctl(47U, 4U, 0U, 0U, 0U) == 0); // PR_CAP_AMBIENT_CLEAR_ALL
+    CHECK(sys_prctl(47U, 2U, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_prctl(7U, 0U, 0U, 0U, 0U) == 0); // PR_GET_KEEPCAPS
+    CHECK(sys_prctl(8U, 1U, 0U, 0U, 0U) == 0); // PR_SET_KEEPCAPS
+    CHECK(sys_prctl(8U, 2U, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_prctl(23U, 0U, 0U, 0U, 0U) == 1); // PR_CAPBSET_READ
+    CHECK(sys_prctl(23U, 64U, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_prctl(24U, 0U, 0U, 0U, 0U) == 0); // PR_CAPBSET_DROP
+    CHECK(sys_prctl(24U, 64U, 0U, 0U, 0U) == ERR_EINVAL);
+    CHECK(sys_prctl(47U, 4U, 0U, 0U, 0U) == 0); // PR_CAP_AMBIENT_CLEAR_ALL
+    CHECK(sys_prctl(47U, 2U, 0U, 0U, 0U) == ERR_EINVAL);
     CHECK(sys_prctl(0x9999U, 0U, 0U, 0U, 0U) == ERR_EINVAL);
 
     // waitid error paths & WNOHANG with no children
