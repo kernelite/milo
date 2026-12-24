@@ -20,12 +20,12 @@ This document audits the syscall and virtual-filesystem surface probed by unmodi
 | `mount` (`40`), `umount2` (`39`), `pivot_root` (`41`) | `systemd`, `enter-debian` | **Supported** | Includes GPT `/dev/vdaN` resolution (#549). |
 | `capget` (`90`), `capset` (`91`) | `systemd`, `dbus-daemon` | **Supported** | Dispatched via `sys_capget` / `sys_capset`. |
 | `clone3` (`435`) | `systemd`, `glibc` | **Supported** | Dispatched via `sys_clone3`. |
-| `cgroup2` mount (`/sys/fs/cgroup`) | `systemd` (unified hierarchy) | **Supported (minimal, #550)** | `mount -t cgroup2` creates a writable `tmpfs`-backed unified hierarchy seeded with `cgroup.controllers`, `cgroup.subtree_control`, `cgroup.procs`, and `cgroup.threads`. |
-| `/run/dbus`, `/run/udev` runtime dirs | `dbus-daemon`, `udevd`, Wayland | **Staged (#550)** | Created automatically by `enter-debian`. |
+| `cgroup2` mount (`/sys/fs/cgroup`) | `systemd` (unified hierarchy) | **Supported (#550, #567)** | `sysfs` exposes `/sys/fs/cgroup`; `enter-debian` mounts `cgroup2` automatically (`cgroup.controllers`, `cgroup.subtree_control`, `cgroup.procs`, `cgroup.threads`). |
+| `/run/dbus`, `/run/udev` runtime dirs | `dbus-daemon`, `udevd`, Wayland | **Verified (#550, #568)** | Created automatically by `enter-debian`. Unmodified Debian `dbus-daemon --system --nofork` starts and creates `/run/dbus/system_bus_socket` (after `prctl` `PR_*_KEEPCAPS`/`PR_CAPBSET_*`/`PR_CAP_AMBIENT_CLEAR_ALL` in #568). |
 | `unshare` / `setns` / PID & mount namespaces | `systemd` service sandboxing | **Deferred (`-ENOSYS`)** | Container/sandboxing isolation deferred for microkernel TCB simplicity. |
 | `bpf` (`280`), `seccomp` (`277`) | `systemd` unit filtering | **Deferred (`-ENOSYS`)** | Optional hardening; desktop sessions do not require eBPF/seccomp. |
 | Full `cgroup2` resource controllers (`cpu`, `memory`, `io`) | `systemd` slices | **Deferred** | Unified directory tree and control files are writable; kernel enforcement is out of scope for #550. |
-| `netlink` `NETLINK_KOBJECT_UEVENT` hotplug broadcast | `udevd` | **Partial / Follow-up** | Basic `AF_NETLINK` socket support exists; dynamic hotplug uevent emission is follow-up work. |
+| `netlink` `NETLINK_KOBJECT_UEVENT` hotplug broadcast | `udevd` | **Supported (minimal, #569)** | `AF_NETLINK` + `NETLINK_KOBJECT_UEVENT` bind/poll/multicast + `broadcast_device_uevent()` helper formatting standard null-delimited `add@` uevents. |
 
 ---
 
