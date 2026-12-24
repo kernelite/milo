@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Marco Buschini <marco.buschini@gmail.com>
 
+#include "drivers/block/gpt.hpp"
 #include "fs/devfs/devfs.hpp"
 #if MILO_ENABLE_EXT2
 #include "fs/ext2/ext2.hpp"
@@ -16,6 +17,19 @@
 #include <new>
 
 namespace Kernel::Syscalls {
+
+namespace {
+#if MILO_ENABLE_VIRTIO_BLK
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+Kernel::Drivers::Block::PartitionBlockDevice
+    g_vfat_part_slices[Kernel::Drivers::Block::kMaxGptPartitions]{};
+#endif
+#if MILO_ENABLE_EXT2
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+Kernel::Drivers::Block::PartitionBlockDevice
+    g_ext_part_slices[Kernel::Drivers::Block::kMaxGptPartitions]{};
+#endif
+} // namespace
 
 // ==========================================================================
 // VFS, Directory, Pipe & Descriptor Syscalls
@@ -1821,11 +1835,21 @@ int64_t sys_umount2(uintptr_t user_target, int32_t flags) noexcept {
     return 0;
 }
 
-int64_t sys_mount(uintptr_t /*user_source*/, uintptr_t user_target, uintptr_t user_fstype,
+int64_t sys_mount(uintptr_t user_source, uintptr_t user_target, uintptr_t user_fstype,
                   uint64_t mount_flags, uintptr_t /*user_data*/) noexcept {
     auto* const proc = Kernel::Process::Process::current();
     if (proc == nullptr) {
         return ERR_EINVAL;
+    }
+
+    char source_path[Kernel::Process::MAX_PATH_LEN]{};
+    if (user_source != 0U) {
+        size_t source_len = 0U;
+        const int64_t source_rc = copy_user_cstring(proc->address_space().root_paddr(), user_source,
+                                                    source_path, sizeof(source_path), source_len);
+        if (source_rc < 0) {
+            source_path[0] = '\0';
+        }
     }
 
     char target_path[Kernel::Process::MAX_PATH_LEN]{};
@@ -1881,7 +1905,18 @@ int64_t sys_mount(uintptr_t /*user_source*/, uintptr_t user_target, uintptr_t us
         create_rc = Kernel::FS::sysfs_create_sb(&sb);
     } else if (fs_sv == "vfat" || fs_sv == "msdos") {
 #if MILO_ENABLE_VIRTIO_BLK
-        auto* const blk = HAL::Platform::primary_block_device();
+        auto* const raw_blk = HAL::Platform::primary_block_device();
+        if (raw_blk == nullptr) {
+            return ERR_ENODEV;
+        }
+        uint32_t part_num = 0U;
+        const bool is_part =
+            Kernel::Drivers::Block::parse_vda_partition_number(source_path, part_num);
+        const size_t slot = (is_part && part_num <= Kernel::Drivers::Block::kMaxGptPartitions)
+                                ? (part_num - 1U)
+                                : 0U;
+        auto* const blk = Kernel::Drivers::Block::resolve_block_device_for_source(
+            raw_blk, source_path, g_vfat_part_slices[slot]);
         if (blk == nullptr) {
             return ERR_ENODEV;
         }
@@ -1891,7 +1926,18 @@ int64_t sys_mount(uintptr_t /*user_source*/, uintptr_t user_target, uintptr_t us
 #endif
     } else if (fs_sv == "ext2" || fs_sv == "ext4") {
 #if MILO_ENABLE_EXT2
-        auto* const blk = HAL::Platform::primary_block_device();
+        auto* const raw_blk = HAL::Platform::primary_block_device();
+        if (raw_blk == nullptr) {
+            return ERR_ENODEV;
+        }
+        uint32_t part_num = 0U;
+        const bool is_part =
+            Kernel::Drivers::Block::parse_vda_partition_number(source_path, part_num);
+        const size_t slot = (is_part && part_num <= Kernel::Drivers::Block::kMaxGptPartitions)
+                                ? (part_num - 1U)
+                                : 0U;
+        auto* const blk = Kernel::Drivers::Block::resolve_block_device_for_source(
+            raw_blk, source_path, g_ext_part_slices[slot]);
         if (blk == nullptr) {
             return ERR_ENODEV;
         }
