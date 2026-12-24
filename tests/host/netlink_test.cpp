@@ -285,6 +285,45 @@ TEST_CASE("NETLINK_KOBJECT_UEVENT delivers multicast uevents and integrates with
     CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(fd)) == 0);
 }
 
+TEST_CASE("NetlinkSocket broadcast_device_uevent formats standard add uevent payload",
+          "[net][netlink][uevent]") {
+    init_nl_test_env();
+    ScopedProc scoped;
+    REQUIRE(scoped.proc != nullptr);
+    Kernel::Process::Process::set_current(scoped.proc);
+
+    const uintptr_t user_page = map_rw_page(*scoped.proc, 0x0000000010000000ULL);
+    const int64_t fd = Kernel::Syscalls::sys_socket(
+        Kernel::UAPI::AF_NETLINK,
+        static_cast<int32_t>(static_cast<uint32_t>(Kernel::UAPI::SOCK_DGRAM) |
+                             static_cast<uint32_t>(Kernel::UAPI::SOCK_NONBLOCK)),
+        Kernel::UAPI::NETLINK_KOBJECT_UEVENT);
+    REQUIRE(fd >= 0);
+
+    linux_sockaddr_nl addr{};
+    addr.nl_family = static_cast<linux_sa_family_t>(Kernel::UAPI::AF_NETLINK);
+    addr.nl_groups = 1U;
+    REQUIRE(Kernel::MM::copy_to_user(scoped.proc->address_space().root_paddr(), user_page, &addr,
+                                     sizeof(addr)) >= 0);
+    CHECK(Kernel::Syscalls::sys_bind(static_cast<uint64_t>(fd), user_page, sizeof(addr)) == 0);
+
+    NetlinkSocket::broadcast_device_uevent("/devices/platform/virtio-blk", "block", "vda");
+
+    const char expected[] = "add@/devices/platform/virtio-blk\0ACTION=add\0"
+                            "DEVPATH=/devices/platform/virtio-blk\0SUBSYSTEM=block\0DEVNAME=vda";
+    const uintptr_t u_rx = user_page + 128U;
+    const int64_t recvd =
+        Kernel::Syscalls::sys_recvfrom(static_cast<uint64_t>(fd), u_rx, 256U, 0, 0U, 0U);
+    CHECK(recvd == static_cast<int64_t>(sizeof(expected)));
+
+    char got[sizeof(expected)]{};
+    REQUIRE(Kernel::MM::copy_from_user(scoped.proc->address_space().root_paddr(), got, u_rx,
+                                       sizeof(got)) >= 0);
+    CHECK(std::memcmp(got, expected, sizeof(expected)) == 0);
+
+    CHECK(Kernel::Syscalls::sys_close(static_cast<uint64_t>(fd)) == 0);
+}
+
 TEST_CASE("NetlinkSocket RTM_GETLINK/GETADDR/GETROUTE dumps and error paths",
           "[net][netlink][edge]") {
     init_nl_test_env();

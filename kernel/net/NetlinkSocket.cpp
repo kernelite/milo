@@ -484,6 +484,46 @@ void NetlinkSocket::broadcast_uevent(uint32_t group_mask, const void* data, size
     }
 }
 
+void NetlinkSocket::broadcast_device_uevent(const char* devpath, const char* subsystem,
+                                            const char* devname) noexcept {
+    if (devpath == nullptr || subsystem == nullptr) {
+        return;
+    }
+    char buf[kNlMaxMsgBytes]{};
+    size_t pos = 0U;
+    auto append = [&](const char* str) noexcept -> bool {
+        if (str == nullptr) {
+            return true;
+        }
+        const size_t n = cstr_len(str);
+        if (pos + n > sizeof(buf)) {
+            return false;
+        }
+        std::memcpy(buf + pos, str, n);
+        pos += n;
+        return true;
+    };
+    auto finish_field = [&]() noexcept -> bool {
+        if (pos >= sizeof(buf)) {
+            return false;
+        }
+        buf[pos++] = '\0';
+        return true;
+    };
+
+    if (!append("add@") || !append(devpath) || !finish_field() || !append("ACTION=add") ||
+        !finish_field() || !append("DEVPATH=") || !append(devpath) || !finish_field() ||
+        !append("SUBSYSTEM=") || !append(subsystem) || !finish_field()) {
+        return;
+    }
+    if (devname != nullptr && devname[0] != '\0') {
+        if (!append("DEVNAME=") || !append(devname) || !finish_field()) {
+            return;
+        }
+    }
+    broadcast_uevent(1U, buf, pos);
+}
+
 int32_t NetlinkSocket::create_file(NetlinkSocket* sock, uint32_t open_flags,
                                    Kernel::FS::File** out_file) noexcept {
     if (sock == nullptr || out_file == nullptr) {

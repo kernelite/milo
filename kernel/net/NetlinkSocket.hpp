@@ -57,6 +57,8 @@ class NetlinkSocket final {
     [[nodiscard]] int16_t poll(int16_t events) const noexcept;
 
     static void broadcast_uevent(uint32_t group_mask, const void* data, size_t len) noexcept;
+    static void broadcast_device_uevent(const char* devpath, const char* subsystem,
+                                        const char* devname = nullptr) noexcept;
     static void reset_registry() noexcept;
 
     [[nodiscard]] static int32_t create_file(NetlinkSocket* sock, uint32_t open_flags,
