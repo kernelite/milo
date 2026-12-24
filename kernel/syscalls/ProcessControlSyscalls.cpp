@@ -700,6 +700,22 @@ int64_t sys_prctl(uint64_t option, uint64_t arg2, uint64_t arg3, uint64_t arg4,
         return 0;
     case PR_GET_NO_NEW_PRIVS:
         return proc->no_new_privs() ? 1 : 0;
+    case 7ULL: // PR_GET_KEEPCAPS
+        return 0;
+    case 8ULL: // PR_SET_KEEPCAPS
+        if (arg2 > 1ULL) {
+            return ERR_EINVAL;
+        }
+        return 0;
+    case 23ULL: // PR_CAPBSET_READ
+        return (arg2 <= 63ULL) ? 1 : ERR_EINVAL;
+    case 24ULL: // PR_CAPBSET_DROP
+        return (arg2 <= 63ULL) ? 0 : ERR_EINVAL;
+    case 47ULL:             // PR_CAP_AMBIENT
+        if (arg2 == 4ULL) { // PR_CAP_AMBIENT_CLEAR_ALL
+            return 0;
+        }
+        return ERR_EINVAL;
     default:
         return ERR_EINVAL;
     }
