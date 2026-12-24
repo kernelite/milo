@@ -31,7 +31,6 @@
 | [15 — Browser Syscall & Process Gap Audit](15-browser-gap-audit.md) | Chromium (`arm64`) ELF/PIE loading, VMA scaling, syscall audit, and runtime gap inventory (Issue #481). |
 | [16 — Browser Compatibility Notes & Launch Flags](16-browser-compatibility-notes.md) | Reproducible QEMU Chromium setup, staged launch flags, verified capabilities, and deferred follow-up items (Issue #484). |
 | [17 — SMP Architecture & Lock-Ordering Rules](17-smp-architecture-and-locking.md) | SMP boot flow (FDT/PSCI), `PerCpu` state, `IrqSpinLock` hierarchy, `IpiVector` SGIs, `QEMU_SMP=4`, and SMP stress verification. |
-| [18 — Native GCC Compilation on Milo OS](18-native-gcc-compilation.md) | Reproducible Debian `arm64` GCC 12.3.0 disk staging, QEMU RAM/SMP/disk sizing, `all-gcc` / `all-target-libgcc` commands, kernel fixes, and TCG timings. |
 | [Subsystem Ownership & Interface Map](SUBSYSTEMS.md) | Subsystem boundaries, public headers, compile-time feature toggles, dependencies, and scoped `ai-dump` / `test-host-slice` workflows. |
 
 ## Reference & Architecture Decision Records
