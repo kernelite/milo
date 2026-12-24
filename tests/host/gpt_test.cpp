@@ -61,7 +61,8 @@ void write_le64(uint8_t* p, uint64_t v) {
 void write_gpt_header(uint8_t* hdr, uint64_t my_lba, uint64_t backup_lba, uint64_t entries_lba,
                       uint32_t num_entries, uint32_t entry_size, uint32_t entries_crc) {
     std::memset(hdr, 0, 512U);
-    std::memcpy(hdr, "EFI PART", 8U);
+    static constexpr uint8_t kGptSig[8] = {'E', 'F', 'I', ' ', 'P', 'A', 'R', 'T'};
+    std::memcpy(hdr, kGptSig, sizeof(kGptSig));
     write_le32(hdr + 8U, 0x00010000U); // Revision 1.0
     write_le32(hdr + 12U, 92U);        // Header size
     write_le32(hdr + 16U, 0U);         // CRC placeholder
